@@ -1,14 +1,4 @@
 #!/python/.venv/bin/python
-"""
-Hardware-agnostic Google Cloud AI wrapper (Gemini / Gemma / Argon / AI Studio / Vertex Express).
-Preserves 100% of Gemma4Server's Pyro5 endpoints, method signatures, and return structures.
-
-Default host environment variables (/etc/profile.d/ajmobile_env.sh):
-    export GOOGLE_SERVICES_SPI_KEY="AIzaSy..."
-    export AI_STUDIO_API_KEY="AQ.Ab8RN6..."
-    export GEMINI_API_KEY="AQ.Ab8RN6..."
-    export GEMINI_PRO_API_KEY="AQ.Ab8RN6..."
-"""
 
 import argparse
 import atexit
