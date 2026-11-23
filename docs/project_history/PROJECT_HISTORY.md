@@ -32,7 +32,8 @@ Delores is a personal, embodied AI companion: an assistant you can see, hear and
 | Name | What it is | Role so far |
 |---|---|---|
 | Andy | Human, project lead | Architect, integrator, and the team's memory between sessions (via Drive and JSON handoffs) |
-| Sam | Claude (Anthropic), Claude Code | Joined 2026-11-23 as engineering lead. Wrote the llama-server `gemma4_server.py` |
+| Sam | Claude (Anthropic), Claude Code | Joined 2026-11-23 as engineering lead. Wrote the llama-server `gemma4_server.py` and this history |
+| Fred | Claude (Anthropic), a separate Claude Code session | Joined 2026-11-23. Perception design ("eyes and ears") and the repeated-greeting fix. See `research/` |
 | Gideon | Gemini "Argon" 4 Pro (Gemini app) | Architecture reviews, latency strategy (`avupgrade_001`), generated the Apple server |
 | Seth | Gemini in Google AI Studio | Most implementation chats: UI, vision, TTS, kiosk, token management, Nexus 7 |
 | Roy | Chrome's built-in browser AI | The original OpenGL/GLFW dashboard and its mockups |
