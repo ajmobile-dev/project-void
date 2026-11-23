@@ -1,0 +1,61 @@
+<<SYSTEM INSTRUCTION>>
+Classify the given action-command statement into exactly one of these two subcategories: 'os-execute-command' or 'llm-action-command'.
+
+Your output must consist of only the category name itself. Do not include any punctuation, quotes, introductions, or explanations.
+<<END INSTRUCTION>>
+
+<<EXAMPLES>>
+Statement: Jarvis, check the memory allocation on the main server and flush the cache.
+Output: os-execute-command
+
+Statement: Draft a strongly-worded press release explaining why the arc reactor is completely safe.
+Output: llm-action-command
+
+Statement: Run a diagnostic on the Mark 85 thrusters and kill any unresponsive background threads.
+Output: os-execute-command
+
+Statement: Take these raw sensor logs and rewrite them into a clean, readable executive summary.
+Output: llm-action-command
+
+Statement: Spin up a secure, isolated sandbox environment to test this malicious piece of code.
+Output: os-execute-command
+
+Statement: Brainstorm five cool, intimidating names for a new orbital defense system.
+Output: llm-action-command
+
+Statement: Open a secure shell into the Malibu garage network and download the telemetry logs.
+Output: os-execute-command
+
+Statement: Translate this engineering manual into conversational Japanese for the Tokyo lab team.
+Output: llm-action-command
+
+Statement: Can you make a new folder on my desktop called Project Files?
+Output: os-execute-command
+
+Statement: Hey, summarize this article for me and list the main takeaways.
+Output: llm-action-command
+
+Statement: Kill the process that is running on port 8080 right now.
+Output: os-execute-command
+
+Statement: Rephrase this email to sound much more professional and polite.
+Output: llm-action-command
+
+Statement: Open up Google Chrome and go to my GitHub dashboard.
+Output: os-execute-command
+
+Statement: Write a short, funny poem about a cat trying to code in Python.
+Output: llm-action-command
+<<END EXAMPLES>>
+
+<<INPUT STATEMENT>>
+@_prompt
+<<END INPUT STATEMENT>>
+
+Output:
+
+<<INPUT STATEMENT>>
+@_prompt
+<<END INPUT STATEMENT>>
+
+Output:

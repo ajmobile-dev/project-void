@@ -1,0 +1,153 @@
+#!/usr/bin/env python
+
+import cv2
+import time
+import sys
+
+from cv2_enumerate_cameras import enumerate_cameras
+
+
+
+def record_feed(camera_index, output_filename="brio300_output.mp4", duration_seconds=None):
+    # 1. Initialize the Brio 300 camera
+    # Try index 0 (default) or 1 if you have a built-in laptop webcam active.
+
+    cap = cv2.VideoCapture(camera_index)
+
+    if not cap.isOpened():
+        print(f"Error: Could not open video device at index {camera_index}")
+        return
+
+    # 2. IMPORTANT: Force MJPEG codec to unlock 1080p and higher framerates on Logitech webcams
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+
+    # 3. Set the target resolution (Brio 300 supports up to 1920x1080)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+
+    # 4. Request the frame rate (30 FPS)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+
+    # Read hardware-applied properties back to verify settings
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+
+    print(f"Brio 300 Configured Successfully:")
+    print(f"Resolution: {width}x{height} | FPS Target: {fps}")
+
+    # 5. Define the Output Video Writer (using MP4V encoding for universal compatibility)
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    out = cv2.VideoWriter(output_filename, fourcc, fps, (width, height))
+
+    print("\n--- Recording Started ---")
+    print("Press 'q' in the video window to stop recording prematurely.")
+
+    start_time = time.time()
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                print("Error: Failed to grab frame.")
+                break
+
+            # Write the frame into the output file
+            out.write(frame)
+
+            # Display the real-time recording preview feed
+            cv2.imshow('Logitech Brio 300 Recording Feed', frame)
+
+            # Check if duration limit is reached (if configured)
+            if duration_seconds and (time.time() - start_time) >= duration_seconds:
+                print(f"Reached requested duration of {duration_seconds}s.")
+                break
+
+            # Listen for the 'q' key to quit early
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                print("Recording manually stopped by user.")
+                break
+    finally:
+        # 6. Carefully release hardware resources to avoid device locking
+        cap.release()
+        out.release()
+        cv2.destroyAllWindows()
+        print(f"--- Recording Completed & Saved to: {output_filename} ---")
+
+
+
+def stream_feed(camera_index, camera_name:str="untitled"):
+    # 1. Initialize the Brio 300 camera
+    # Try index 0 (default) or 1 if you have a built-in laptop webcam active.
+
+    cap = cv2.VideoCapture(camera_index)
+    cv2.namedWindow(camera_name, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(camera_name, 800, 600)
+    if not cap.isOpened():
+        print(f"Error: Could not open video device at index {camera_index}")
+        return
+
+    # 2. IMPORTANT: Force MJPEG codec to unlock 1080p and higher framerates on Logitech webcams
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+
+    # 3. Set the target resolution (Brio 300 supports up to 1920x1080)
+    #cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+    #cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+
+    # 4. Request the frame rate (30 FPS)
+    #cap.set(cv2.CAP_PROP_FPS, 30)
+
+    # Read hardware-applied properties back to verify settings
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+
+    print(f"Brio 300 Configured Successfully:")
+    print(f"Resolution: {width}x{height} | FPS Target: {fps}")
+
+    print("\n--- Recording Started ---")
+    print("Press 'q' in the video window to stop recording prematurely.")
+
+    start_time = time.time()
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                print("Error: Failed to grab frame.")
+                break
+
+            cv2.imshow(camera_name, frame)
+
+            quit_q = cv2.waitKey(1) & 0xFF == ord('q')
+            try:
+                _QUIT:bool = quit_q or  cv2.getWindowProperty(camera_name, cv2.WND_PROP_VISIBLE) < 1.0
+            except: _QUIT = True
+            if _QUIT: break
+
+
+    finally:
+        # 6. Carefully release hardware resources to avoid device locking
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+
+if __name__ == "__main__":
+    # Record a video. Optional: pass duration_seconds=10 to stop automatically.
+
+    # Retrieve a list of all detected cameras
+    # for camera in enumerate_cameras(): print(type(camera), f"{camera.index=}", f"{camera.name=}", f"{camera.path=}")
+
+    cameras:dict[str,int] = { camera.name.lower(): camera.index for camera in enumerate_cameras() }
+
+
+    for camera in enumerate_cameras():
+        print(f"Camera {camera.name.lower()} -> {camera.index}")
+        camera_index = camera.index
+
+
+stream_feed(int(sys.argv[1]))
+
+
+

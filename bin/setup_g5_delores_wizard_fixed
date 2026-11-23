@@ -1,0 +1,502 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Project Delores — Portable Clone & Provisioning Wizard (g5.xlarge / EC2)
+#
+# Installs all features ("both" by default):
+#   1. Creates /python/{.venv,ai_function_lib,bin,configs,custom_libs,documents}
+#   2. Installs APT build/audio/video/Python + NFS packages & configures /etc/exports
+#      and /etc/profile.d/delores_env.sh (exporting PYTHON_ROOT, /python, etc.)
+#   3. Sets up /python/.venv, installs PyTorch, compiles llama-cpp-python from
+#      source for host SM arch, installs pocket-tts + Pyro5 + TensorRT 11 stack
+#   4. Compiles TensorRT 11 .engine files for host GPU (sm_86 on g5.xlarge /
+#      sm_120 on g7e.2xlarge) using native 5D GridSample (zero C++ plugins)
+#   5. Writes /python/configs/delores_node_config.json, system prompt, and
+#      /python/bin/start_delores_node.sh (does NOT launch daemons unless --run)
+#
+# Usage:
+#   ./setup_g5_delores_wizard.sh [options]
+#
+# Options:
+#   --role ROLE          both | face | gemma (default: both — installs both)
+#   --py-version VER     Python version suffix (default: 3.12 -> python3.12)
+#   --torch-index URL    PyTorch wheel index URL (default: https://download.pytorch.org/whl/cu126)
+#   --nfs-cidr CIDR      CIDR allowed to mount /python via NFS (default: 10.0.0.0/8)
+#   --no-nfs             Skip NFS server/client install & /etc/exports setup
+#   --recreate-venv      Wipe and recreate /python/.venv cleanly
+#   --force-rebuild      Force-recompile TensorRT .engine files
+#   --img PATH           Avatar face image path (auto-detected if omitted)
+#   --gguf PATH          Gemma .gguf model path (auto-detected if omitted)
+#   --mmproj PATH        Gemma mmproj .gguf path (auto-detected if omitted)
+#   --sys-prompt PATH    System instruction file (auto-created if omitted)
+#   --ctx N              LLM context window (0 = auto: 12288 on 24GB, 32768 on >=80GB)
+#   --mxt N              Default max_new_tokens (default: 220)
+#   --run                Optional: launch selected role after setup (off by default)
+#   --dry-run            Show detected environment & plan without modifying system
+#   --yes, -y            Non-interactive mode
+# ==============================================================================
+
+export DEBIAN_FRONTEND=noninteractive
+
+ROLE="both"
+PY_VER="${PY_VER:-3.12}"
+TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu126}"
+NFS_CIDR="${NFS_CIDR:-10.0.0.0/8}"
+SETUP_NFS=1
+RECREATE_VENV=0
+FORCE_REBUILD=0
+AVATAR_IMG=""
+GGUF_FILE=""
+MMPROJ_FILE=""
+SYS_PROMPT=""
+OVERRIDE_CTX=0
+MAX_NEW_TOKENS=220
+AUTO_RUN=0
+DRY_RUN=0
+ASSUME_YES=0
+
+PYTHON_ROOT="${PYTHON_ROOT:-/python}"
+VENV_DIR="${VENV_DIR:-${PYTHON_ROOT}/.venv}"
+VENV_PY="${VENV_DIR}/bin/python"
+DITTO_ROOT="${DITTO_ROOT:-${PYTHON_ROOT}/ditto-talkinghead}"
+CUSTOM_LIBS="${CUSTOM_LIBS:-${PYTHON_ROOT}/custom_libs}"
+BIN_DIR="${BIN_DIR:-${PYTHON_ROOT}/bin}"
+CONFIGS_DIR="${CONFIGS_DIR:-${PYTHON_ROOT}/configs}"
+DOCS_DIR="${DOCS_DIR:-${PYTHON_ROOT}/documents}"
+AFL_DIR="${AFL_DIR:-${PYTHON_ROOT}/ai_function_lib}"
+MODEL_DIR="${MODEL_DIR:-${PYTHON_ROOT}/models}"
+VOICE_DIR="${VOICE_DIR:-${PYTHON_ROOT}/voice_safetensors}"
+GEMMA_PORT="${GEMMA_PORT:-40080}"
+FACE_PORT="${FACE_PORT:-40081}"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --role)          ROLE="${2:-both}"; shift 2 ;;
+        --py-version)    PY_VER="${2:-3.12}"; shift 2 ;;
+        --torch-index)   TORCH_INDEX="${2:-}"; shift 2 ;;
+        --nfs-cidr)      NFS_CIDR="${2:-10.0.0.0/8}"; shift 2 ;;
+        --no-nfs)        SETUP_NFS=0; shift ;;
+        --recreate-venv) RECREATE_VENV=1; shift ;;
+        --force-rebuild) FORCE_REBUILD=1; shift ;;
+        --img)           AVATAR_IMG="${2:-}"; shift 2 ;;
+        --gguf)          GGUF_FILE="${2:-}"; shift 2 ;;
+        --mmproj)        MMPROJ_FILE="${2:-}"; shift 2 ;;
+        --sys-prompt)    SYS_PROMPT="${2:-}"; shift 2 ;;
+        --ctx)           OVERRIDE_CTX="${2:-0}"; shift 2 ;;
+        --mxt)           MAX_NEW_TOKENS="${2:-220}"; shift 2 ;;
+        --run)           AUTO_RUN=1; shift ;;
+        --dry-run)       DRY_RUN=1; shift ;;
+        --yes|-y)        ASSUME_YES=1; shift ;;
+        -h|--help)
+            sed -n '4,33p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "[ERROR] Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+ROLE_NORM="$(echo "$ROLE" | tr '[:upper:]' '[:lower:]' | xargs)"
+case "$ROLE_NORM" in
+    both|all|full)        ROLE="both" ;;
+    face|ditto|lp|avatar) ROLE="face" ;;
+    gemma|llm|gemma4)     ROLE="gemma" ;;
+    *)
+        echo "[ERROR] Invalid --role '$ROLE' (choose both, face, or gemma)" >&2
+        exit 1
+        ;;
+esac
+
+echo "=== Project Delores g5.xlarge Setup Wizard (role=${ROLE}, init=deferred) ==="
+
+GPU_NAME="none"
+GPU_VRAM_MB=0
+COMPUTE_CAP="0.0"
+SM_ARCH="00"
+CUDA_DRV="unknown"
+
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n1 | xargs)"
+    GPU_VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n1 | tr -d ' ')"
+    COMPUTE_CAP="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d ' ')"
+    SM_ARCH="${COMPUTE_CAP//./}"
+    CUDA_DRV="$(nvidia-smi | grep -oE 'CUDA Version:[[:space:]]*[0-9.]+' | grep -oE '[0-9.]+' | head -n1 || echo '13.4')"
+fi
+
+PHYS_CORES="$(lscpu -p=CORE 2>/dev/null | grep -v '^#' | sort -u | wc -l || true)"
+[[ -z "$PHYS_CORES" || "$PHYS_CORES" -le 0 ]] && PHYS_CORES="$(( ($(nproc 2>/dev/null || echo 4) + 1) / 2 ))"
+LOGICAL_CORES="$(nproc 2>/dev/null || echo 4)"
+RAM_GB="$(awk '/MemTotal:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo 2>/dev/null || echo "16.0")"
+PRIV_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")"
+PUB_IP="$(curl -s --max-time 1.5 http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)"
+INST_TYPE="$(curl -s --max-time 1.5 http://169.254.169.254/latest/meta-data/instance-type 2>/dev/null || echo "g5.xlarge-clone")"
+
+if [[ "$SM_ARCH" == "00" ]]; then
+    SM_ARCH="86"
+    COMPUTE_CAP="8.6"
+fi
+
+echo "  Instance / Host : ${INST_TYPE} ($(hostname))"
+echo "  Private IP      : ${PRIV_IP}${PUB_IP:+ | Public IP: ${PUB_IP}}"
+echo "  GPU             : ${GPU_NAME} (${GPU_VRAM_MB} MiB, sm_${SM_ARCH}, CUDA ${CUDA_DRV})"
+echo "  CPU / RAM       : ${PHYS_CORES} phys / ${LOGICAL_CORES} vCPU | ${RAM_GB} GB RAM"
+echo "  NFS Export      : $( [[ "$SETUP_NFS" -eq 1 ]] && echo "${PYTHON_ROOT} -> ${NFS_CIDR}" || echo "disabled" )"
+
+if [[ -z "$AVATAR_IMG" ]]; then
+    for cand in \
+        "${PYTHON_ROOT}/void-0.jpg" \
+        "${CUSTOM_LIBS}/void-0.jpg" \
+        "${DITTO_ROOT}/example/image.png" \
+        "$(pwd)/void-0.jpg"
+    do
+        if [[ -f "$cand" ]]; then
+            AVATAR_IMG="$cand"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$GGUF_FILE" && -d "$MODEL_DIR" ]]; then
+    GGUF_FILE="$(find "$MODEL_DIR" -maxdepth 3 -name '*.gguf' ! -iname '*mmproj*' 2>/dev/null | head -n1 || true)"
+fi
+if [[ -z "$MMPROJ_FILE" && -d "$MODEL_DIR" ]]; then
+    MMPROJ_FILE="$(find "$MODEL_DIR" -maxdepth 3 -iname '*mmproj*.gguf' 2>/dev/null | head -n1 || true)"
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "[DRY-RUN] Would create ${PYTHON_ROOT}/{.venv,ai_function_lib,bin,configs,custom_libs,documents}, install apt + NFS packages, export ${PYTHON_ROOT}, install pip/TRT/llama-cpp/pocket-tts packages, build sm_${SM_ARCH} engines, and write ${BIN_DIR}/start_delores_node.sh (without starting services)."
+    exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# 1. Directory Structure, Persistent Env Exports & APT (incl. NFS)
+# ------------------------------------------------------------------------------
+echo ""
+echo "=== Step 1: Directory Structure, Env Exports & APT / NFS Packages ==="
+mkdir -p \
+    "$PYTHON_ROOT" \
+    "$VENV_DIR" \
+    "$AFL_DIR" \
+    "$BIN_DIR" \
+    "$CONFIGS_DIR" \
+    "$CUSTOM_LIBS" \
+    "$DOCS_DIR" \
+    "$MODEL_DIR" \
+    "$VOICE_DIR"
+
+# Export /python and runtime environment variables for current & future shells
+ENV_PROFILE="/etc/profile.d/delores_env.sh"
+cat <<EOF > "$ENV_PROFILE"
+# Project Delores Environment Exports
+export PYTHON_ROOT="${PYTHON_ROOT}"
+export PYTHON="${PYTHON_ROOT}"
+export DELORES_ROOT="${PYTHON_ROOT}"
+export VENV_DIR="${VENV_DIR}"
+export VENV_PY="${VENV_PY}"
+export DITTO_ROOT="${DITTO_ROOT}"
+export CUSTOM_LIBS="${CUSTOM_LIBS}"
+export BIN_DIR="${BIN_DIR}"
+export CONFIGS_DIR="${CONFIGS_DIR}"
+export DOCS_DIR="${DOCS_DIR}"
+export AFL_DIR="${AFL_DIR}"
+export MODEL_DIR="${MODEL_DIR}"
+export VOICE_DIR="${VOICE_DIR}"
+export GEMMA_PORT="${GEMMA_PORT}"
+export FACE_PORT="${FACE_PORT}"
+export OMP_NUM_THREADS="${PHYS_CORES}"
+export MKL_NUM_THREADS="${PHYS_CORES}"
+export OMP_PROC_BIND="close"
+export OMP_PLACES="cores"
+export CUDA_DEVICE_ORDER="PCI_BUS_ID"
+export CUDA_VISIBLE_DEVICES="\${CUDA_VISIBLE_DEVICES:-0}"
+export TORCH_CUDA_ARCH_LIST="${COMPUTE_CAP}"
+export CMAKE_ARGS="-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${SM_ARCH}"
+export DITTO_BACKEND="\${DITTO_BACKEND:-auto}"
+export DITTO_STEPS="\${DITTO_STEPS:-10}"
+export DITTO_JPEG_QUALITY="\${DITTO_JPEG_QUALITY:-85}"
+export PYTHONPATH="${CUSTOM_LIBS}:${DITTO_ROOT}:${PYTHON_ROOT}:${AFL_DIR}:\${PYTHONPATH:-}"
+export PATH="${BIN_DIR}:${VENV_DIR}/bin:/usr/local/cuda/bin:\${PATH:-}"
+if [[ -d /usr/local/cuda/lib64 ]]; then
+    export LD_LIBRARY_PATH="/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-}"
+fi
+EOF
+chmod +x "$ENV_PROFILE"
+# shellcheck disable=SC1090
+source "$ENV_PROFILE"
+
+apt-get update -qq
+if [[ "$PY_VER" != "3.14" ]] && ! apt-cache show "python${PY_VER}" >/dev/null 2>&1; then
+    echo "[INFO] Package python${PY_VER} not in default repo; adding ppa:deadsnakes/ppa..."
+    apt-get install -y -qq software-properties-common >/dev/null
+    add-apt-repository -y ppa:deadsnakes/ppa >/dev/null
+    apt-get update -qq
+fi
+APT_PKGS=(
+    git curl wget ca-certificates unzip
+    build-essential cmake ninja-build pkg-config
+    "python${PY_VER}" "python${PY_VER}-venv" "python${PY_VER}-dev" python3-pip
+    libsndfile1 ffmpeg libgl1 libglib2.0-0 portaudio19-dev
+)
+if [[ "$SETUP_NFS" -eq 1 ]]; then
+    APT_PKGS+=(nfs-kernel-server nfs-common rpcbind)
+fi
+apt-get install -y -qq "${APT_PKGS[@]}" >/dev/null
+
+if [[ "$SETUP_NFS" -eq 1 ]]; then
+    EXPORT_LINE="${PYTHON_ROOT} ${NFS_CIDR}(rw,sync,no_subtree_check,no_root_squash)"
+    EXPORTS_FILE="/etc/exports"
+    touch "$EXPORTS_FILE"
+    if ! grep -Fqx "$EXPORT_LINE" "$EXPORTS_FILE"; then
+        echo "$EXPORT_LINE" >> "$EXPORTS_FILE"
+    fi
+    systemctl enable --now rpcbind nfs-server >/dev/null 2>&1 || service nfs-kernel-server restart >/dev/null 2>&1 || true
+    exportfs -ra >/dev/null 2>&1 || true
+    echo "  [DONE] NFS ready & exported: ${EXPORT_LINE}"
+fi
+
+# Ensure nvcc is in PATH/LD_LIBRARY_PATH if present
+if ! command -v nvcc >/dev/null 2>&1; then
+    for cuda_bin in /usr/local/cuda/bin /usr/local/cuda-13.4/bin /usr/local/cuda-13/bin /usr/local/cuda-12.6/bin; do
+        if [[ -x "${cuda_bin}/nvcc" ]]; then
+            export PATH="${cuda_bin}:${PATH:-}"
+            break
+        fi
+    done
+fi
+for cuda_lib in /usr/local/cuda/lib64 /usr/local/cuda-13.4/lib64 /usr/local/cuda-13/lib64 /usr/local/cuda-12.6/lib64; do
+    if [[ -d "$cuda_lib" ]]; then
+        export LD_LIBRARY_PATH="${cuda_lib}:${LD_LIBRARY_PATH:-}"
+    fi
+done
+
+# ------------------------------------------------------------------------------
+# 2. Virtual Environment & Core Python / PyTorch Stack
+# ------------------------------------------------------------------------------
+echo ""
+echo "=== Step 2: Python Venv (/python/.venv) & PyTorch / Core Packages ==="
+PY_BIN="python${PY_VER}"
+command -v "$PY_BIN" >/dev/null 2>&1 || PY_BIN="python3"
+
+if [[ "$RECREATE_VENV" -eq 1 || ! -x "$VENV_PY" ]]; then
+    echo "[INFO] Creating virtual environment at ${VENV_DIR} using ${PY_BIN}..."
+    rm -rf "$VENV_DIR"
+    "$PY_BIN" -m venv "$VENV_DIR"
+fi
+
+"$VENV_PY" -m pip install --no-cache-dir --upgrade pip setuptools wheel
+
+if ! "$VENV_PY" -c 'import torch; assert torch.cuda.is_available()' >/dev/null 2>&1; then
+    "$VENV_PY" -m pip install --no-cache-dir torch --index-url "$TORCH_INDEX"
+fi
+
+"$VENV_PY" -c "import torch; print('Torch CUDA Available:', torch.cuda.is_available()); print('Device:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+
+"$VENV_PY" -m pip install --no-cache-dir \
+    Pyro5 serpent argparse numpy scipy soundfile opencv-python Pillow onnx \
+    colorama aiofiles pytz av sounddevice huggingface_hub
+
+# ------------------------------------------------------------------------------
+# 3. Gemma-4 (llama-cpp-python + Pocket-TTS) & Face (TensorRT 11 Online)
+# ------------------------------------------------------------------------------
+if [[ "$ROLE" == "gemma" || "$ROLE" == "both" ]]; then
+    echo ""
+    echo "=== Step 3A: Installing llama-cpp-python (sm_${SM_ARCH}) & Pocket-TTS ==="
+    if command -v nvcc >/dev/null 2>&1; then
+        export CMAKE_ARGS="-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${SM_ARCH}"
+        export FORCE_CMAKE="1"
+        "$VENV_PY" -m pip install --no-cache-dir --force-reinstall --no-binary llama-cpp-python llama-cpp-python
+    else
+        echo "[WARN] nvcc not found; installing llama-cpp-python without source CUDA compile."
+        "$VENV_PY" -m pip install --no-cache-dir llama-cpp-python
+    fi
+    "$VENV_PY" -m pip install --no-cache-dir "pocket-tts @ git+https://github.com/kyutai-labs/pocket-tts"
+fi
+
+if [[ "$ROLE" == "face" || "$ROLE" == "both" ]]; then
+    echo ""
+    echo "=== Step 3B: Provisioning Ditto + TensorRT 11 Online (sm_${SM_ARCH}) ==="
+    CUDA_MAJOR="${CUDA_DRV%%.*}"
+    if ! "$VENV_PY" -c 'import tensorrt as trt' >/dev/null 2>&1; then
+        if [[ "${CUDA_MAJOR:-13}" -ge 13 ]]; then
+            "$VENV_PY" -m pip install --no-cache-dir --upgrade tensorrt-cu13 cuda-python
+        else
+            "$VENV_PY" -m pip install --no-cache-dir --upgrade tensorrt-cu12 cuda-python
+        fi
+    fi
+
+    TRT_LIB_DIR="$("$VENV_PY" -c 'import os, tensorrt_libs; print(os.path.dirname(tensorrt_libs.__file__))' 2>/dev/null || true)"
+    if [[ -n "$TRT_LIB_DIR" ]]; then
+        export LD_LIBRARY_PATH="${TRT_LIB_DIR}:${LD_LIBRARY_PATH:-}"
+    fi
+
+    if [[ ! -d "$DITTO_ROOT" ]]; then
+        git clone --depth 1 https://github.com/digital-avatar/ditto-talkinghead.git "$DITTO_ROOT" 2>/dev/null \
+            || git clone --depth 1 https://github.com/ant-research/avatar-ditto.git "$DITTO_ROOT"
+    fi
+
+    ONNX_DIR="${DITTO_ROOT}/checkpoints/ditto_onnx"
+    ONLINE_CFG="${DITTO_ROOT}/checkpoints/ditto_cfg/v0.4_hubert_cfg_trt_online.pkl"
+    TRT_OUT_DIR="${DITTO_ROOT}/checkpoints/ditto_trt_custom"
+
+    if [[ ! -d "$ONNX_DIR" || ! -f "$ONLINE_CFG" ]]; then
+        "$VENV_PY" - "$DITTO_ROOT" <<'PYEOF'
+import sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+
+ckpt_dir = Path(sys.argv[1]) / "checkpoints"
+ckpt_dir.mkdir(parents=True, exist_ok=True)
+snapshot_download(
+    repo_id="digital-avatar/ditto-talkinghead",
+    local_dir=str(ckpt_dir),
+    allow_patterns=[
+        "ditto_onnx/*",
+        "ditto_cfg/v0.4_hubert_cfg_trt_online.pkl",
+        "ditto_cfg/v0.4_hubert_cfg_trt.pkl",
+        "ditto_pytorch/*",
+    ],
+)
+PYEOF
+    fi
+
+    rm -f "${ONNX_DIR}/libgrid_sample_3d_plugin.so" "${TRT_OUT_DIR}/libgrid_sample_3d_plugin.so"
+
+    "$VENV_PY" - "$DITTO_ROOT" <<'PYEOF'
+import base64, py_compile, shutil, sys
+from pathlib import Path
+
+trt_utils = Path(sys.argv[1]) / "core/utils/tensorrt_utils.py"
+bak = trt_utils.with_suffix(".py.bak.trt8")
+if trt_utils.is_file() and not bak.exists():
+    shutil.copy2(trt_utils, bak)
+
+code = base64.b64decode('aW1wb3J0IGN0eXBlcwpmcm9tIGNvbGxlY3Rpb25zIGltcG9ydCBPcmRlcmVkRGljdAppbXBvcnQgb3MKCnRyeToKICAgIGZyb20gY3VkYS5iaW5kaW5ncyBpbXBvcnQgZHJpdmVyIGFzIGN1ZGEsIHJ1bnRpbWUgYXMgY3VkYXJ0LCBudnJ0YwpleGNlcHQgSW1wb3J0RXJyb3I6CiAgICBmcm9tIGN1ZGEgaW1wb3J0IGN1ZGEsIGN1ZGFydCwgbnZydGMKCmltcG9ydCBudW1weSBhcyBucAppbXBvcnQgdG9yY2gKCnRyeToKICAgIGltcG9ydCB0ZW5zb3JydCBhcyB0cnQKZXhjZXB0IEltcG9ydEVycm9yOgogICAgaW1wb3J0IHRlbnNvcnJ0X2xpYnMKCiAgICB0cnRfbGlic19wYXRoID0gdGVuc29ycnRfbGlicy5fX3BhdGhfX1swXQogICAgZm9yIGxpYl9uYW1lIGluICgKICAgICAgICAibGlibnZpbmZlci5zby44IiwKICAgICAgICAibGlibnZpbmZlcl9wbHVnaW4uc28uOCIsCiAgICAgICAgImxpYm52b25ueHBhcnNlci5zby44IiwKICAgICAgICAibGlibnZwYXJzZXJzLnNvLjgiLAogICAgICAgICJsaWJudmluZmVyX2J1aWxkZXJfcmVzb3VyY2Uuc28uOC42LjEiLAogICAgKToKICAgICAgICBwID0gb3MucGF0aC5qb2luKHRydF9saWJzX3BhdGgsIGxpYl9uYW1lKQogICAgICAgIGlmIG9zLnBhdGguaXNmaWxlKHApOgogICAgICAgICAgICBjdHlwZXMuQ0RMTChwKQogICAgaW1wb3J0IHRlbnNvcnJ0IGFzIHRydAoKbG9nZ2VyID0gdHJ0LkxvZ2dlcih0cnQuTG9nZ2VyLkVSUk9SKQp0cnQuaW5pdF9saWJudmluZmVyX3BsdWdpbnMobG9nZ2VyLCAiIikKX1RSVF9NQUpPUiA9IGludChzdHIodHJ0Ll9fdmVyc2lvbl9fKS5zcGxpdCgiLiIpWzBdKQoKCmRlZiBfY3VkYUdldEVycm9yRW51bShlcnJvcik6CiAgICBpZiBpc2luc3RhbmNlKGVycm9yLCBjdWRhLkNVcmVzdWx0KToKICAgICAgICBlcnIsIG5hbWUgPSBjdWRhLmN1R2V0RXJyb3JOYW1lKGVycm9yKQogICAgICAgIHJldHVybiBuYW1lIGlmIGVyciA9PSBjdWRhLkNVcmVzdWx0LkNVREFfU1VDQ0VTUyBlbHNlICI8dW5rbm93bj4iCiAgICBlbGlmIGlzaW5zdGFuY2UoZXJyb3IsIGN1ZGFydC5jdWRhRXJyb3JfdCk6CiAgICAgICAgcmV0dXJuIGN1ZGFydC5jdWRhR2V0RXJyb3JOYW1lKGVycm9yKVsxXQogICAgZWxpZiBpc2luc3RhbmNlKGVycm9yLCBudnJ0Yy5udnJ0Y1Jlc3VsdCk6CiAgICAgICAgcmV0dXJuIG52cnRjLm52cnRjR2V0RXJyb3JTdHJpbmcoZXJyb3IpWzFdCiAgICBlbHNlOgogICAgICAgIHJhaXNlIFJ1bnRpbWVFcnJvcigiVW5rbm93biBlcnJvciB0eXBlOiB7fSIuZm9ybWF0KGVycm9yKSkKCgpkZWYgY2hlY2tDdWRhRXJyb3JzKHJlc3VsdCk6CiAgICBpZiByZXN1bHRbMF0udmFsdWU6CiAgICAgICAgcmFpc2UgUnVudGltZUVycm9yKAogICAgICAgICAgICAiQ1VEQSBlcnJvciBjb2RlPXt9KHt9KSIuZm9ybWF0KAogICAgICAgICAgICAgICAgcmVzdWx0WzBdLnZhbHVlLCBfY3VkYUdldEVycm9yRW51bShyZXN1bHRbMF0pCiAgICAgICAgICAgICkKICAgICAgICApCiAgICBpZiBsZW4ocmVzdWx0KSA9PSAxOgogICAgICAgIHJldHVybiBOb25lCiAgICBlbGlmIGxlbihyZXN1bHQpID09IDI6CiAgICAgICAgcmV0dXJuIHJlc3VsdFsxXQogICAgZWxzZToKICAgICAgICByZXR1cm4gcmVzdWx0WzE6XQoKCmNsYXNzIE15T3V0cHV0QWxsb2NhdG9yKHRydC5JT3V0cHV0QWxsb2NhdG9yKToKICAgIGRlZiBfX2luaXRfXyhzZWxmKSAtPiBOb25lOgogICAgICAgIHN1cGVyKCkuX19pbml0X18oKQogICAgICAgIHNlbGYuc2hhcGUgPSBOb25lCiAgICAgICAgc2VsZi5uX2J5dGVzID0gMAogICAgICAgIHNlbGYuYWRkcmVzcyA9IDAKCiAgICBkZWYgcmVhbGxvY2F0ZV9vdXRwdXQoc2VsZiwgdGVuc29yX25hbWUsIG9sZF9hZGRyZXNzLCBzaXplLCBhbGlnbm1lbnQpIC0+IGludDoKICAgICAgICByZXR1cm4gc2VsZi5yZWFsbG9jYXRlX2NvbW1vbih0ZW5zb3JfbmFtZSwgb2xkX2FkZHJlc3MsIHNpemUsIGFsaWdubWVudCkKCiAgICBkZWYgcmVhbGxvY2F0ZV9vdXRwdXRfYXN5bmMoCiAgICAgICAgc2VsZiwgdGVuc29yX25hbWUsIG9sZF9hZGRyZXNzLCBzaXplLCBhbGlnbm1lbnQsIHN0cmVhbQogICAgKSAtPiBpbnQ6CiAgICAgICAgcmV0dXJuIHNlbGYucmVhbGxvY2F0ZV9jb21tb24odGVuc29yX25hbWUsIG9sZF9hZGRyZXNzLCBzaXplLCBhbGlnbm1lbnQsIHN0cmVhbSkKCiAgICBkZWYgbm90aWZ5X3NoYXBlKHNlbGYsIHRlbnNvcl9uYW1lLCBzaGFwZSk6CiAgICAgICAgc2VsZi5zaGFwZSA9IHNoYXBlCiAgICAgICAgcmV0dXJuCgogICAgZGVmIHJlYWxsb2NhdGVfY29tbW9uKAogICAgICAgIHNlbGYsIHRlbnNvcl9uYW1lLCBvbGRfYWRkcmVzcywgc2l6ZSwgYWxpZ25tZW50LCBzdHJlYW09LTEKICAgICk6CiAgICAgICAgaWYgc2l6ZSA8PSBzZWxmLm5fYnl0ZXM6CiAgICAgICAgICAgIHJldHVybiBvbGRfYWRkcmVzcwogICAgICAgIGlmIG9sZF9hZGRyZXNzICE9IDA6CiAgICAgICAgICAgIGNoZWNrQ3VkYUVycm9ycyhjdWRhcnQuY3VkYUZyZWUob2xkX2FkZHJlc3MpKQogICAgICAgIGlmIHN0cmVhbSA9PSAtMToKICAgICAgICAgICAgYWRkcmVzcyA9IGNoZWNrQ3VkYUVycm9ycyhjdWRhcnQuY3VkYU1hbGxvYyhzaXplKSkKICAgICAgICBlbHNlOgogICAgICAgICAgICBhZGRyZXNzID0gY2hlY2tDdWRhRXJyb3JzKGN1ZGFydC5jdWRhTWFsbG9jQXN5bmMoc2l6ZSwgc3RyZWFtKSkKICAgICAgICBzZWxmLm5fYnl0ZXMgPSBzaXplCiAgICAgICAgc2VsZi5hZGRyZXNzID0gYWRkcmVzcwogICAgICAgIHJldHVybiBhZGRyZXNzCgoKY2xhc3MgVFJUV3JhcHBlcjoKICAgIGRlZiBfX2luaXRfXygKICAgICAgICBzZWxmLAogICAgICAgIHRydF9maWxlOiBzdHIsCiAgICAgICAgcGx1Z2luX2ZpbGVfbGlzdDogbGlzdCA9IFtdLAogICAgKSAtPiBOb25lOgogICAgICAgIGZvciBwbHVnaW5fZmlsZSBpbiBwbHVnaW5fZmlsZV9saXN0IG9yIFtdOgogICAgICAgICAgICBpZiBub3QgcGx1Z2luX2ZpbGUgb3Igbm90IG9zLnBhdGguaXNmaWxlKHBsdWdpbl9maWxlKToKICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgIGlmIF9UUlRfTUFKT1IgPj0gMTEgYW5kICJncmlkX3NhbXBsZV8zZCIgaW4gb3MucGF0aC5iYXNlbmFtZShwbHVnaW5fZmlsZSk6CiAgICAgICAgICAgICAgICBjb250aW51ZQogICAgICAgICAgICB0cnk6CiAgICAgICAgICAgICAgICBjdHlwZXMuY2RsbC5Mb2FkTGlicmFyeShwbHVnaW5fZmlsZSkKICAgICAgICAgICAgZXhjZXB0IE9TRXJyb3IgYXMgZXhjOgogICAgICAgICAgICAgICAgcHJpbnQoZiJbVFJUIFdBUk5dIFNraXBwaW5nIGluY29tcGF0aWJsZSBwbHVnaW4ge3BsdWdpbl9maWxlfToge2V4Y30iKQoKICAgICAgICBzZWxmLm1vZGVsID0gdHJ0X2ZpbGUKICAgICAgICB3aXRoIG9wZW4odHJ0X2ZpbGUsICJyYiIpIGFzIGYsIHRydC5SdW50aW1lKGxvZ2dlcikgYXMgcnVudGltZToKICAgICAgICAgICAgYXNzZXJ0IHJ1bnRpbWUKICAgICAgICAgICAgc2VsZi5lbmdpbmUgPSBydW50aW1lLmRlc2VyaWFsaXplX2N1ZGFfZW5naW5lKGYucmVhZCgpKQogICAgICAgIGFzc2VydCBzZWxmLmVuZ2luZQogICAgICAgIHNlbGYuYnVmZmVyID0gT3JkZXJlZERpY3QoKQogICAgICAgIHNlbGYub3V0cHV0X2FsbG9jYXRvcl9tYXAgPSBPcmRlcmVkRGljdCgpCiAgICAgICAgc2VsZi5jb250ZXh0ID0gc2VsZi5lbmdpbmUuY3JlYXRlX2V4ZWN1dGlvbl9jb250ZXh0KCkKICAgICAgICByZXR1cm4KCiAgICBkZWYgc2V0dXAoc2VsZiwgaW5wdXRfZGF0YTogZGljdCA9IHt9KSAtPiBOb25lOgogICAgICAgIGZvciBuYW1lLCB2YWx1ZSBpbiBzZWxmLmJ1ZmZlci5pdGVtcygpOgogICAgICAgICAgICBfLCBkZXZpY2VfYnVmZmVyLCBfID0gdmFsdWUKICAgICAgICAgICAgaWYgKAogICAgICAgICAgICAgICAgZGV2aWNlX2J1ZmZlciBpcyBub3QgTm9uZQogICAgICAgICAgICAgICAgYW5kIGRldmljZV9idWZmZXIgIT0gMAogICAgICAgICAgICAgICAgYW5kIG5hbWUgbm90IGluIHNlbGYub3V0cHV0X2FsbG9jYXRvcl9tYXAKICAgICAgICAgICAgKToKICAgICAgICAgICAgICAgIGNoZWNrQ3VkYUVycm9ycyhjdWRhcnQuY3VkYUZyZWUoZGV2aWNlX2J1ZmZlcikpCiAgICAgICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVsxXSA9IE5vbmUKICAgICAgICAgICAgICAgIHNlbGYuYnVmZmVyW25hbWVdWzJdID0gMAogICAgICAgIHNlbGYudGVuc29yX25hbWVfbGlzdCA9IFsKICAgICAgICAgICAgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9uYW1lKGkpIGZvciBpIGluIHJhbmdlKHNlbGYuZW5naW5lLm51bV9pb190ZW5zb3JzKQogICAgICAgIF0KICAgICAgICBzZWxmLm5faW5wdXQgPSBzdW0oCiAgICAgICAgICAgIFsKICAgICAgICAgICAgICAgIHNlbGYuZW5naW5lLmdldF90ZW5zb3JfbW9kZShuYW1lKSA9PSB0cnQuVGVuc29ySU9Nb2RlLklOUFVUCiAgICAgICAgICAgICAgICBmb3IgbmFtZSBpbiBzZWxmLnRlbnNvcl9uYW1lX2xpc3QKICAgICAgICAgICAgXQogICAgICAgICkKICAgICAgICBzZWxmLm5fb3V0cHV0ID0gc2VsZi5lbmdpbmUubnVtX2lvX3RlbnNvcnMgLSBzZWxmLm5faW5wdXQKCiAgICAgICAgY2FzdF9pbnB1dHMgPSB7fQogICAgICAgIGZvciBuYW1lLCBkYXRhIGluIGlucHV0X2RhdGEuaXRlbXMoKToKICAgICAgICAgICAgZXhwZWN0ZWRfZHR5cGUgPSBucC5kdHlwZSh0cnQubnB0eXBlKHNlbGYuZW5naW5lLmdldF90ZW5zb3JfZHR5cGUobmFtZSkpKQogICAgICAgICAgICBhcnIgPSBucC5hc2NvbnRpZ3VvdXNhcnJheShkYXRhLCBkdHlwZT1leHBlY3RlZF9kdHlwZSkKICAgICAgICAgICAgY2FzdF9pbnB1dHNbbmFtZV0gPSBhcnIKICAgICAgICAgICAgaWYgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9sb2NhdGlvbihuYW1lKSA9PSB0cnQuVGVuc29yTG9jYXRpb24uREVWSUNFOgogICAgICAgICAgICAgICAgc2VsZi5jb250ZXh0LnNldF9pbnB1dF9zaGFwZShuYW1lLCBhcnIuc2hhcGUpCiAgICAgICAgICAgIGVsc2U6CiAgICAgICAgICAgICAgICBzZWxmLmNvbnRleHQuc2V0X3RlbnNvcl9hZGRyZXNzKG5hbWUsIGFyci5jdHlwZXMuZGF0YSkKCiAgICAgICAgZm9yIG5hbWUgaW4gc2VsZi50ZW5zb3JfbmFtZV9saXN0OgogICAgICAgICAgICBkYXRhX3R5cGUgPSBzZWxmLmVuZ2luZS5nZXRfdGVuc29yX2R0eXBlKG5hbWUpCiAgICAgICAgICAgIG5wX2R0eXBlID0gbnAuZHR5cGUodHJ0Lm5wdHlwZShkYXRhX3R5cGUpKQogICAgICAgICAgICBydW50aW1lX3NoYXBlID0gc2VsZi5jb250ZXh0LmdldF90ZW5zb3Jfc2hhcGUobmFtZSkKICAgICAgICAgICAgaWYgbmFtZSBub3QgaW4gc2VsZi5vdXRwdXRfYWxsb2NhdG9yX21hcDoKICAgICAgICAgICAgICAgIGlmIC0xIGluIHJ1bnRpbWVfc2hhcGU6CiAgICAgICAgICAgICAgICAgICAgbl9ieXRlID0gMAogICAgICAgICAgICAgICAgICAgIHNlbGYub3V0cHV0X2FsbG9jYXRvcl9tYXBbbmFtZV0gPSBNeU91dHB1dEFsbG9jYXRvcigpCiAgICAgICAgICAgICAgICAgICAgc2VsZi5jb250ZXh0LnNldF9vdXRwdXRfYWxsb2NhdG9yKAogICAgICAgICAgICAgICAgICAgICAgICBuYW1lLCBzZWxmLm91dHB1dF9hbGxvY2F0b3JfbWFwW25hbWVdCiAgICAgICAgICAgICAgICAgICAgKQogICAgICAgICAgICAgICAgICAgIGhvc3RfYnVmZmVyID0gbnAuZW1wdHkoMCwgZHR5cGU9bnBfZHR5cGUpCiAgICAgICAgICAgICAgICAgICAgZGV2aWNlX2J1ZmZlciA9IE5vbmUKICAgICAgICAgICAgICAgIGVsc2U6CiAgICAgICAgICAgICAgICAgICAgbl9ieXRlID0gaW50KHRydC52b2x1bWUocnVudGltZV9zaGFwZSkpICogbnBfZHR5cGUuaXRlbXNpemUKICAgICAgICAgICAgICAgICAgICBob3N0X2J1ZmZlciA9IG5wLmVtcHR5KHJ1bnRpbWVfc2hhcGUsIGR0eXBlPW5wX2R0eXBlKQogICAgICAgICAgICAgICAgICAgIGlmICgKICAgICAgICAgICAgICAgICAgICAgICAgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9sb2NhdGlvbihuYW1lKQogICAgICAgICAgICAgICAgICAgICAgICA9PSB0cnQuVGVuc29yTG9jYXRpb24uREVWSUNFCiAgICAgICAgICAgICAgICAgICAgKToKICAgICAgICAgICAgICAgICAgICAgICAgZGV2aWNlX2J1ZmZlciA9ICgKICAgICAgICAgICAgICAgICAgICAgICAgICAgIGNoZWNrQ3VkYUVycm9ycyhjdWRhcnQuY3VkYU1hbGxvYyhuX2J5dGUpKQogICAgICAgICAgICAgICAgICAgICAgICAgICAgaWYgbl9ieXRlID4gMAogICAgICAgICAgICAgICAgICAgICAgICAgICAgZWxzZSAwCiAgICAgICAgICAgICAgICAgICAgICAgICkKICAgICAgICAgICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgICAgICAgICBkZXZpY2VfYnVmZmVyID0gTm9uZQogICAgICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV0gPSBbaG9zdF9idWZmZXIsIGRldmljZV9idWZmZXIsIG5fYnl0ZV0KCiAgICAgICAgZm9yIG5hbWUsIGFyciBpbiBjYXN0X2lucHV0cy5pdGVtcygpOgogICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVswXSA9IGFycgoKICAgICAgICBmb3IgbmFtZSBpbiBzZWxmLnRlbnNvcl9uYW1lX2xpc3Q6CiAgICAgICAgICAgIGlmIHNlbGYuZW5naW5lLmdldF90ZW5zb3JfbG9jYXRpb24obmFtZSkgPT0gdHJ0LlRlbnNvckxvY2F0aW9uLkRFVklDRToKICAgICAgICAgICAgICAgIGlmIHNlbGYuYnVmZmVyW25hbWVdWzFdIGlzIG5vdCBOb25lOgogICAgICAgICAgICAgICAgICAgIHNlbGYuY29udGV4dC5zZXRfdGVuc29yX2FkZHJlc3MobmFtZSwgc2VsZi5idWZmZXJbbmFtZV1bMV0pCiAgICAgICAgICAgIGVsaWYgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9tb2RlKG5hbWUpID09IHRydC5UZW5zb3JJT01vZGUuT1VUUFVUOgogICAgICAgICAgICAgICAgc2VsZi5jb250ZXh0LnNldF90ZW5zb3JfYWRkcmVzcyhuYW1lLCBzZWxmLmJ1ZmZlcltuYW1lXVswXS5jdHlwZXMuZGF0YSkKCiAgICAgICAgcmV0dXJuCgogICAgZGVmIF9lbnN1cmVfaW5wdXRfZHR5cGUoc2VsZiwgbmFtZTogc3RyKSAtPiBOb25lOgogICAgICAgIGV4cGVjdGVkX2R0eXBlID0gbnAuZHR5cGUodHJ0Lm5wdHlwZShzZWxmLmVuZ2luZS5nZXRfdGVuc29yX2R0eXBlKG5hbWUpKSkKICAgICAgICBhcnIgPSBzZWxmLmJ1ZmZlcltuYW1lXVswXQogICAgICAgIGlmIGFyci5kdHlwZSAhPSBleHBlY3RlZF9kdHlwZSBvciBub3QgYXJyLmZsYWdzWyJDX0NPTlRJR1VPVVMiXToKICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV1bMF0gPSBucC5hc2NvbnRpZ3VvdXNhcnJheShhcnIsIGR0eXBlPWV4cGVjdGVkX2R0eXBlKQoKICAgIGRlZiBpbmZlcihzZWxmLCBzdHJlYW09MCkgLT4gTm9uZToKICAgICAgICBmb3IgbmFtZSBpbiBzZWxmLnRlbnNvcl9uYW1lX2xpc3Q6CiAgICAgICAgICAgIGlmICgKICAgICAgICAgICAgICAgIHNlbGYuZW5naW5lLmdldF90ZW5zb3JfbW9kZShuYW1lKSA9PSB0cnQuVGVuc29ySU9Nb2RlLklOUFVUCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9sb2NhdGlvbihuYW1lKSA9PSB0cnQuVGVuc29yTG9jYXRpb24uREVWSUNFCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5idWZmZXJbbmFtZV1bMl0gPiAwCiAgICAgICAgICAgICk6CiAgICAgICAgICAgICAgICBzZWxmLl9lbnN1cmVfaW5wdXRfZHR5cGUobmFtZSkKICAgICAgICAgICAgICAgIGNoZWNrQ3VkYUVycm9ycygKICAgICAgICAgICAgICAgICAgICBjdWRhcnQuY3VkYU1lbWNweSgKICAgICAgICAgICAgICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV1bMV0sCiAgICAgICAgICAgICAgICAgICAgICAgIHNlbGYuYnVmZmVyW25hbWVdWzBdLmN0eXBlcy5kYXRhLAogICAgICAgICAgICAgICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVsyXSwKICAgICAgICAgICAgICAgICAgICAgICAgY3VkYXJ0LmN1ZGFNZW1jcHlLaW5kLmN1ZGFNZW1jcHlIb3N0VG9EZXZpY2UsCiAgICAgICAgICAgICAgICAgICAgKQogICAgICAgICAgICAgICAgKQoKICAgICAgICBpZiBub3Qgc2VsZi5jb250ZXh0LmV4ZWN1dGVfYXN5bmNfdjMoc3RyZWFtKToKICAgICAgICAgICAgcmFpc2UgUnVudGltZUVycm9yKGYiVGVuc29yUlQgZXhlY3V0ZV9hc3luY192MyBmYWlsZWQgZm9yIHtzZWxmLm1vZGVsfSIpCgogICAgICAgIGZvciBuYW1lIGluIHNlbGYub3V0cHV0X2FsbG9jYXRvcl9tYXA6CiAgICAgICAgICAgIG15T3V0cHV0QWxsb2NhdG9yID0gc2VsZi5jb250ZXh0LmdldF9vdXRwdXRfYWxsb2NhdG9yKG5hbWUpCiAgICAgICAgICAgIHJ1bnRpbWVfc2hhcGUgPSBteU91dHB1dEFsbG9jYXRvci5zaGFwZQogICAgICAgICAgICBkYXRhX3R5cGUgPSBzZWxmLmVuZ2luZS5nZXRfdGVuc29yX2R0eXBlKG5hbWUpCiAgICAgICAgICAgIG5wX2R0eXBlID0gbnAuZHR5cGUodHJ0Lm5wdHlwZShkYXRhX3R5cGUpKQogICAgICAgICAgICBob3N0X2J1ZmZlciA9IG5wLmVtcHR5KHJ1bnRpbWVfc2hhcGUsIGR0eXBlPW5wX2R0eXBlKQogICAgICAgICAgICBkZXZpY2VfYnVmZmVyID0gbXlPdXRwdXRBbGxvY2F0b3IuYWRkcmVzcwogICAgICAgICAgICBuX2J5dGVzID0gaW50KHRydC52b2x1bWUocnVudGltZV9zaGFwZSkpICogbnBfZHR5cGUuaXRlbXNpemUKICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV0gPSBbaG9zdF9idWZmZXIsIGRldmljZV9idWZmZXIsIG5fYnl0ZXNdCgogICAgICAgIGZvciBuYW1lIGluIHNlbGYudGVuc29yX25hbWVfbGlzdDoKICAgICAgICAgICAgaWYgKAogICAgICAgICAgICAgICAgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9tb2RlKG5hbWUpID09IHRydC5UZW5zb3JJT01vZGUuT1VUUFVUCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9sb2NhdGlvbihuYW1lKSA9PSB0cnQuVGVuc29yTG9jYXRpb24uREVWSUNFCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5idWZmZXJbbmFtZV1bMl0gPiAwCiAgICAgICAgICAgICk6CiAgICAgICAgICAgICAgICBjaGVja0N1ZGFFcnJvcnMoCiAgICAgICAgICAgICAgICAgICAgY3VkYXJ0LmN1ZGFNZW1jcHkoCiAgICAgICAgICAgICAgICAgICAgICAgIHNlbGYuYnVmZmVyW25hbWVdWzBdLmN0eXBlcy5kYXRhLAogICAgICAgICAgICAgICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVsxXSwKICAgICAgICAgICAgICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV1bMl0sCiAgICAgICAgICAgICAgICAgICAgICAgIGN1ZGFydC5jdWRhTWVtY3B5S2luZC5jdWRhTWVtY3B5RGV2aWNlVG9Ib3N0LAogICAgICAgICAgICAgICAgICAgICkKICAgICAgICAgICAgICAgICkKCiAgICAgICAgcmV0dXJuCgogICAgZGVmIGluZmVyX2FzeW5jKHNlbGYsIHN0cmVhbT0wKSAtPiBOb25lOgogICAgICAgIGZvciBuYW1lIGluIHNlbGYudGVuc29yX25hbWVfbGlzdDoKICAgICAgICAgICAgaWYgKAogICAgICAgICAgICAgICAgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9tb2RlKG5hbWUpID09IHRydC5UZW5zb3JJT01vZGUuSU5QVVQKICAgICAgICAgICAgICAgIGFuZCBzZWxmLmVuZ2luZS5nZXRfdGVuc29yX2xvY2F0aW9uKG5hbWUpID09IHRydC5UZW5zb3JMb2NhdGlvbi5ERVZJQ0UKICAgICAgICAgICAgICAgIGFuZCBzZWxmLmJ1ZmZlcltuYW1lXVsyXSA+IDAKICAgICAgICAgICAgKToKICAgICAgICAgICAgICAgIHNlbGYuX2Vuc3VyZV9pbnB1dF9kdHlwZShuYW1lKQogICAgICAgICAgICAgICAgY2hlY2tDdWRhRXJyb3JzKAogICAgICAgICAgICAgICAgICAgIGN1ZGFydC5jdWRhTWVtY3B5QXN5bmMoCiAgICAgICAgICAgICAgICAgICAgICAgIHNlbGYuYnVmZmVyW25hbWVdWzFdLAogICAgICAgICAgICAgICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVswXS5jdHlwZXMuZGF0YSwKICAgICAgICAgICAgICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV1bMl0sCiAgICAgICAgICAgICAgICAgICAgICAgIGN1ZGFydC5jdWRhTWVtY3B5S2luZC5jdWRhTWVtY3B5SG9zdFRvRGV2aWNlLAogICAgICAgICAgICAgICAgICAgICAgICBzdHJlYW0sCiAgICAgICAgICAgICAgICAgICAgKQogICAgICAgICAgICAgICAgKQoKICAgICAgICBpZiBub3Qgc2VsZi5jb250ZXh0LmV4ZWN1dGVfYXN5bmNfdjMoc3RyZWFtKToKICAgICAgICAgICAgcmFpc2UgUnVudGltZUVycm9yKGYiVGVuc29yUlQgZXhlY3V0ZV9hc3luY192MyBmYWlsZWQgZm9yIHtzZWxmLm1vZGVsfSIpCgogICAgICAgIGZvciBuYW1lIGluIHNlbGYub3V0cHV0X2FsbG9jYXRvcl9tYXA6CiAgICAgICAgICAgIG15T3V0cHV0QWxsb2NhdG9yID0gc2VsZi5jb250ZXh0LmdldF9vdXRwdXRfYWxsb2NhdG9yKG5hbWUpCiAgICAgICAgICAgIHJ1bnRpbWVfc2hhcGUgPSBteU91dHB1dEFsbG9jYXRvci5zaGFwZQogICAgICAgICAgICBkYXRhX3R5cGUgPSBzZWxmLmVuZ2luZS5nZXRfdGVuc29yX2R0eXBlKG5hbWUpCiAgICAgICAgICAgIG5wX2R0eXBlID0gbnAuZHR5cGUodHJ0Lm5wdHlwZShkYXRhX3R5cGUpKQogICAgICAgICAgICBob3N0X2J1ZmZlciA9IG5wLmVtcHR5KHJ1bnRpbWVfc2hhcGUsIGR0eXBlPW5wX2R0eXBlKQogICAgICAgICAgICBkZXZpY2VfYnVmZmVyID0gbXlPdXRwdXRBbGxvY2F0b3IuYWRkcmVzcwogICAgICAgICAgICBuX2J5dGVzID0gaW50KHRydC52b2x1bWUocnVudGltZV9zaGFwZSkpICogbnBfZHR5cGUuaXRlbXNpemUKICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV0gPSBbaG9zdF9idWZmZXIsIGRldmljZV9idWZmZXIsIG5fYnl0ZXNdCgogICAgICAgIGZvciBuYW1lIGluIHNlbGYudGVuc29yX25hbWVfbGlzdDoKICAgICAgICAgICAgaWYgKAogICAgICAgICAgICAgICAgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9tb2RlKG5hbWUpID09IHRydC5UZW5zb3JJT01vZGUuT1VUUFVUCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5lbmdpbmUuZ2V0X3RlbnNvcl9sb2NhdGlvbihuYW1lKSA9PSB0cnQuVGVuc29yTG9jYXRpb24uREVWSUNFCiAgICAgICAgICAgICAgICBhbmQgc2VsZi5idWZmZXJbbmFtZV1bMl0gPiAwCiAgICAgICAgICAgICk6CiAgICAgICAgICAgICAgICBjaGVja0N1ZGFFcnJvcnMoCiAgICAgICAgICAgICAgICAgICAgY3VkYXJ0LmN1ZGFNZW1jcHlBc3luYygKICAgICAgICAgICAgICAgICAgICAgICAgc2VsZi5idWZmZXJbbmFtZV1bMF0uY3R5cGVzLmRhdGEsCiAgICAgICAgICAgICAgICAgICAgICAgIHNlbGYuYnVmZmVyW25hbWVdWzFdLAogICAgICAgICAgICAgICAgICAgICAgICBzZWxmLmJ1ZmZlcltuYW1lXVsyXSwKICAgICAgICAgICAgICAgICAgICAgICAgY3VkYXJ0LmN1ZGFNZW1jcHlLaW5kLmN1ZGFNZW1jcHlEZXZpY2VUb0hvc3QsCiAgICAgICAgICAgICAgICAgICAgICAgIHN0cmVhbSwKICAgICAgICAgICAgICAgICAgICApCiAgICAgICAgICAgICAgICApCgogICAgICAgIHJldHVybgoKICAgIGRlZiBfX2RlbF9fKHNlbGYpOgogICAgICAgIGlmIGhhc2F0dHIoc2VsZiwgImJ1ZmZlciIpIGFuZCBzZWxmLmJ1ZmZlciBpcyBub3QgTm9uZToKICAgICAgICAgICAgZm9yIF8sIGRldmljZV9idWZmZXIsIF8gaW4gc2VsZi5idWZmZXIudmFsdWVzKCk6CiAgICAgICAgICAgICAgICBpZiAoCiAgICAgICAgICAgICAgICAgICAgZGV2aWNlX2J1ZmZlciBpcyBub3QgTm9uZQogICAgICAgICAgICAgICAgICAgIGFuZCBkZXZpY2VfYnVmZmVyICE9IDAKICAgICAgICAgICAgICAgICAgICBhbmQgY3VkYXJ0IGlzIG5vdCBOb25lCiAgICAgICAgICAgICAgICApOgogICAgICAgICAgICAgICAgICAgIHRyeToKICAgICAgICAgICAgICAgICAgICAgICAgY2hlY2tDdWRhRXJyb3JzKGN1ZGFydC5jdWRhRnJlZShkZXZpY2VfYnVmZmVyKSkKICAgICAgICAgICAgICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICAgICAgICAgICAgICBwYXNzCiAgICAgICAgcmV0dXJuCg==').decode('utf-8')
+trt_utils.write_text(code, encoding="utf-8")
+py_compile.compile(str(trt_utils), doraise=True)
+PYEOF
+
+    if [[ "$FORCE_REBUILD" -eq 1 ]]; then
+        rm -f "${TRT_OUT_DIR}"/*.engine
+    fi
+
+    "$VENV_PY" - "$DITTO_ROOT" "$ONNX_DIR" "$TRT_OUT_DIR" "$ONLINE_CFG" "$FORCE_REBUILD" <<'PYEOF'
+import base64
+exec(base64.b64decode('aW1wb3J0IG9zCmltcG9ydCBwaWNrbGUKaW1wb3J0IHN5cwppbXBvcnQgdGltZQpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKCmltcG9ydCBvbm54CmZyb20gb25ueCBpbXBvcnQgaGVscGVyCmltcG9ydCB0ZW5zb3JydCBhcyB0cnQKCl8sIG9ubnhfZGlyX3MsIHRydF9kaXJfcywgb25saW5lX2NmZ19zLCBmb3JjZV9zID0gc3lzLmFyZ3ZbMTo2XQpvbm54X2RpciA9IFBhdGgob25ueF9kaXJfcykKdHJ0X2RpciA9IFBhdGgodHJ0X2Rpcl9zKQpvbmxpbmVfY2ZnID0gUGF0aChvbmxpbmVfY2ZnX3MpCmZvcmNlX3JlYnVpbGQgPSBib29sKGludChmb3JjZV9zKSkKCnRydF9kaXIubWtkaXIocGFyZW50cz1UcnVlLCBleGlzdF9vaz1UcnVlKQpzdGFnZWRfZGlyID0gUGF0aCgiL3RtcC9kaXR0b19vbm54X3RydDExX3N0YWdlZCIpCnN0YWdlZF9kaXIubWtkaXIocGFyZW50cz1UcnVlLCBleGlzdF9vaz1UcnVlKQoKd2l0aCBvcGVuKG9ubGluZV9jZmcsICJyYiIpIGFzIGY6CiAgICBjZmcgPSBwaWNrbGUubG9hZChmKQoKZXhwZWN0ZWRfZW5naW5lcyA9IHNldCgpCgpkZWYgX3dhbGtfY2ZnKG9iaik6CiAgICBpZiBpc2luc3RhbmNlKG9iaiwgZGljdCk6CiAgICAgICAgZm9yIHYgaW4gb2JqLnZhbHVlcygpOgogICAgICAgICAgICBfd2Fsa19jZmcodikKICAgIGVsaWYgaXNpbnN0YW5jZShvYmosIChsaXN0LCB0dXBsZSkpOgogICAgICAgIGZvciB2IGluIG9iajoKICAgICAgICAgICAgX3dhbGtfY2ZnKHYpCiAgICBlbGlmIGlzaW5zdGFuY2Uob2JqLCBzdHIpIGFuZCBvYmouZW5kc3dpdGgoIi5lbmdpbmUiKToKICAgICAgICBleHBlY3RlZF9lbmdpbmVzLmFkZChvcy5wYXRoLmJhc2VuYW1lKG9iaikpCgpfd2Fsa19jZmcoY2ZnKQpvbm54X2ZpbGVzID0gc29ydGVkKG9ubnhfZGlyLmdsb2IoIioub25ueCIpKQpvbm54X2J5X3N0ZW0gPSB7cC5zdGVtOiBwIGZvciBwIGluIG9ubnhfZmlsZXN9CgpkZWYgX21hcF9lbmdpbmVfdG9fb25ueChlbmdpbmVfbmFtZSk6CiAgICBzdGVtID0gZW5naW5lX25hbWVbOi1sZW4oIi5lbmdpbmUiKV0KICAgIGZvciBjIGluIFtzdGVtXSArIFtzdGVtWzotbGVuKHMpXSBmb3IgcyBpbiAoIl9mcDE2IiwgIl9mcDMyIikgaWYgc3RlbS5lbmRzd2l0aChzKV06CiAgICAgICAgaWYgYyBpbiBvbm54X2J5X3N0ZW06CiAgICAgICAgICAgIHJldHVybiBvbm54X2J5X3N0ZW1bY10KICAgIGlmIHN0ZW0uc3RhcnRzd2l0aCgiaHViZXJ0Iik6CiAgICAgICAgZm9yIGssIHAgaW4gb25ueF9ieV9zdGVtLml0ZW1zKCk6CiAgICAgICAgICAgIGlmICJodWJlcnQiIGluIGs6CiAgICAgICAgICAgICAgICByZXR1cm4gcAogICAgcmV0dXJuIE5vbmUKCmRlZiBfbm9ybWFsaXplX2dyaWRzYW1wbGUzZF9vbm54KHNyY19wYXRoOiBQYXRoKSAtPiBQYXRoOgogICAgbW9kZWwgPSBvbm54LmxvYWQoc3RyKHNyY19wYXRoKSkKICAgIG1vZGlmaWVkID0gRmFsc2UKICAgIG1vZGVfaW50X21hcCA9IHswOiAibGluZWFyIiwgMTogIm5lYXJlc3QiLCAyOiAiY3ViaWMifQogICAgcGFkX2ludF9tYXAgPSB7MDogInplcm9zIiwgMTogImJvcmRlciIsIDI6ICJyZWZsZWN0aW9uIn0KCiAgICBmb3Igbm9kZSBpbiBtb2RlbC5ncmFwaC5ub2RlOgogICAgICAgIG9wX2xvdyA9IG5vZGUub3BfdHlwZS5sb3dlcigpCiAgICAgICAgaWYgImdyaWRzYW1wbGUiIG5vdCBpbiBvcF9sb3cgYW5kICJncmlkX3NhbXBsZSIgbm90IGluIG9wX2xvdzoKICAgICAgICAgICAgY29udGludWUKICAgICAgICBhdHRycyA9IHt9CiAgICAgICAgZm9yIGEgaW4gbm9kZS5hdHRyaWJ1dGU6CiAgICAgICAgICAgIGlmIGEudHlwZSA9PSBvbm54LkF0dHJpYnV0ZVByb3RvLklOVDoKICAgICAgICAgICAgICAgIGF0dHJzW2EubmFtZV0gPSBhLmkKICAgICAgICAgICAgZWxpZiBhLnR5cGUgPT0gb25ueC5BdHRyaWJ1dGVQcm90by5TVFJJTkc6CiAgICAgICAgICAgICAgICBhdHRyc1thLm5hbWVdID0gYS5zLmRlY29kZSgidXRmLTgiLCBlcnJvcnM9Imlnbm9yZSIpCiAgICAgICAgICAgIGVsaWYgYS50eXBlID09IG9ubnguQXR0cmlidXRlUHJvdG8uRkxPQVQ6CiAgICAgICAgICAgICAgICBhdHRyc1thLm5hbWVdID0gYS5mCgogICAgICAgIHJhd19tb2RlID0gYXR0cnMuZ2V0KCJtb2RlIiwgYXR0cnMuZ2V0KCJpbnRlcnBvbGF0aW9uX21vZGUiLCAibGluZWFyIikpCiAgICAgICAgbW9kZSA9IG1vZGVfaW50X21hcC5nZXQocmF3X21vZGUsICJsaW5lYXIiKSBpZiBpc2luc3RhbmNlKHJhd19tb2RlLCBpbnQpIGVsc2UgKAogICAgICAgICAgICAibGluZWFyIiBpZiBzdHIocmF3X21vZGUpLmxvd2VyKCkgaW4gKCJiaWxpbmVhciIsICJ0cmlsaW5lYXIiLCAibGluZWFyIikgZWxzZSBzdHIocmF3X21vZGUpLmxvd2VyKCkKICAgICAgICApCiAgICAgICAgcmF3X3BhZCA9IGF0dHJzLmdldCgicGFkZGluZ19tb2RlIiwgInplcm9zIikKICAgICAgICBwYWRkaW5nX21vZGUgPSBwYWRfaW50X21hcC5nZXQocmF3X3BhZCwgInplcm9zIikgaWYgaXNpbnN0YW5jZShyYXdfcGFkLCBpbnQpIGVsc2Ugc3RyKHJhd19wYWQpLmxvd2VyKCkKICAgICAgICBhbGlnbl9jb3JuZXJzID0gaW50KGF0dHJzLmdldCgiYWxpZ25fY29ybmVycyIsIDApKQoKICAgICAgICBub2RlLm9wX3R5cGUgPSAiR3JpZFNhbXBsZSIKICAgICAgICBub2RlLmRvbWFpbiA9ICIiCiAgICAgICAgZGVsIG5vZGUuYXR0cmlidXRlWzpdCiAgICAgICAgbm9kZS5hdHRyaWJ1dGUuZXh0ZW5kKFsKICAgICAgICAgICAgaGVscGVyLm1ha2VfYXR0cmlidXRlKCJtb2RlIiwgbW9kZSksCiAgICAgICAgICAgIGhlbHBlci5tYWtlX2F0dHJpYnV0ZSgicGFkZGluZ19tb2RlIiwgcGFkZGluZ19tb2RlKSwKICAgICAgICAgICAgaGVscGVyLm1ha2VfYXR0cmlidXRlKCJhbGlnbl9jb3JuZXJzIiwgYWxpZ25fY29ybmVycyksCiAgICAgICAgXSkKICAgICAgICBtb2RpZmllZCA9IFRydWUKCiAgICBpZiBub3QgbW9kaWZpZWQ6CiAgICAgICAgcmV0dXJuIHNyY19wYXRoCgogICAgZGVmYXVsdF9vcHNldCA9IG5leHQoKGltcCBmb3IgaW1wIGluIG1vZGVsLm9wc2V0X2ltcG9ydCBpZiBpbXAuZG9tYWluIGluICgiIiwgImFpLm9ubngiKSksIE5vbmUpCiAgICBpZiBkZWZhdWx0X29wc2V0IGlzIE5vbmU6CiAgICAgICAgaW1wID0gbW9kZWwub3BzZXRfaW1wb3J0LmFkZCgpCiAgICAgICAgaW1wLmRvbWFpbiA9ICIiCiAgICAgICAgaW1wLnZlcnNpb24gPSAyMAogICAgZWxpZiBkZWZhdWx0X29wc2V0LnZlcnNpb24gPCAyMDoKICAgICAgICBkZWZhdWx0X29wc2V0LnZlcnNpb24gPSAyMAoKICAgIGtlcHQgPSBbaW1wIGZvciBpbXAgaW4gbW9kZWwub3BzZXRfaW1wb3J0IGlmIGltcC5kb21haW4gaW4gKCIiLCAiYWkub25ueCIsICJhaS5vbm54Lm1sIildCiAgICBkZWwgbW9kZWwub3BzZXRfaW1wb3J0WzpdCiAgICBtb2RlbC5vcHNldF9pbXBvcnQuZXh0ZW5kKGtlcHQpCiAgICBvdXRfcGF0aCA9IHN0YWdlZF9kaXIgLyBzcmNfcGF0aC5uYW1lCiAgICBvbm54LnNhdmUobW9kZWwsIHN0cihvdXRfcGF0aCkpCiAgICByZXR1cm4gb3V0X3BhdGgKCmRlZiBfaW5mZXJfZHluYW1pY19wcm9maWxlKG9ubnhfbmFtZSwgc2hhcGUpOgogICAgbG93X21vZGVsID0gb25ueF9uYW1lLmxvd2VyKCkKICAgIG1pbnMsIG9wdHMsIG1heHMgPSBbXSwgW10sIFtdCiAgICByYW5rID0gbGVuKHNoYXBlKQogICAgZm9yIGF4aXMsIGQgaW4gZW51bWVyYXRlKHNoYXBlKToKICAgICAgICBpZiBkID4gMDoKICAgICAgICAgICAgbWlucy5hcHBlbmQoZCk7IG9wdHMuYXBwZW5kKGQpOyBtYXhzLmFwcGVuZChkKQogICAgICAgICAgICBjb250aW51ZQogICAgICAgIGlmIGF4aXMgPT0gMCBhbmQgKCJodWJlcnQiIG5vdCBpbiBsb3dfbW9kZWwgb3IgcmFuayA+IDEpOgogICAgICAgICAgICBtaW5zLmFwcGVuZCgxKTsgb3B0cy5hcHBlbmQoMSk7IG1heHMuYXBwZW5kKDQpCiAgICAgICAgZWxpZiAiaHViZXJ0IiBpbiBsb3dfbW9kZWw6CiAgICAgICAgICAgIG1pbnMuYXBwZW5kKDY0MCk7IG9wdHMuYXBwZW5kKDY0ODApOyBtYXhzLmFwcGVuZCgxNjAwMDApCiAgICAgICAgZWxpZiAibG1kbSIgaW4gbG93X21vZGVsOgogICAgICAgICAgICBtaW5zLmFwcGVuZCgxKTsgb3B0cy5hcHBlbmQoODApOyBtYXhzLmFwcGVuZCgyNTYpCiAgICAgICAgZWxpZiAiZGV0IiBpbiBsb3dfbW9kZWwgb3IgImJsYXplIiBpbiBsb3dfbW9kZWw6CiAgICAgICAgICAgIG1pbnMuYXBwZW5kKDEpOyBvcHRzLmFwcGVuZCgxKTsgbWF4cy5hcHBlbmQoMikKICAgICAgICBlbHNlOgogICAgICAgICAgICBtaW5zLmFwcGVuZCgxKTsgb3B0cy5hcHBlbmQoMSk7IG1heHMuYXBwZW5kKDgpCiAgICByZXR1cm4gdHVwbGUobWlucyksIHR1cGxlKG9wdHMpLCB0dXBsZShtYXhzKQoKZGVmIF9idWlsZF9lbmdpbmVfdHJ0MTEob25ueF9wYXRoOiBQYXRoLCBlbmdpbmVfcGF0aDogUGF0aCk6CiAgICBidWlsZF9vbm54ID0gX25vcm1hbGl6ZV9ncmlkc2FtcGxlM2Rfb25ueChvbm54X3BhdGgpCiAgICBsb2dnZXIgPSB0cnQuTG9nZ2VyKHRydC5Mb2dnZXIuV0FSTklORykKICAgIHRydC5pbml0X2xpYm52aW5mZXJfcGx1Z2lucyhsb2dnZXIsICIiKQogICAgYnVpbGRlciA9IHRydC5CdWlsZGVyKGxvZ2dlcikKICAgIG5ldHdvcmsgPSBidWlsZGVyLmNyZWF0ZV9uZXR3b3JrKDApCiAgICBwYXJzZXIgPSB0cnQuT25ueFBhcnNlcihuZXR3b3JrLCBsb2dnZXIpCiAgICBpZiBub3QgcGFyc2VyLnBhcnNlX2Zyb21fZmlsZShzdHIoYnVpbGRfb25ueCkpOgogICAgICAgIGVycnMgPSBbc3RyKHBhcnNlci5nZXRfZXJyb3IoaSkpIGZvciBpIGluIHJhbmdlKHBhcnNlci5udW1fZXJyb3JzKV0KICAgICAgICByYWlzZSBSdW50aW1lRXJyb3IoZiJPTk5YIHBhcnNlIGZhaWxlZCBmb3Ige29ubnhfcGF0aC5uYW1lfToge2VycnN9IikKCiAgICBjb25maWcgPSBidWlsZGVyLmNyZWF0ZV9idWlsZGVyX2NvbmZpZygpCiAgICBjb25maWcuc2V0X21lbW9yeV9wb29sX2xpbWl0KHRydC5NZW1vcnlQb29sVHlwZS5XT1JLU1BBQ0UsIDQgPDwgMzApCiAgICBpZiBoYXNhdHRyKHRydC5CdWlsZGVyRmxhZywgIlRGMzIiKToKICAgICAgICBjb25maWcuc2V0X2ZsYWcodHJ0LkJ1aWxkZXJGbGFnLlRGMzIpCgogICAgaWYgYW55KGFueShkIDwgMCBmb3IgZCBpbiBuZXR3b3JrLmdldF9pbnB1dChpKS5zaGFwZSkgZm9yIGkgaW4gcmFuZ2UobmV0d29yay5udW1faW5wdXRzKSk6CiAgICAgICAgcHJvZmlsZSA9IGJ1aWxkZXIuY3JlYXRlX29wdGltaXphdGlvbl9wcm9maWxlKCkKICAgICAgICBmb3IgaSBpbiByYW5nZShuZXR3b3JrLm51bV9pbnB1dHMpOgogICAgICAgICAgICBpbnAgPSBuZXR3b3JrLmdldF9pbnB1dChpKQogICAgICAgICAgICBzaHAgPSB0dXBsZShpbnAuc2hhcGUpCiAgICAgICAgICAgIGlmIGFueShkIDwgMCBmb3IgZCBpbiBzaHApOgogICAgICAgICAgICAgICAgbW4sIG9wLCBteCA9IF9pbmZlcl9keW5hbWljX3Byb2ZpbGUob25ueF9wYXRoLm5hbWUsIHNocCkKICAgICAgICAgICAgICAgIHByb2ZpbGUuc2V0X3NoYXBlKGlucC5uYW1lLCBtbiwgb3AsIG14KQogICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgcHJvZmlsZS5zZXRfc2hhcGUoaW5wLm5hbWUsIHNocCwgc2hwLCBzaHApCiAgICAgICAgY29uZmlnLmFkZF9vcHRpbWl6YXRpb25fcHJvZmlsZShwcm9maWxlKQoKICAgIHQwID0gdGltZS5wZXJmX2NvdW50ZXIoKQogICAgc2VyaWFsaXplZCA9IGJ1aWxkZXIuYnVpbGRfc2VyaWFsaXplZF9uZXR3b3JrKG5ldHdvcmssIGNvbmZpZykKICAgIGlmIHNlcmlhbGl6ZWQgaXMgTm9uZToKICAgICAgICByYWlzZSBSdW50aW1lRXJyb3IoZiJidWlsZF9zZXJpYWxpemVkX25ldHdvcmsgcmV0dXJuZWQgTm9uZSBmb3Ige29ubnhfcGF0aC5uYW1lfSIpCiAgICBlbmdpbmVfcGF0aC53cml0ZV9ieXRlcyhieXRlcyhzZXJpYWxpemVkKSkKICAgIGR0ID0gdGltZS5wZXJmX2NvdW50ZXIoKSAtIHQwCiAgICBzel9tYiA9IGVuZ2luZV9wYXRoLnN0YXQoKS5zdF9zaXplIC8gKDEwMjQgKiAxMDI0KQogICAgcHJpbnQoZiIgIFtCVUlMVF0ge2VuZ2luZV9wYXRoLm5hbWV9ICh7c3pfbWI6LjFmfSBNQikgaW4ge2R0Oi4xZn1zIikKCnNraXBwZWRfb3B0aW9uYWwgPSBbXQpmb3IgZW5nX25hbWUgaW4gc29ydGVkKGV4cGVjdGVkX2VuZ2luZXMpOgogICAgZW5nX3BhdGggPSB0cnRfZGlyIC8gZW5nX25hbWUKICAgIGlmIGVuZ19wYXRoLmlzX2ZpbGUoKSBhbmQgbm90IGZvcmNlX3JlYnVpbGQ6CiAgICAgICAgcHJpbnQoZiIgIFtTS0lQXSAge2VuZ19uYW1lfSIpCiAgICAgICAgY29udGludWUKICAgIHNyY19vbm54ID0gX21hcF9lbmdpbmVfdG9fb25ueChlbmdfbmFtZSkKICAgIGlmIHNyY19vbm54IGlzIE5vbmU6CiAgICAgICAgc2tpcHBlZF9vcHRpb25hbC5hcHBlbmQoZW5nX25hbWUpCiAgICAgICAgY29udGludWUKICAgIHByaW50KGYiICBbQlVJTERdIHtzcmNfb25ueC5uYW1lfSAtPiB7ZW5nX25hbWV9IC4uLiIpCiAgICBfYnVpbGRfZW5naW5lX3RydDExKHNyY19vbm54LCBlbmdfcGF0aCkKCmlmIHNraXBwZWRfb3B0aW9uYWw6CiAgICBwcmludChmIiAgW1dBUk5dIFNraXBwZWQgb3B0aW9uYWwvdW5tYXBwZWQgY29uZmlnIGVuZ2luZShzKToge3NraXBwZWRfb3B0aW9uYWx9IikKcHJpbnQoIiAgW1BBU1NdIFRlbnNvclJUIGVuZ2luZXMgcmVhZHkuIikK').decode('utf-8'))
+PYEOF
+fi
+
+# ------------------------------------------------------------------------------
+# 4. Default Config, Prompt & Deferred Launcher (No Service Init Unless --run)
+# ------------------------------------------------------------------------------
+GEMMA_CFG_JSON="${CONFIGS_DIR}/delores_node_config.json"
+DEFAULT_PROMPT_TXT="${CONFIGS_DIR}/delores_system_prompt.txt"
+
+if [[ -z "$SYS_PROMPT" && ! -f "$DEFAULT_PROMPT_TXT" ]]; then
+    cat <<'EOF' > "$DEFAULT_PROMPT_TXT"
+You are Delores, a sharp, direct, conversational AI assistant.
+Keep spoken responses natural, concise, and clear with a maximum budget of @_max_new_tokens tokens.
+EOF
+fi
+[[ -z "$SYS_PROMPT" ]] && SYS_PROMPT="$DEFAULT_PROMPT_TXT"
+
+AUTO_CTX="$OVERRIDE_CTX"
+if [[ "$AUTO_CTX" -le 0 ]]; then
+    if [[ "$GPU_VRAM_MB" -ge 80000 ]]; then
+        AUTO_CTX=32768
+    elif [[ "$GPU_VRAM_MB" -ge 40000 ]]; then
+        AUTO_CTX=24576
+    else
+        AUTO_CTX=12288
+    fi
+fi
+
+"$VENV_PY" - "$GEMMA_CFG_JSON" "$GGUF_FILE" "$MMPROJ_FILE" "$SYS_PROMPT" "$PHYS_CORES" "$GEMMA_PORT" "$AUTO_CTX" <<'PYEOF'
+import json, sys
+out_path, gguf, mmproj, prompt_path, threads, port, ctx = sys.argv[1:8]
+cfg = {
+    "gguf_file": gguf,
+    "mmproj_file": mmproj or None,
+    "instruction_path": prompt_path,
+    "threads": max(1, int(threads)),
+    "port": int(port),
+    "server_name": "gemma4",
+    "default_ctx": int(ctx),
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+PYEOF
+
+LAUNCHER="${BIN_DIR}/start_delores_node.sh"
+cat <<EOF > "$LAUNCHER"
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -f "${ENV_PROFILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${ENV_PROFILE}"
+fi
+
+MODE="\${1:-${ROLE}}"
+IMG_PATH="\${2:-${AVATAR_IMG}}"
+
+case "\$MODE" in
+    face)
+        if [[ -z "\$IMG_PATH" || ! -f "\$IMG_PATH" ]]; then
+            echo "[ERROR] Avatar image not found. Pass image path as arg 2: \$0 face /path/to/face.jpg" >&2
+            exit 1
+        fi
+        exec "${VENV_PY}" - <<PYEOF
+import sys, Pyro5.api
+sys.path.insert(0, "${CUSTOM_LIBS}")
+from LP_voice2face import TalkingHeadService
+
+svc = TalkingHeadService("\$IMG_PATH", steps_override=int("${DITTO_STEPS:-10}"))
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=${FACE_PORT})
+uri = daemon.register(svc, objectId="face")
+print(f"Talking Head Service warm and listening on: {uri}", flush=True)
+print(f"startup complete: {uri}", flush=True)
+daemon.requestLoop()
+PYEOF
+        ;;
+    gemma)
+        if [[ ! -f "${PYTHON_ROOT}/run_g7_gemma.py" ]]; then
+            echo "[ERROR] Missing ${PYTHON_ROOT}/run_g7_gemma.py" >&2
+            exit 1
+        fi
+        EXTRA_ARGS=()
+        [[ -n "${GGUF_FILE}" ]] && EXTRA_ARGS+=(--gguf "${GGUF_FILE}")
+        [[ -n "${MMPROJ_FILE}" ]] && EXTRA_ARGS+=(--mmproj "${MMPROJ_FILE}")
+        [[ "${OVERRIDE_CTX}" -gt 0 ]] && EXTRA_ARGS+=(-ctx "${OVERRIDE_CTX}")
+        exec "${VENV_PY}" "${PYTHON_ROOT}/run_g7_gemma.py" \\
+            -c "${GEMMA_CFG_JSON}" \\
+            --img "\${IMG_PATH:-/python/void-0.jpg}" \\
+            -mxt "${MAX_NEW_TOKENS}" \\
+            "\${EXTRA_ARGS[@]}" "\$@"
+        ;;
+    both)
+        exec "${VENV_PY}" "${PYTHON_ROOT}/run_g7_gemma.py" \\
+            -c "${GEMMA_CFG_JSON}" \\
+            --img "\${IMG_PATH:-/python/void-0.jpg}" \\
+            -mxt "${MAX_NEW_TOKENS}" "\$@"
+        ;;
+    *)
+        echo "Usage: \$0 [face|gemma|both] [/path/to/avatar.jpg]" >&2
+        exit 1
+        ;;
+esac
+EOF
+chmod +x "$LAUNCHER"
+
+echo ""
+echo "=== Setup Installed (Services Not Initialized) ==="
+echo "  Dirs      : ${PYTHON_ROOT}/{.venv,ai_function_lib,bin,configs,custom_libs,documents}"
+echo "  Env file  : ${ENV_PROFILE} (run 'source ${ENV_PROFILE}' or open a new shell)"
+echo "  Launcher  : ${LAUNCHER} (deferred until called or --run)"
+echo "  Host IP   : ${PRIV_IP} (ports ${GEMMA_PORT} / ${FACE_PORT})"
+
+if [[ "$AUTO_RUN" -eq 1 ]]; then
+    exec "$LAUNCHER" "$ROLE" "$AVATAR_IMG"
+fi

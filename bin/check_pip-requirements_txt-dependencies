@@ -1,0 +1,137 @@
+#!/usr/bin/env python
+#!/usr/bin/env python3
+"""
+Requirements Dependency Mapper
+Scans a requirements.txt file and identifies child dependencies for each package 
+without mutating your active environment.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Dict, List, Set
+
+# Regex to strip common PEP 508 environment markers or extras notation for cleaner display
+MARKER_RE = re.compile(r";\s*.*$")
+EXTRA_RE = re.compile(r"extra\s*==\s*['\"].*?['\"]")
+
+
+def parse_requirements_file(file_path: str) -> List[str]:
+    """Parses clean package targets out of requirements.txt file lines."""
+    if not os.path.exists(file_path):
+        print(f"Error: File '{file_path}' does not exist.", file=sys.stderr)
+        sys.exit(1)
+
+    reqs = []
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith(("#", "-", "@", ".")):
+                continue
+            # Trim trailing comments
+            if " #" in line:
+                line = line.split(" #")[0].strip()
+            if line:
+                reqs.append(line)
+    return reqs
+
+
+def get_dependencies_via_dry_run(req: str) -> List[str]:
+    """
+    Downloads only the metadata/wheel wheel architecture targets into a temp directory
+    using pip download to discover child requirements without executing setup installations.
+    """
+    dependencies: Set[str] = set()
+    
+    # Create an isolated temporary directory to evaluate the wheel metadata
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cmd = [
+            sys.executable,
+            "-m",
+            "pip",
+            "download",
+            "--no-deps",
+            "--only-binary=:all:", # Prefer wheels to pull METADATA safely
+            "-d", tmpdir,
+            req
+        ]
+        
+        # Fallback to source distributions if binary wheels are absent
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            # Retry without forcing binaries if wheels aren't found
+            cmd.remove("--only-binary=:all:")
+            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if result.returncode != 0:
+                return ["Error: Unable to resolve or fetch package data"]
+
+        # Parse child requirements from downloaded wheel metadata using modern extraction tools
+        # We invoke pip's inspection engine via a sub-download log or standard inspection
+        # For simplicity and absolute reliability, we extract via pip's standard output stream
+        # when running an intentional simulation dry-run.
+        
+        dry_run_cmd = [
+            sys.executable, "-m", "pip", "download", "--dry-run", req
+        ]
+        dry_run_res = subprocess.run(dry_run_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        
+        if dry_run_res.returncode == 0:
+            # Parse lines showing what pip resolved to fetch
+            for line in dry_run_res.stdout.splitlines():
+                # Format: "Would download/skip <package>"
+                match = re.search(r"(?:Would download|Would skip)\s+([a-zA-Z0-9_\-\.]+)", line)
+                if match:
+                    resolved_pkg = match.group(1)
+                    # Exclude the parent package itself
+                    if resolved_pkg.lower() not in req.lower():
+                        dependencies.add(resolved_pkg)
+
+    return sorted(list(dependencies)) if dependencies else ["None (No sub-dependencies found)"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Map sub-dependencies from requirements.txt")
+    parser.add_argument(
+        "-f", "--file", required=True, help="Path to your requirements file"
+    )
+    args = parser.parse_args()
+
+    print(f"[*] Analyzing file targets: {args.file}")
+    packages = parse_requirements_file(args.file)
+
+    if not packages:
+        print("[!] No valid package entries discovered.")
+        return
+
+    print(f"[*] Discovered {len(packages)} parents. Fetching metadata graph indices...")
+    print("-" * 70)
+
+    dependency_map: Dict[str, List[str]] = {}
+
+    for idx, pkg in enumerate(packages, 1):
+        print(f"[{idx}/{len(packages)}] Inspecting targets for: {pkg}")
+        deps = get_dependencies_via_dry_run(pkg)
+        dependency_map[pkg] = deps
+
+    print("\n" + "=" * 70)
+    print("DEPENDENCY ANALYSIS MATRIX:")
+    print("=" * 70)
+
+    for parent, children in dependency_map.items():
+        print(f"\n📦 {parent}")
+        if len(children) == 1 and ("None" in children[0] or "Error" in children[0]):
+            print(f"   └── {children[0]}")
+        else:
+            for child in children:
+                print(f"   ├── {child}")
+
+
+if __name__ == "__main__":
+    main()
+
+

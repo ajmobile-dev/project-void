@@ -1,0 +1,50 @@
+Device State & Power
+Commands used to alter the basic power or operational status of a device.
+"Turn on the" (e.g., lights, TV, soundbar)
+"Turn off the" (e.g., amplifier, display, vacuum)
+"Power down the" (e.g., media center, computer)
+"Shut down the" (e.g., server, smart plug)
+"Boot up the" (e.g., PC, gaming console)
+"Restart the" (e.g., router, hub)
+"Wake up the" (e.g., display, sleeping interface)
+"Put to sleep the" (e.g., media player, living room setup)
+Access & Physical Control
+Commands used to operate physical barriers, motorized elements, or entry points.
+"Open the" (e.g., blinds, garage door, valve)
+"Close the" (e.g., curtains, front door, window shades)
+"Lock the" (e.g., smart lock, deadbolt, side gate)
+"Unlock the" (e.g., main entryway, back door)
+"Raise the" (e.g., projector screen, motorized desk)
+"Lower the" (e.g., garage gate, roller shutters)
+Audio & Media Playback
+Commands used to control media pipelines, soundbars, or audio matrix engines.
+"Play the" (e.g., playlist, stream, track)
+"Pause the" (e.g., movie, current song)
+"Stop the" (e.g., audio playback, white noise)
+"Mute the" (e.g., soundbar, microphone, master volume)
+"Unmute the" (e.g., audio interface, television)
+"Skip the" (e.g., track, introductory sequence)
+"Next" (e.g., song, video)"Previous" (e.g., chapter, track)
+"Fast-forward" (e.g., 30 seconds, to the end)
+"Rewind" (e.g., 10 seconds, to the beginning)
+Level & Parameter TuningCommands designed to scale or set a specific numerical or qualitative range.
+"Set the" (e.g., volume to 50%, temperature to 72 degrees)
+"Increase the" (e.g., bass, brightness, fan speed)
+"Decrease the" (e.g., volume, treble, thermostat)
+"Dim the" (e.g., overhead lights, accent LEDs)
+"Brighten the" (e.g., kitchen pendants, desk lamp)
+"Change the color of" (e.g., light strip to warm white)
+Navigation & Interface FocusCommands used to change directories, routes, or dashboard views within applications or network layers.
+"Go to" (e.g., home dashboard, bedroom view, main menu)
+"Navigate to" (e.g., settings page, custom URL)
+"Show the" (e.g., RTSP camera stream, weather panel)
+"Hide the" (e.g., overlay, media queue, lower third)
+"Switch to" (e.g., HDMI 1, optical input, Bluetooth mode)
+"Launch the" (e.g., application, automation script, routine)
+Automation & Routine ExecutionsCommands used to initiate multi-device presets or state loops.
+"Activate the" (e.g., "Leaving Home" sequence, "Movie Night" macro)
+"Deactivate the" (e.g., vacation mode, guest loop)
+"Run the" (e.g., diagnostic script, network broadcast wake-up)
+"Trigger the" (e.g., alarm sequence, panic macro)
+"Enable the" (e.g., motion alerts, continuous recording)
+"Disable the" (e.g., camera privacy mode, schedule overrides)

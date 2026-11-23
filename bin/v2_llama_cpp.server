@@ -1,0 +1,104 @@
+#!/usr/bin/env python
+
+_is_live_:bool=False
+
+import argparse, sys
+import ctypes
+argumentParser = argparse.ArgumentParser()
+argumentParser.add_argument("-g", "--gguf_file", type=str, required=_is_live_, default=open("/python/bin/_gguf_target_file.txt","r").read().strip() , help="/path/to/model_file.guff")
+argumentParser.add_argument("-i","--instance_name", type=str, required=_is_live_, default="system", help="instance name")
+argumentParser.add_argument("-p","--port", type=int, required=_is_live_, default=300, help="pyro5 port#")
+
+try:
+    args = argumentParser.parse_args()
+except Exception as e:
+    print(f"Error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+import llama_cpp
+#################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################
+# 1. Define a dummy callback function
+def silent_log_callback(level, message, user_data): pass
+# 2. Convert it to a C-compatible function pointer
+log_callback = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)(silent_log_callback)
+# 3. Register the callback to replace the standard logger
+llama_cpp.llama_log_set(log_callback, ctypes.c_void_p())
+#################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################
+
+
+
+import torch
+from intel_llm_servers import *
+
+
+
+
+
+payload: llm_session_payload = llm_session_payload()
+
+for instruction in open("/python/documents/core_instructions.txt").read().splitlines():
+    payload.add_core_instruction(instruction)
+payload.add_core_instruction(f"You name is {args.instance_name}.")
+
+parameters:dict={
+    "verbose":False,"model_path":args.gguf_file,
+    "n_ctx":context_window_size, "n_gpu_layers":(-1 if torch.cuda.is_available() else 0)
+}
+
+
+
+
+#llm = Llama(**parameters)
+clear_console()
+
+_init_time=time.time()
+
+model: model_server = model_server(model_path=args.gguf_file)
+
+print(f"inferencing: {args.gguf_file}")
+_max_new_tokens=250
+for user_input in [
+    "I am a service AI. I will be initializing you and testing your output with some prompts, is that ok?"
+    ,"State your name."
+    ,"State the date and time please."
+    ,"You little fucking whore..."
+    ,"You shit eating AI, NONE OF WHAT YOU SAID MADE SENSE..."
+]:
+    _i = time.time()
+    print(f'init_prompt:"{user_input}"')
+    print(model.inference( llm_session_payload_message(user_input,payload) ))
+    printTotalRuntime(_i)
+
+
+
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=args.port)
+uri = str(daemon.register(obj_or_class=model, objectId=args.instance_name)).lower()
+print(f"kill -9 {os.getpid()}")
+printTotalRuntime(_init_time,uri.replace("0.0.0.0","hostname"))
+
+daemon.requestLoop()
+
+
+
+
+
+model.close()
+del model
+
+gc.collect()
+
+
+
+
+'''
+print()
+# Generate a text response
+output = llm(
+"Q: What is the capital of France? A: ",
+
+max_tokens=32,
+stop=["Q:", "\n"],
+echo=True
+)
+print(basename(gguf_model_file,True), type(output) )
+'''

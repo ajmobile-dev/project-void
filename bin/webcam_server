@@ -1,0 +1,157 @@
+#!/usr/bin/env python
+
+import asyncio
+import logging
+from collections.abc import Generator
+from contextlib import asynccontextmanager
+
+import cv2
+import uvicorn
+from cv2_enumerate_cameras import enumerate_cameras
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, StreamingResponse
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("MultiWebcamServer")
+
+
+class WebcamStreamer:
+    """Manages an individual webcam device instance."""
+    def __init__(self, index: int, name: str, backend: int) -> None:
+        self.index = index
+        self.name = name
+        self.backend = backend
+        self.cap: cv2.VideoCapture | None = None
+        self.is_running = False
+
+    def start(self) -> None:
+        logger.info(f"Starting '{self.name}' on index {self.index}...")
+        self.cap = cv2.VideoCapture(self.index, self.backend)
+        
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
+
+        if not self.cap.isOpened():
+            logger.error(f"Hardware failure: Could not open {self.name}")
+            return
+        
+        self.is_running = True
+        logger.info(f"Successfully initialized: {self.name}")
+
+    def stop(self) -> None:
+        self.is_running = False
+        if self.cap and self.cap.isOpened():
+            self.cap.release()
+            logger.info(f"Released hardware for: {self.name}")
+
+    def generate_frames(self) -> Generator[bytes, None, None]:
+        while self.is_running and self.cap:
+            success, frame = self.cap.read()
+            if not success:
+                continue
+
+            success, jpeg_buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if not success:
+                continue
+
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n" + jpeg_buffer.tobytes() + b"\r\n"
+            )
+
+
+camera_registry: dict[int, WebcamStreamer] = {}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> Generator[None, None, None]:
+    """Auto-detects and spins up all system webcams safely on application startup."""
+    logger.info("Scanning system for available video input devices...")
+    detected_devices = enumerate_cameras()
+    
+    if not detected_devices:
+        logger.critical("No connected webcams were detected on this machine!")
+    
+    for cam in detected_devices:
+        clean_id = cam.index if cam.index < 100 else cam.index % 100
+        if clean_id in camera_registry:
+            continue
+            
+        streamer = WebcamStreamer(index=cam.index, name=cam.name, backend=cam.backend)
+        streamer.start()
+        
+        if streamer.is_running:
+            camera_registry[clean_id] = streamer
+
+    yield
+    
+    logger.info("Shutting down application. Cleaning up camera resources...")
+    for streamer in camera_registry.values():
+        streamer.stop()
+
+
+app = FastAPI(title="Multi-Webcam HTTP Streamer", lifespan=lifespan)
+
+
+@app.get("/")
+async def dashboard() -> HTMLResponse:
+    """A responsive central UI displaying live feeds from all detected webcams simultaneously."""
+    if not camera_registry:
+        return HTMLResponse("<h1>No active webcams detected. Check hardware connections.</h1>", status_code=503)
+        
+    grid_items = ""
+    for cid, streamer in camera_registry.items():
+        grid_items += f"""
+        <div style="border: 2px solid #333; border-radius: 8px; padding: 10px; background: #fff;">
+            <h3>📷 [{cid}] {streamer.name}</h3>
+            <img src="/stream/{cid}" style="width: 100%; max-width: 640px; border-radius: 4px;" alt="{streamer.name}"/>
+            <p><a href="/stream/{cid}" target="_blank">Open Raw Stream</a></p>
+        </div>
+        """
+        
+    html_content = f"""
+    <html>
+        <head><title>Webcam Monitor Dashboard</title></head>
+        <body style="font-family: Arial, sans-serif; background: #f4f4f9; padding: 20px; margin: 0;">
+            <h1 style="color: #222;">Live Local Video Matrix</h1>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(450px, 1fr)); gap: 20px;">
+                {grid_items}
+            </div>
+        </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content)
+
+
+@app.get("/stream/{camera_id}")
+async def get_video_stream(camera_id: int) -> StreamingResponse:
+    streamer = camera_registry.get(camera_id)
+    if not streamer or not streamer.is_running:
+        raise HTTPException(status_code=404, detail=f"Camera index {camera_id} is unavailable or offline.")
+
+    async def frame_loop() -> Generator[bytes, None, None]:
+        for frame in streamer.generate_frames():
+            yield frame
+            await asyncio.sleep(0.01)
+
+    return StreamingResponse(
+        frame_loop(),
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )
+
+
+if __name__ == "__main__":
+    # Using __main__ dynamically maps to the execution entry framework,
+    # ensuring uvicorn initializes seamlessly when executing the file directly.
+    uvicorn.run(
+        f"{__name__}:app", 
+        host="0.0.0.0", 
+        port=8000, 
+        workers=1,
+        reload=False
+    )

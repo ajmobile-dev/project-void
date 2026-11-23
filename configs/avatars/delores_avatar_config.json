@@ -1,0 +1,12 @@
+{
+  "seam_y": -0.31500000000000017,
+  "mouth_width": 0.05,
+  "jaw_drop": 0.01,
+  "upper_lift": 0.03,
+  "cavity_scale": 3.0,
+  "yaw": 0.0,
+  "pitch": 5.0,
+  "zoom": -2.5,
+  "noise_gate": 0.015,
+  "exponent": 1.35
+}

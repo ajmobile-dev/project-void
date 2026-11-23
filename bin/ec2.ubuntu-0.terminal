@@ -1,0 +1,4 @@
+#!/bin/bash
+
+
+ec2.power-on ubuntu-0 && echo "ssh $ec2_ip" && sleep 20 && $ssh_ubuntu_ec2

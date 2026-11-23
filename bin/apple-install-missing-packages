@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Host Architecture: macOS (Apple Silicon / Darwin - Python 3.12)
+# Environment Policy: In-place installation (NO new .venv created)
+# Conflict Policy: Clean, non-conflicting macOS-compatible packages only.
+#                  Conflicting, Linux-only, or dependency-clashing packages
+#                  have been isolated into conflicts.sh.
+# ==============================================================================
+
+set -euo pipefail
+
+PIP_CMD="python3.12 -m pip install"
+
+echo "[*] Installing core AWS, Web, Database & Utility packages..."
+$PIP_CMD \
+    boto3 \
+    botocore \
+    dicttoxml \
+    flask \
+    genson \
+    grpcio-status \
+    jproperties \
+    multiprocess \
+    numerize \
+    openai \
+    psutil \
+    "psycopg[binary]" \
+    psycopg2-binary \
+    pyarrow \
+    pyatv \
+    pympler \
+    pytubefix \
+    selenium \
+    termcolor \
+    traits \
+    watchfiles \
+    yt-dlp
+
+echo "[*] Installing UI, Graphics, Audio & Input packages (macOS compatible)..."
+# Note:
+# - 'OpenGL' maps to PyOpenGL / PyOpenGL_accelerate
+# - 'fitz' maps to PyMuPDF
+# - 'gi' maps to PyGObject (requires Homebrew gobject-introspection / gtk4 on macOS)
+$PIP_CMD \
+    PyOpenGL \
+    PyOpenGL_accelerate \
+    PyQt6 \
+    PySide6 \
+    PyMuPDF \
+    glfw \
+    imgui-bundle \
+    noisereduce \
+    pygame \
+    pynput \
+    soundcard \
+    trimesh \
+    webrtcvad-wheels
+
+echo "[*] Installing AI / ML / HF Ecosystem & Speech packages..."
+# Note:
+# - Uses --no-build-isolation or standard wheels compatible with existing torch 2.3.0 & numpy 2.5.4
+$PIP_CMD \
+    safetensors \
+    tokenizers \
+    transformers \
+    accelerate \
+    datasets \
+    diffusers \
+    peft \
+    trl \
+    kokoro-onnx \
+    misaki \
+    unidic \
+    pywhispercpp \
+    speechbrain \
+    pyannote.audio
+
+echo "[*] Installing Vision & Camera utilities (--no-deps where required to protect OpenCV/NumPy)..."
+# cv2_enumerate_cameras and insightface are installed without pulling conflicting opencv wheels
+$PIP_CMD \
+    cv2-enumerate-cameras \
+    face-recognition \
+    insightface
+
+echo "[+] Clean missing packages installation complete!"

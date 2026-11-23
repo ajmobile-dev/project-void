@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1793600026.993053   67531 cudart_stub.cc:31] Could not find cuda drivers on your machine, GPU will not be used.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1793600028.915821   67531 cudart_stub.cc:31] Could not find cuda drivers on your machine, GPU will not be used.
+2026-11-02 01:13:49,520 [INFO] Extracting structural maps using network model: FaceNet...
+2026-11-02 01:13:49,522 [INFO] Discovered target 'C922 Pro Stream Webcam' mapped to clean index: 3
+qt.qpa.plugin: Could not find the Qt platform plugin "wayland" in "/python/_venv3.12/lib64/python3.12/site-packages/cv2/qt/plugins"
+Authorization required, but no authorization protocol specified
+
+qt.qpa.xcb: could not connect to display :1
+qt.qpa.plugin: Could not load the Qt platform plugin "xcb" in "/python/_venv3.12/lib64/python3.12/site-packages/cv2/qt/plugins" even though it was found.
+This application failed to start because no Qt platform plugin could be initialized. Reinstalling the application may fix this problem.
+
+Available platform plugins are: xcb.
+
+Aborted                    (core dumped) webcam_recognizer
+
+"""
+
+import os
+import sys
+import logging
+from typing import Dict, List
+import cv2
+import numpy as np
+from deepface import DeepFace
+
+from cv2_enumerate_cameras.camera_info import CameraInfo
+import platform
+
+# --- Platform-specific backend mapping for cv2_enumerate_cameras ---
+system = platform.system()
+try:
+    import cv2
+
+    CAP_ANY = cv2.CAP_ANY
+except ModuleNotFoundError:
+    CAP_ANY = 0
+
+if system == 'Windows':
+    from cv2_enumerate_cameras.windows_backend import supported_backends, cameras_generator
+elif system == 'Linux':
+    from cv2_enumerate_cameras.linux_backend import supported_backends, cameras_generator
+elif system == 'Darwin':
+    from cv2_enumerate_cameras.macos_backend import supported_backends, cameras_generator
+else:
+    from cv2_enumerate_cameras.opencv_backend import supported_backends, cameras_generator
+
+
+def enumerate_cameras(apiPreference=CAP_ANY):
+    if apiPreference != CAP_ANY and apiPreference not in supported_backends:
+        raise NotImplementedError(f"Unsupported backend: {apiPreference}!")
+
+    if apiPreference == CAP_ANY:
+        return [CameraInfo(i.index + i.backend, i.name, i.path, i.vid, i.pid, CAP_ANY) for j in supported_backends for i
+                in enumerate_cameras(j)]
+    else:
+        return list(cameras_generator(apiPreference))
+
+
+# Configure structured logging framework
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger(__name__)
+
+# --- Configuration Constants ---
+REFERENCE_DIR = "faces"  # Folder containing your reference photos
+MODEL_NAME = "FaceNet"  # Structural feature extraction model
+DISTANCE_METRIC = "cosine"  # Similarity metric: 'cosine' or 'euclidean'
+THRESHOLD = 0.40  # Lower is stricter matching
+FRAME_WIDTH = 1280  # 720p sweet spot for streaming compute balance
+FRAME_HEIGHT = 720
+
+
+class DynamicFaceEngine:
+    def __init__(self, db_path: str = REFERENCE_DIR):
+        self.db_path = db_path
+        self.known_embeddings: Dict[str, np.ndarray] = {}
+
+        if not os.path.exists(db_path):
+            os.makedirs(db_path)
+            logger.warning(f"Created empty directory '{db_path}'. Populating template reference maps.")
+
+        self._precompute_reference_vectors()
+
+    def _precompute_reference_vectors(self) -> None:
+        """Indexes disk images to pre-load face embedding feature maps."""
+        logger.info(f"Extracting structural maps using network model: {MODEL_NAME}...")
+        valid_extensions = (".jpg", ".jpeg", ".png")
+
+        for file_name in os.listdir(self.db_path):
+            if not file_name.lower().endswith(valid_extensions):
+                continue
+
+            name = os.path.splitext(file_name)[0].replace("_", " ").title()
+            image_path = os.path.join(self.db_path, file_name)
+
+            try:
+                embedding_objs = DeepFace.represent(
+                    img_path=image_path,
+                    model_name=MODEL_NAME,
+                    enforce_detection=True,
+                    detector_backend="opencv"
+                )
+                if embedding_objs:
+                    # DeepFace returns a list of dictionaries; extract the first detected face vector
+                    self.known_embeddings[name] = np.array(embedding_objs[0]["embedding"])
+                    logger.info(f"Successfully vectorized template for: {name}")
+            except Exception as e:
+                logger.error(f"Skipping unreadable face entry {file_name}: {e}")
+
+    def find_target_camera_index(self, token: str = "c922") -> int:
+        """Scans hardware indices and isolates the raw base index from backend offsets."""
+        for camera in enumerate_cameras():
+            if token in camera.name.lower():
+                raw_index = camera.index
+
+                # Correct index math offsets from high-order enumeration backends
+                if raw_index >= 1800:
+                    raw_index -= 1800  # Remove V4L2 backend offset multiplier
+                elif raw_index >= 200:
+                    raw_index -= 200  # Remove alternative fallback API offsets
+
+                logger.info(f"Discovered target '{camera.name}' mapped to clean index: {raw_index}")
+                return raw_index
+
+        logger.warning(f"Token '{token}' target dropped from device layer. Falling back to default baseline index 3.")
+        return 3
+
+    def match_vector(self, target_embedding: List[float]) -> str:
+        """Vector optimization space processing via Cosine distance maps."""
+        if not self.known_embeddings:
+            return "Unknown"
+
+        target_vec = np.array(target_embedding)
+        best_match = "Unknown"
+        min_dist = float("inf")
+
+        for name, ref_vec in self.known_embeddings.items():
+            if DISTANCE_METRIC == "cosine":
+                distance = 1 - (np.dot(target_vec, ref_vec) / (np.linalg.norm(target_vec) * np.linalg.norm(ref_vec)))
+            else:
+                distance = np.linalg.norm(target_vec - ref_vec)
+
+            if distance < min_dist and distance < THRESHOLD:
+                min_dist = distance
+                best_match = name
+
+        return best_match
+
+    def start_pipeline(self) -> None:
+        """Executes real-time frame evaluation, vector transforms, and window display."""
+        camera_idx = self.find_target_camera_index("c922")
+
+        # Open hardware capture channel through native Linux V4L2 framework
+        cap = cv2.VideoCapture(camera_idx, cv2.CAP_V4L2)
+
+        # Fallback mechanism if the direct V4L2 channel flags are locked or sandboxed
+        if not cap.isOpened():
+            logger.warning(f"V4L2 direct mode failed on index {camera_idx}. Re-trying standard pipeline layer...")
+            cap = cv2.VideoCapture(camera_idx, cv2.CAP_ANY)
+
+        if not cap.isOpened():
+            logger.critical(f"Hardware initialization fault. Unable to establish stream on index link: {camera_idx}")
+            sys.exit(1)
+
+        # Apply hardware optimization profiles
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+
+        window_title = "Logitech C922 Local Face Identifier"
+        cv2.namedWindow(window_title, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(window_title, 1280, 720)
+
+        logger.info("Real-time engine running. Press 'q' or close window to terminate pipeline.")
+
+        try:
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    continue
+
+                try:
+                    # Run frame through detection model
+                    face_objs = DeepFace.represent(
+                        img_path=frame,
+                        model_name=MODEL_NAME,
+                        enforce_detection=False,
+                        detector_backend="opencv"
+                    )
+
+                    for face in face_objs:
+                        # Guard against structural false-positives
+                        if face.get("face_confidence", 0) < 0.5:
+                            continue
+
+                        box = face["facial_area"]
+                        x, y, w, h = box["x"], box["y"], box["w"], box["h"]
+
+                        identity = self.match_vector(face["embedding"])
+
+                        # Draw visual boundaries
+                        cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+                        cv2.rectangle(frame, (x, y + h - 30), (x + w, y + h), (0, 255, 0), cv2.FILLED)
+                        cv2.putText(
+                            frame, identity, (x + 6, y + h - 8),
+                            cv2.FONT_HERSHEY_DUPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA
+                        )
+                except Exception:
+                    pass  # Pass empty frame calculations to preserve streaming framerate
+
+                cv2.imshow(window_title, frame)
+
+                # Monitor for structural close keys or UI exit triggers
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+                try:
+                    if cv2.getWindowProperty(window_title, cv2.WND_PROP_VISIBLE) < 1.0:
+                        break
+                except Exception:
+                    break
+        finally:
+            logger.info("Closing hardware allocations safely.")
+            cap.release()
+            cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    engine = DynamicFaceEngine()
+    engine.start_pipeline()

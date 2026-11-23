@@ -1,0 +1,11 @@
+#!/bin/bash
+
+if [ "${#}" -eq 1 ]
+then
+  basedir=`dirname $(dirname ${BASH_SOURCE[0]})`
+  basedir="$(realpath $basedir)"
+  source ${basedir}/.venv/bin/activate
+  ${basedir}/llama3.x/inference/inference.llama.server "${1}"
+else
+  echo "usage:$(basename ${BASH_SOURCE[0]}) server_port. "
+fi

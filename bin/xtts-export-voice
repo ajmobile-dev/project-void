@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+import os
+import sys
+import time
+import argparse
+from pathlib import Path
+import torch
+
+# Prevent multi-threading contention and auto-agree to Coqui TOS
+os.environ["OMP_NUM_THREADS"] = "4"
+os.environ["MKL_NUM_THREADS"] = "4"
+os.environ["COQUI_TOS_AGREED"] = "1"
+
+from TTS.api import TTS
+
+
+def export_voice_profile(wav_path: Path, output_dir: Path, model_name: str = "tts_models/multilingual/multi-dataset/xtts_v2") -> Path:
+    # 1. Validation
+    if not wav_path.is_file():
+        raise FileNotFoundError(f"Input audio file not found: {wav_path}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination_file = output_dir / f"{wav_path.stem}.pth"
+
+    # 2. Hardware selection
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[INIT] Staging XTTS v2 on device: {device.upper()}...")
+    
+    start_init = time.time()
+    tts = TTS(model_name).to(device)
+    print(f"[INIT] Model loaded in {time.time() - start_init:.2f}s")
+
+    # 3. Extract speaker latents and conditioning
+    print(f"[PROCESS] Extracting voice embeddings from: {wav_path} ...")
+    start_process = time.time()
+    
+    gpt_cond_latents, speaker_embedding = tts.synthesizer.tts_model.get_conditioning_latents(
+        audio_path=[str(wav_path)]
+    )
+    process_duration = time.time() - start_process
+    print(f"[PROCESS] Conditioning extracted in {process_duration:.2f}s")
+
+    # 4. Save profile dictionary
+    voice_profile = {
+        "gpt_cond_latents": gpt_cond_latents,
+        "speaker_embedding": speaker_embedding,
+        "source_wav": str(wav_path),
+        "exported_at": time.time()
+    }
+
+    torch.save(voice_profile, destination_file)
+    print(f"[SUCCESS] Voice profile exported to: {destination_file.resolve()}")
+    return destination_file
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Extract and export an XTTS v2 voice profile (.pth) from a source .wav audio file."
+    )
+    parser.add_argument(
+        "-i", "--input",
+        type=Path,
+        required=True,
+        help="Path to the reference .wav audio file."
+    )
+    parser.add_argument(
+        "-o", "--output-dir",
+        type=Path,
+        required=True,
+        help="Directory where the .pth profile will be saved."
+    )
+
+    args = parser.parse_args()
+
+    try:
+        export_voice_profile(args.input.resolve(), args.output_dir.resolve())
+    except Exception as e:
+        print(f"[ERROR] Failed to export voice profile: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

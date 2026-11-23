@@ -1,0 +1,16 @@
+#!/python/.venv/bin/python
+from _shell import *
+from LP_voice2face import *
+
+start_time = time.time()
+
+service_instance = TalkingHeadService(sys.argv[1])
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=3081)
+uri = daemon.register(service_instance, objectId="face")
+print(f"Talking Head Service warm and listening on: {uri}")
+print(f"startup complete: {uri}")
+daemon.requestLoop()
+
+
+printTotalRuntime(start_time)
+print(f"kill -9 {os.getpid()}")

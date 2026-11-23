@@ -1,0 +1,10 @@
+#!/bin/bash
+
+clear;
+
+rm -rvf /ec2-python/{bin,documents,configs,custom_libs} | wc -l
+sleep 1
+clear;
+echo "syncing...."
+sleep 1
+cp -ravp /python/{bin,documents,configs,custom_libs} /ec2-python/ | wc -l

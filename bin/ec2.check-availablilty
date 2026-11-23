@@ -1,0 +1,180 @@
+#!/usr/bin/env python
+import os
+import hmac
+import hashlib
+import urllib.request
+import urllib.parse
+from datetime import datetime, timezone
+import xml.etree.ElementTree as ET
+
+# =====================================================================
+# AWS SIGV4 NATIVE IMPLEMENTATION
+# =====================================================================
+import argparse
+import signal
+import sys
+import subprocess
+
+try:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-r", "--region", type=str, required=False, default="us-east-1", help="region")
+    parser.add_argument("-t", "--type", type=str, required=False, default="t3", help="ec2 type")
+    args = parser.parse_args()
+except Exception as e:
+    print(f"error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+def sign(key, msg):
+    return hmac.new(key, msg.encode('utf-8'), hashlib.sha256).digest()
+
+def get_signature_key(key, date_stamp, region_name, service_name):
+    k_date = sign(('AWS4' + key).encode('utf-8'), date_stamp)
+    k_region = sign(k_date, region_name)
+    k_service = sign(k_region, service_name)
+    k_signing = sign(k_service, 'aws4_request')
+    return k_signing
+
+def aws_native_request(region, service, action, payload_dict, access_key, secret_key, session_token=None):
+    """
+    Makes a native POST request to an AWS RPC/Query API using SigV4 signing.
+    """
+    host = f"{service}.{region}.amazonaws.com"
+    endpoint = f"https://{host}/"
+
+    # 1. Prepare time coordinates
+    t = datetime.now(timezone.utc)
+    amz_date = t.strftime('%Y%m%dT%H%M%SZ')
+    date_stamp = t.strftime('%Y%m%d')
+
+    # 2. Add API protocol standard fields to payload
+    payload_dict['Action'] = action
+    payload_dict['Version'] = '2016-11-15' # Standard EC2 API version
+    
+    # Encode payload as application/x-www-form-urlencoded string
+    request_parameters = urllib.parse.urlencode(payload_dict)
+    
+    # 3. Task 1: Create a Canonical Request
+    canonical_uri = '/'
+    canonical_querystring = ''
+    canonical_headers = f'host:{host}\nx-amz-date:{amz_date}\n'
+    signed_headers = 'host;x-amz-date'
+    
+    if session_token:
+        canonical_headers += f'x-amz-security-token:{session_token}\n'
+        signed_headers += ';x-amz-security-token'
+
+    payload_hash = hashlib.sha256(request_parameters.encode('utf-8')).hexdigest()
+    
+    canonical_request = f"POST\n{canonical_uri}\n{canonical_querystring}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+
+    # 4. Task 2: Create the String to Sign
+    algorithm = 'AWS4-HMAC-SHA256'
+    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
+    string_to_sign = f"{algorithm}\n{amz_date}\n{credential_scope}\n{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+
+    # 5. Task 3: Calculate the Signature
+    signing_key = get_signature_key(secret_key, date_stamp, region, service)
+    signature = hmac.new(signing_key, string_to_sign.encode('utf-8'), hashlib.sha256).hexdigest()
+
+    # 6. Task 4: Add Signing Information to the Request Headers
+    authorization_header = f"{algorithm} Credential={access_key}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    
+    headers = {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+        'X-Amz-Date': amz_date,
+        'Authorization': authorization_header
+    }
+    if session_token:
+        headers['X-Amz-Security-Token'] = session_token
+
+    # 7. Send Request Natively
+    req = urllib.request.Request(endpoint, data=request_parameters.encode('utf-8'), headers=headers, method='POST')
+    try:
+        with urllib.request.urlopen(req) as response:
+            return response.read().decode('utf-8')
+    except urllib.error.HTTPError as e:
+        print(f"HTTP Error {e.code}: {e.read().decode('utf-8')}")
+        raise
+
+# =====================================================================
+# XML RESPONSE PARSER
+# =====================================================================
+
+def parse_offerings(xml_data):
+    """
+    Parses the EC2 XML payload into clean Python structural objects.
+    """
+    root = ET.fromstring(xml_data)
+    # AWS namespace handling
+    ns = {'ec2': root.tag.split('}')[0].strip('{')} if '}' in root.tag else {}
+    ns_prefix = 'ec2:' if ns else ''
+
+    offerings = []
+    
+    # Locate all item blocks inside instanceTypeOfferingSet
+    query_path = f".//{ns_prefix}instanceTypeOfferingSet/{ns_prefix}item"
+    for item in root.findall(query_path, ns):
+        instance_type = item.find(f"{ns_prefix}instanceType", ns)
+        location_type = item.find(f"{ns_prefix}locationType", ns)
+        location = item.find(f"{ns_prefix}location", ns)
+        
+        offerings.append({
+            'InstanceType': instance_type.text if instance_type is not None else 'N/A',
+            'LocationType': location_type.text if location_type is not None else 'N/A',
+            'Location': location.text if location is not None else 'N/A'
+        })
+        
+    return offerings
+
+# =====================================================================
+# EXECUTION ENTRYPOINT
+# =====================================================================
+
+if __name__ == '__main__':
+    # Pull credentials straight from default AWS environment variables
+    AWS_ACCESS_KEY = os.environ.get('AWS_ACCESS_KEY_ID')
+    AWS_SECRET_KEY = os.environ.get('AWS_SECRET_ACCESS_KEY')
+    AWS_SESSION_TOKEN = os.environ.get('AWS_SESSION_TOKEN') # Optional (used for temporary/IAM role credentials)
+    AWS_REGION = os.environ.get('AWS_DEFAULT_REGION', args.region)
+
+    if not AWS_ACCESS_KEY or not AWS_SECRET_KEY:
+        print("Error: Missing credentials. Please export AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.")
+        exit(1)
+
+    print(f"Querying EC2 instance type offerings in {AWS_REGION} natively...")
+
+    # Set up filters/parameters mimicking boto3 client filters
+    # Format: Filter.N.Name and Filter.N.Value.M
+    payload = {
+        'LocationType': 'region',
+        'Filter.1.Name': 'instance-type',
+        'Filter.1.Value.1': f'{args.type}.*'
+    }
+
+    try:
+        raw_xml = aws_native_request(
+            region=AWS_REGION,
+            service='ec2',
+            action='DescribeInstanceTypeOfferings',
+            payload_dict=payload,
+            access_key=AWS_ACCESS_KEY,
+            secret_key=AWS_SECRET_KEY,
+            session_token=AWS_SESSION_TOKEN
+        )
+        
+        parsed_results = parse_offerings(raw_xml)
+        
+        # Display the parsed results layout
+        print(f"\nFound {len(parsed_results)} offerings:\n")
+        print(f"{'Instance Type':<20} | {'Location Type':<15} | {'Location':<15}")
+        print("-" * 56)
+        for offering in parsed_results[:15]: # Previewing the first 15 entries
+            print(f"{offering['InstanceType']:<20} | {offering['LocationType']:<15} | {offering['Location']:<15}")
+            
+        if len(parsed_results) > 15:
+            print(f"... and {len(parsed_results) - 15} more rows.")
+
+    except Exception as error:
+        print(f"\nExecution failed: {error}")
+
+

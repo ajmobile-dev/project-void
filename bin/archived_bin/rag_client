@@ -1,0 +1,11 @@
+#!/bin/bash
+
+if [ "${#}" -eq 3 ]
+then
+  basedir=`dirname $(dirname ${BASH_SOURCE[0]})`
+  basedir="$(realpath $basedir)"
+  source ${basedir}/.venv/bin/activate
+  ${basedir}/llama3.x/inference/rag-inference.llama.client "${1}" "${2}" "${3}"
+else
+  echo "usage:$(basename ${BASH_SOURCE[0]}) pyro:url question context_json_file_path. "
+fi

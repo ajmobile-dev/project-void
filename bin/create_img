@@ -1,0 +1,59 @@
+#!/usr/bin/env python
+import sys
+prompt = f"{sys.argv[1]}, highly detailed, 8k"
+import torch
+from diffusers import DiffusionPipeline
+from file_utils import *
+import signal
+
+def handle_exit(sig, frame):
+    print(f"signal {sig} received.")
+    print(f"terminating {sig}")
+    os._exit(1)
+
+signal.signal(signal.SIGINT, handle_exit)
+signal.signal(signal.SIGTERM, handle_exit)
+signal.signal(signal.SIGQUIT, handle_exit)
+
+
+generated_images_dir="./"
+mkdir(generated_images_dir)
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+models = ["CompVis/stable-diffusion-v1-4", "Falah/fashion-model"]
+model = models[0]
+# Load pipeline (change model ID as needed)
+pipe = DiffusionPipeline.from_pretrained(
+    model
+    ,torch_dtype=torch.float16
+    ,safety_checker=None           # Removes the safety checker model
+    ,requires_safety_checker=False  # Suppresses the initialization warning
+).to(device=device)
+
+# Run inference with a text prompt
+
+image = pipe(prompt,height =  1080,width = 1920).images[0]
+name_=prompt.split(',')[0].strip().replace(" ","_").lower()
+save_as=f"{generated_images_dir}/{name_}.png"
+# Save the generated image
+image.save(save_as)
+print(save_as)
+
+sys.exit(0)
+'''
+
+### Key Requirements
+* **Python libraries:** `pip install diffusers transformers accelerate torch`
+* **Hardware:** A CUDA-compatible GPU with sufficient VRAM is recommended (use `device_map="cuda"` or `.to("cuda")`).
+* **Alternative Devices:** Use `device_map="mps"` for Apple Silicon or `"cpu"` if no discrete GPU is available.
+
+<FollowUp>
+I'll tailor my next response. Just tell me:
+* **Specific model** repository or variant
+* **Task type** (text-to-image, inpainting, or audio-driven talking head)
+* **Target hardware** (CUDA GPU, CPU, or Apple silicon)
+
+Just reply with your answer or a new query to continue:
+</FollowUp>
+'''

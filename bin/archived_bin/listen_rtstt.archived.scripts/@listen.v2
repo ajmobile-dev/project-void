@@ -1,0 +1,154 @@
+#!/usr/bin/env python
+from functools import partial
+
+from silence_transformers_debug import *
+from RealtimeSTT import AudioToTextRecorder
+from contextlib import contextmanager
+from scipy.io.wavfile import read
+from file_utils import *
+from _shell import *
+from timing_utils import *
+from _audio import *
+from text2speech import *
+from speechbrain.inference.speaker import SpeakerRecognition
+import alsaaudio
+
+
+
+recorder = None
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+is_cuda = torch.cuda.is_available()
+is_cpu = not is_cuda
+
+clear_console()
+yes_sir = "Yes, Sir?"
+"""
+chime_wav = "/python/generated_sounds/8_stereo_output_14.wav"
+sample_rate, sound_bytes = read(chime_wav)
+"""
+_wake_words:str = "jarvis, computer"
+models=["tiny.en","base.en","medium.en","large.en"]
+model = models[0]
+
+verification = SpeakerRecognition.from_hparams(
+    source="speechbrain/spkrec-ecapa-voxceleb",
+    savedir="pretrained_models/spkrec-ecapa-voxceleb"
+)
+
+def mute(o:bool=True):
+    try:
+        # Open the default capture mixer ('Capture' usually routes to default mic)
+        mixer = alsaaudio.Mixer(control='Capture', cardindex=-1)
+
+        # Set the record/capture mute switch to 0 (Muted)
+        # some hardware treats this as a toggle or uses setrec()
+        mixer.setrec(0 if o else 1)
+
+        print("Default microphone muted successfully via ALSA.")
+    except alsaaudio.ALSAAudioError as e:
+        print(f"ALSA control error: {e}")
+        print("Note: Try changing control='Capture' to control='Master' or check audio permissions.")
+
+_sr0, _vd0 = read("/python/voice_samples/andy.wav")
+
+def compare_audio(audio_array1:np.ndarray, audio_array2:np.ndarray):
+    tensor1 = torch.tensor(audio_array1).unsqueeze(0)
+    tensor2 = torch.tensor(audio_array2).unsqueeze(0)
+    # 4. Create dummy relative length tensors (1.0 means use the full length of the audio)
+    lens1 = torch.tensor([1.0])
+    lens2 = torch.tensor([1.0])
+    # 5. Run the verification
+    similarity_score, prediction = verification.verify_batch(tensor1, tensor2, lens1, lens2)
+    return similarity_score, prediction
+
+# 1. Define callbacks to handle text streaming
+def on_realtime_update(text): print(f"\rReal-time: {text}", end="", flush=True)
+
+def custom_detection_start():
+    print("\nsystem>> listening ...")
+
+def custom_detected():
+    print("\nsystem>> summoned !")
+    _tensor, sample_rate = to_speech("alba", yes_sir)
+    _tensor = librosa.effects.pitch_shift(_tensor, sr=tts_model.sample_rate, bins_per_octave=36, n_steps=-2)
+    time.sleep(0.25)
+    play_audio_soundcard(_tensor, sample_rate)
+
+
+def custom_timeout():
+    print("\nsystem>> timeout reached. no speech detected after wake word.")
+
+def custom_detection_end():
+    print("\nsystem>> stopped looking for wake words.")
+
+
+base_clip = None
+def handle_recording_stop():
+    # recorder.frames contains the raw audio chunks collected for the current utterance
+    global recorder, _vd0, base_clip
+    if hasattr(recorder, 'audio_buffer') and recorder.audio_buffer:
+        audio_data = b''.join(recorder.audio_buffer)
+        # Convert raw PCM bytes to a numpy array (16-bit PCM)
+        audio_array = np.frombuffer(audio_data, dtype=np.int16)
+
+        if base_clip is None:
+            base_clip = audio_array.copy()
+        else:
+            score, predict = compare_audio(audio_array,base_clip)
+            fn = f"voice_{time.time()}.voice"
+            audio_array.tofile(fn)
+            print(f"captured audio {type(audio_array)} shape:", fn, audio_array.shape, score, predict.item())
+
+            if predict.item() :
+                mute()
+                time.sleep(8)
+                mute(False)
+
+def process(text: str):
+    print(text)
+
+
+def main():
+    global recorder
+    print("initializing realtimestt engine...")
+    with ignore_stderr_2():
+        recorder = AudioToTextRecorder(
+            spinner=False,                      # Disable terminal loading spinner
+            transcription_engine="faster_whisper",
+            model=model,
+            device=device,            # Options: "cuda" or "cpu"
+            on_recording_stop=handle_recording_stop,
+            #compute_type= "float32" if is_cpu else "float16",   # Use "int8" or "float32" if running on CPU
+            compute_type= "int8" if is_cpu else "float32", # Use "int8" or "float32" if running on CPU
+            language="en",            # Hardlock the pipeline to English
+            use_microphone=True,
+            min_length_of_recording=0.3,       # Minimum seconds of audio required
+            post_speech_silence_duration=0.2,  # Seconds of silence to end recording
+            #min_gap_between_recordings=3
+            enable_realtime_transcription=True, # Continuously stream partials
+            #realtime_processing_pause=0.1,     # Latency interval in seconds
+            #on_realtime_transcription_update=on_realtime_update,
+            wake_words=_wake_words,          # Activates recording only AFTER hearing this keyword
+            wake_words_sensitivity=0.6,   # Adjust keyword detection sensitivity
+            wakeword_backend="pvporcupine",        # or
+            #wake_word_timeout=6.0,                 # Wait time for voice after activation
+            #on_wakeword_detection_start=custom_detection_start,
+            #on_wakeword_detected=custom_detected,
+            #on_wakeword_timeout=custom_timeout,
+            #on_wakeword_detection_end=custom_detection_end,
+        )
+
+    print(f"{recorder.wake_words_sensitivity=}", "\n>>system ready.")
+    try:
+        while True:
+            recorder.text(lambda t: print(t))
+    except KeyboardInterrupt:
+        print("\nShutting down transcription environment...")
+    finally:
+        # Cleanly release microphone and audio threads
+        recorder.shutdown()
+
+if __name__ == "__main__":
+    # Optional: Suppress toxic token warnings from underlying Hugging Face transformers
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    main()

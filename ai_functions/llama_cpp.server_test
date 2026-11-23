@@ -1,0 +1,117 @@
+#!/usr/bin/env python
+import argparse
+import base64
+import ctypes
+import os
+import sys
+
+# Import llama_cpp first to handle logger suppression safely
+import llama_cpp
+from llama_cpp import Llama
+from llama_cpp.llama_chat_format import Gemma4ChatHandler
+
+# Parse arguments at initialization level
+parser = argparse.ArgumentParser()
+parser.add_argument("-p", "--audio_path", type=str, required=True, help="/path/to/input_wav_file")
+
+try:
+    args = parser.parse_args()
+except Exception as e:
+    print(f"Error parsing arguments: {e}")
+    sys.exit(1)
+
+_debug_disabled_:bool=1==0
+
+if _debug_disabled_:
+    #################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################
+    def silent_log_callback(level, message, user_data):
+        pass
+
+    log_callback = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)(silent_log_callback)
+    llama_cpp.llama_log_set(log_callback, ctypes.c_void_p())
+    #################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################
+
+# 1. File Configuration
+MODEL_PATH = "/python/core_models/gemma-4-E4B-it-UD-Q2_K_XL.gguf"
+MMPROJ_PATH = "/python/core_models/mmproj-BF16.gguf"
+
+
+def read_and_encode_local_audio(file_path: str) -> str:
+    """Reads a local audio file and returns its base64 encoded string."""
+    print(f"Reading local audio file from: {file_path}")
+    if not os.path.exists(file_path):
+        print(f"Error: The file '{file_path}' does not exist.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        with open(file_path, "rb") as audio_file:
+            binary_data = audio_file.read()
+        return base64.b64encode(binary_data).decode("utf-8")
+    except Exception as e:
+        print(f"Error reading local audio file: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def main():
+    # 2. Extract and format the audio data from the filesystem
+    audio_b64 = read_and_encode_local_audio(args.audio_path)
+
+    # Dynamically extract file extension for the input payload format field
+    file_extension = os.path.splitext(args.audio_path)[1].lower().lstrip(".")
+    if not file_extension:
+        file_extension = "wav"  # Fallback default if file lacks an extension
+
+    # 3. Instantiate the Native Gemma 4 Multimodal Handler
+    print("Loading multimodal weights and projector natively into memory...")
+    chat_handler = Gemma4ChatHandler(clip_model_path=MMPROJ_PATH)
+
+    # 4. Load the Main Model
+    llm = Llama(
+        model_path=MODEL_PATH,
+        chat_handler=chat_handler,
+        n_ctx=8192,        # Context window scaling
+        n_gpu_layers=-1,   # Offload all layers to GPU (-1). Set to 0 if CPU-only.
+        verbose=False      # Toggle True if you want full GGML system logs
+    )
+
+    # 5. Formulate the Message Payload
+    # CRITICAL: Added "<|audio|>" placeholder directly inside the instruction text string.
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Please precisely transcribe the following audio file: <|audio|>"
+                },
+                {
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": audio_b64,
+                        "format": file_extension
+                    }
+                }
+            ]
+        }
+    ]
+
+    # 6. Execute Native Inference
+    print("Processing audio multimodal tensors...")
+    response = llm.create_chat_completion(
+        messages=messages,
+        temperature=0.0,
+        stream=False
+    )
+
+    # 7. Print Output
+    try:
+        assistant_text = response["choices"][0]["message"]["content"]
+    except (KeyError, TypeError):
+        assistant_text = response.choices[0].message.content
+
+    print("\n--- Native Model Output ---")
+    print(assistant_text)
+
+
+if __name__ == "__main__":
+    main()

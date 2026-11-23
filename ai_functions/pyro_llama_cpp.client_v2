@@ -1,0 +1,105 @@
+#!/usr/bin/env python
+
+__name__ = "testing_something"
+
+import json
+import sys
+
+import torch
+from _shell import *
+clear_console()
+
+from _intel_llm_servers import *
+
+clear_console()
+def run_stt_project():
+    from speech2textListener import TranscriptionEndpoint, realtimeSTTModel
+    class Test(TranscriptionEndpoint):
+        def __init__(self):
+            super().__init__()
+
+        def process(self,user_input:str)-> None:
+            if len(user_input.strip()) > 0 :
+                if remove_punctuations(user_input).lower().strip() == "exit":
+                    print("terminated session.")
+                    os._exit(0)
+                else:
+                    user_input = user_input.lower().strip()
+                    print(user_input)
+
+    main:Test = Test()
+    speech_listener:realtimeSTTModel = realtimeSTTModel(main)
+    speech_listener.run()
+
+
+
+def get_parameters(gguf_path:str, n_ctx:int=128_000)->dict:
+    return {
+                 "verbose": False
+                ,"model_path": gguf_path
+                ,"model_id_or_path": gguf_path
+                ,"n_ctx": n_ctx
+                ,"n_gpu_layers": (-1 if torch.cuda.is_available() else 0)
+            }
+
+
+match __name__:
+        case "testing_something":
+            classifier_instructions:str=open("/python/workspace/documents/statement_type_classifier.instructions","r").read().strip()
+
+
+            gguf_files:list[str] = find(dir_path="/python/gguf_models", extenstion="gguf")
+
+            gguf_file = "/python/gguf_models/gemma-4-e2b-it-gguf_unsloth/gemma-4-e2b-it-iq4_xs.gguf"
+
+            model: model_server = model_server(model_path=gguf_file)
+
+
+
+            classification_test:list[dict[str,str]] = json.loads(open("/python/documents/classification_test.json","r").read())
+
+            clear_console()
+            iterations:list[bool]=[]
+            for test in classification_test:
+
+                type = test.get("type")
+                statement:str = str(test.get("statement",""))
+                _i=time.time()
+                response = model.classify_statement(classifier_instructions.replace("@_prompt",statement))
+                print(response, type, statement, f"\t[completed in {getTotalRuntime(_i)}]")
+                iterations.append(response == type)
+
+
+            passed=0
+            for result in iterations:
+                if result: passed+=1
+
+            print(f"{passed}/{len(iterations)} tests passed.")
+
+            print(model.classify_statement(classifier_instructions.replace("@_prompt","List all the files located in the root directory.")))
+            model.shutdown()
+        case "__main__":
+            run_stt_project()
+        case _: sys.exit(0)
+
+sys.exit(0)
+
+
+
+
+
+sys.exit(0)
+
+'''
+
+
+
+
+
+with Pyro5.api.Proxy(args.uri) as _:
+    try:
+        while True:
+            process_text(input("system : ").strip(), _model)
+    except Exception as e:
+        raise e
+'''

@@ -1,0 +1,22 @@
+#!/usr/bin/env python
+import numpy
+from timing_utils import *
+_start=time.time()
+#from _shell import *
+from file_utils import *
+from _speech_brain import *
+
+#voice_1 = read_saved("/python/voice_ids/andy/0.voice", numpy.int16)
+
+files = listFiles("/python/voice_ids/rhiannon/","voice")
+
+
+files:dict[str,numpy.ndarray] = { f:read_saved(f, numpy.int16) for f in files }
+voice_1 = list(files.values())[7]
+
+for p,b in files.items():
+    score, predict = compare_audio(voice_1,b)
+    print(f"{score},{predict.item()}")
+
+printTotalRuntime(_start)
+sys.exit(0)

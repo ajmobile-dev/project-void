@@ -1,0 +1,142 @@
+#!/usr/bin/env python
+import gc
+import logging
+import time
+from contextlib import contextmanager
+
+import _torch_dtypes
+import warnings
+import argparse
+import sys
+import os
+import Pyro5.api
+import torch
+from librosa.effects import pitch_shift
+from pocket_tts import TTSModel
+import librosa
+import numpy as np
+import sounddevice as sd
+from RealtimeSTT import AudioToTextRecorder
+
+is_pipeline:bool = sys.argv[1].split(".")[0].strip() == "pipeline"
+_uri=f"pyro:{sys.argv[1]}"
+_model_index=2
+context = ""
+memory = []
+
+_voice = "/python/safetensors/cate-blanchett.safetensors"
+model=["base.en","tiny.en","medium.en","large.en"][_model_index]
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+is_cuda = torch.cuda.is_available()
+is_cpu = not is_cuda
+
+@contextmanager
+def ignore_stderr():
+    # Keep a duplicate of the original stderr
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    old_stderr = os.dup(sys.stderr.fileno())
+
+    # Redirect stderr to /dev/null
+    os.dup2(devnull, sys.stderr.fileno())
+    os.close(devnull)
+
+    try:
+        yield
+    finally:
+        # Restore original stderr
+        os.dup2(old_stderr, sys.stderr.fileno())
+        os.close(old_stderr)
+
+def process_text(text)->str:
+    return text
+    #print(text)
+
+def play(_numpy_array, sample_rate):
+    try:
+        sd.play(_numpy_array, sample_rate)
+        sd.wait()
+    except Exception as e: raise e
+
+
+def _message(question:str, context="")->list[dict]:
+    messages = [
+        {"role": "system", "content": "Your name is Friday and you are an AI assistant. Answer the question briefly under 25 words using the given context, answer complete questions and disregard partial statements."},
+        {"role": "system", "content": {"context":context} },
+        {"role": "user", "content": question},
+    ]
+    return messages
+
+def _prompt(question:str)->str:
+    prompt:list[str]=[
+    (
+        "instruction: Answer the question using the given context."
+        f"question: {question}"
+        f"memory: {memory}"
+        f"context: {context}"
+        ""
+    ),
+    (
+        "instruction: Answer the question using the given context."
+        f"question: {question}"
+        f"memory: {memory}"
+        f"context: {context}"
+        ""
+    )
+    ]
+    return prompt[0]
+
+
+with ignore_stderr():
+    recorder = AudioToTextRecorder(
+        #wake_words="jarvis",
+        #enable_realtime_transcription=True,  # Stream text variations while talking
+        #on_realtime_transcription_update=handle_realtime_update,
+        spinner=True,
+        transcription_engine="faster_whisper",
+        model=model,
+        device=device,            # Options: "cuda" or "cpu"
+        compute_type= "int8" if is_cpu else "float16",   # Use "int8" or "float32" if running on CPU
+        language="en",            # Hardlock the pipeline to English
+        use_microphone=True,
+        min_length_of_recording=.5,       # Minimum seconds of audio required
+        post_speech_silence_duration=.05,  # Seconds of silence to end recording
+        #min_gap_between_recordings=10     # Cool-down time between recordings
+    )
+print(model)
+
+
+
+tts_model = TTSModel.load_model()
+voice_state = tts_model.get_state_for_audio_prompt(_voice)
+# Using 'with' automatically closes the connection socket when done
+with Pyro5.api.Proxy(_uri) as _model:
+    try:
+        while True:
+            prompt_:str = recorder.text()
+            print(f"user:\t{prompt_}")
+            recorder.stop()
+            if prompt_.strip().lower() == "exit" : break
+            _msg_ = _message(prompt_) if is_pipeline else _prompt(prompt_)
+            _response = _model.inference( _msg_ , max_new_tokens=100)
+            _tensor = tts_model.generate_audio(model_state=voice_state, text_to_generate=_response).detach().numpy()
+            _tensor = librosa.effects.pitch_shift(_tensor, sr=tts_model.sample_rate, bins_per_octave=12, n_steps=-1)
+            _tensor = (_tensor * 32767).astype(np.int16)            #
+            sd.play(_tensor, tts_model.sample_rate)
+            print(f"system:\t{_response}")
+            sd.wait()
+            sd.stop()
+
+            recorder.start()
+
+    except Exception as e:
+        print(f"An error occurred: {e}")
+
+sd.stop()
+sd._terminate()
+os._exit(0)
+
+
+
+
+
+

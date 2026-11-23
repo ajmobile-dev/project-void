@@ -1,0 +1,78 @@
+#!/usr/bin/env python
+from _audio import play_audio_inference_data, play_wav_bytes
+
+try:
+    import sys
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-u", "--uri", type=str, required=True, help="pyro url")
+    parser.add_argument("-n", "--ainame", type=str, default="system", help="ai's name")
+    parser.add_argument("-v", "--voice", type=str, default="caro_davy", help="system voice")
+    parser.add_argument("-e", "--echo", type=float, default=0.0, help="echo effect")
+    parser.add_argument("-t", "--max_new_tokens", type=int, default=25, help="max_new_tokens")
+    args = parser.parse_args()
+except Exception as e:
+    print(f"error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+from inference_utils import *
+from text2speech import *
+import time
+import Pyro5.api
+import _shell
+
+debug:bool = 1==1
+
+def printTotalRuntime(start,_message=None):
+    end = time.time()
+    minutes, seconds = divmod((end - start), 60)
+    if _message: message = f"{_message} completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    else: message = f"completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    print(message)
+
+
+_system_voice=args.voice
+
+_shell.clear_console()
+
+print(args.uri)
+print("system voice:",_system_voice)
+
+announced:bool=False
+# Using 'with' automatically closes the connection socket when done
+with Pyro5.api.Proxy(args.uri) as _model:
+    try:
+        while True:
+
+            if not announced:
+                synthesize_speech(text="system is online.", voice=_system_voice, emotion="neutral", intensity=0.5)
+                announced=True
+
+            user_input = input("[system]: ")
+            if "exit" == user_input.strip().lower():
+                os._exit(0)
+
+            store_in_system_memory(f'at {getTime()} user said:"{user_input}"')
+
+
+            #response = _model.inference(create_core_instruction_message(user_input,name=args.ainame,max_new_tokens=args.max_new_tokens),args.max_new_tokens)
+
+            audio_inference_data = _model.audio_inference(
+                message=create_core_instruction_message(user_input, name=args.ainame,
+                                                        max_new_tokens=args.max_new_tokens)
+                , voice=args.voice
+                , max_new_tokens=args.max_new_tokens
+            )
+
+            response = audio_inference_data[2]
+
+
+            store_in_system_memory(f'at {getTime()} system:"{response}"')
+
+            #synthesize_speech(text=response, voice=args.voice, emotion="neutral", intensity=0.5, echo=args.echo)
+            play_audio_inference_data(audio_inference_data,print_response=True)
+
+
+
+    except Exception as e:
+        raise e

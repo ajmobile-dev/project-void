@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""
+chatterbox_pipeline.py - Standalone Python 3.12 script implementing Chatterbox 
+using Hugging Face Transformers pipeline architecture.
+"""
+from _shell import *
+from _audio import play_audio_soundcard_tensor
+import torch
+
+try:
+    from chatterbox import ChatterboxTTS
+except ImportError:
+    # Fallback to official package structure if named differently in environment
+    try:
+        from chatterbox_tts import ChatterboxTTS
+    except ImportError:
+        ChatterboxTTS = None
+
+
+class ChatterboxPipeline:
+    def __init__(self):
+        if ChatterboxTTS is None:
+            raise ImportError(
+                "The official 'chatterbox-tts' package must be installed to run this model.\n"
+                "Please run: pip install chatterbox-tts torch torchaudio"
+            )
+        # Initialize native pipeline targeting the official Hugging Face repository weights
+        self.engine = ChatterboxTTS(model_id="ResembleAI/chatterbox")
+
+    def getaudio_data(self, text: str) -> tuple[torch.Tensor, int]:
+        """
+        Processes text string, targets the default speaker matrix, and
+        synthesizes audio logits into a standard PyTorch float32 Tensor.
+        """
+        sample_rate = 24000
+
+        # Invoke native inference mapping over the custom dual-stage model architecture
+        # Explicit zero-index targeting is handled natively by the engine's default voice configuration
+        audio_array = self.engine.synthesize(
+            text=text,
+            speaker_id="default"
+        )
+
+        # Convert output safely into a standard 1D float32 PyTorch Tensor
+        audio_tensor = torch.tensor(audio_array, dtype=torch.float32)
+
+        # Standardize amplitude scaling to prevent clipping
+        if audio_tensor.numel() > 0:
+            max_val = torch.max(torch.abs(audio_tensor))
+            if max_val > 0:
+                audio_tensor = audio_tensor / max_val
+
+        return (audio_tensor, sample_rate)
+
+
+def getaudio_data(text: str) -> tuple[torch.Tensor, int]:
+    pipeline = ChatterboxPipeline()
+    return pipeline.getaudio_data(text)
+
+
+if __name__ == "__main__":
+    print("Initializing programmatic test sequence mapping for audio generation...")
+    try:
+        audio, sr = getaudio_data("Testing local audio inference pipeline.")
+        play_audio_soundcard_tensor(audio,sr)
+        print("Generation completed successfully. Output tensor shape: %s, Sample rate: %d" % (str(audio.shape), sr))
+    except Exception as e:
+        print("Execution halted due to architecture restrictions: %s" % str(e))

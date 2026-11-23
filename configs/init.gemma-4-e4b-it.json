@@ -1,0 +1,8 @@
+{
+  "gguf_file": "/python/core_models/gguf/gemma-4-e4b-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf",
+  "mmproj_file": "/python/core_models/gguf/gemma-4-e4b-it-qat-q4_0-gguf/gemma-4-E4B-it-mmproj.gguf",
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "void",
+  "threads": 4,
+  "port": 3080
+}

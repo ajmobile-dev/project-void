@@ -1,0 +1,239 @@
+#!/usr/bin/env python
+
+import sys
+import queue
+import numpy as np
+import sounddevice as sd
+import scipy.io.wavfile as wav
+import glfw
+from OpenGL.GL import *
+
+# Configuration Constants
+WINDOW_WIDTH = 1200
+WINDOW_HEIGHT = 600
+BUFFER_SIZE = 1024       # Internal stream latency block size
+HISTORY_SAMPLES = 2048   # Sample length shown across visualization matrices
+
+class ComplexWaveformApp:
+    def __init__(self, wav_path):
+        # Load audio file
+        self.sample_rate, self.audio_data = wav.read(wav_path)
+
+        # Ensure conversion to float32 normalized scaling [-1.0, 1.0]
+        if self.audio_data.dtype != np.float32:
+            if self.audio_data.dtype == np.int16:
+                self.audio_data = self.audio_data.astype(np.float32) / 32768.0
+            elif self.audio_data.dtype == np.int32:
+                self.audio_data = self.audio_data.astype(np.float32) / 2147483648.0
+            elif self.audio_data.dtype == np.uint8:
+                self.audio_data = (self.audio_data.astype(np.float32) - 128.0) / 128.0
+
+        # Enforce true stereo configuration for complex phase analysis
+        if len(self.audio_data.shape) == 1:
+            # Duplicate mono data channel into stereo pair
+            self.stereo_data = np.stack((self.audio_data, self.audio_data), axis=-1)
+        else:
+            self.stereo_data = self.audio_data[:, :2] # Clamp to first two channels if multitrack
+
+        self.audio_queue = queue.Queue(maxsize=100)
+        self.play_position = 0
+        self.stream = None
+        self.window = None
+        self.vbo_id = None
+
+        # Fixed history arrays for streaming visualization
+        self.left_history = np.zeros(HISTORY_SAMPLES, dtype=np.float32)
+        self.right_history = np.zeros(HISTORY_SAMPLES, dtype=np.float32)
+
+        # Precompute viewport layout dimensions
+        # Left viewport: Phase Scope (Square quadrant)
+        # Right viewport: Discrete Waveform stacks (Stacked horizontally)
+        self.phase_center_x = 300.0
+        self.phase_center_y = 300.0
+        self.phase_radius = 260.0
+
+        self.wave_start_x = 620.0
+        self.wave_width = 540.0
+        self.left_wave_center_y = 450.0
+        self.right_wave_center_y = 150.0
+        self.wave_half_height = 100.0
+
+        self.x_wave_coords = np.linspace(self.wave_start_x, self.wave_start_x + self.wave_width, HISTORY_SAMPLES, dtype=np.float32)
+
+        # Total points to pack inside VBO layout map:
+        # Phase scope (HISTORY_SAMPLES), Left Wave (HISTORY_SAMPLES), Right Wave (HISTORY_SAMPLES)
+        # Total vertices = HISTORY_SAMPLES * 3. Each vertex has X, Y (2 floats)
+        self.total_vertices = HISTORY_SAMPLES * 3
+        self.vbo_data = np.zeros(self.total_vertices * 2, dtype=np.float32)
+
+        # Pre-seed fixed X values for standard channel graphs
+        # Left channel array sequence offset: HISTORY_SAMPLES * 2
+        # Right channel array sequence offset: HISTORY_SAMPLES * 4
+        self.vbo_data[HISTORY_SAMPLES*2 : HISTORY_SAMPLES*4 : 2] = self.x_wave_coords
+        self.vbo_data[HISTORY_SAMPLES*4 : : 2] = self.x_wave_coords
+
+    def audio_callback(self, outdata, frames, time_info, status):
+        """Asynchronous audio output block execution thread."""
+        if status:
+            print(status, file=sys.stderr)
+
+        start = self.play_position
+        end = start + frames
+
+        if end > len(self.stereo_data):
+            remainder = len(self.stereo_data) - start
+            if remainder > 0:
+                outdata[:remainder] = self.stereo_data[start:]
+                outdata[remainder:] = 0
+            else:
+                outdata[:] = 0
+            self.play_position = 0
+            raise sd.CallbackStop()
+        else:
+            outdata[:] = self.stereo_data[start:end]
+            try:
+                self.audio_queue.put_nowait(self.stereo_data[start:end])
+            except queue.Full:
+                pass # Avoid frame lock dropouts if hardware rendering lags
+            self.play_position = end
+
+    def init_opengl(self):
+        """Initializes system windows, configurations, and core VBO maps."""
+        if not glfw.init():
+            raise Exception("GLFW could not be initialized.")
+
+        self.window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, "Complex Audio Waveform Analysis (Phase + Time)", None, None)
+        if not self.window:
+            glfw.terminate()
+            raise Exception("GLFW window allocation failed.")
+
+        glfw.make_context_current(self.window)
+        glfw.swap_interval(1) # Anti-tearing VSync locks
+
+        glViewport(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+        glMatrixMode(GL_PROJECTION)
+        glLoadIdentity()
+        glOrtho(0, WINDOW_WIDTH, 0, WINDOW_HEIGHT, -1, 1)
+        glMatrixMode(GL_MODELVIEW)
+        glLoadIdentity()
+
+        # Enable blended anti-aliasing vectors for crisp scopes
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glEnable(GL_LINE_SMOOTH)
+        glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
+
+        # Build dynamic VBO memory cache structure
+        self.vbo_id = glGenBuffers(1)
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+        glBufferData(GL_ARRAY_BUFFER, self.vbo_data.nbytes, None, GL_DYNAMIC_DRAW)
+
+    def process_audio_queue(self):
+        """Consumes interleaved sound frames and recalculates structural vertex blocks."""
+        updated = False
+        while not self.audio_queue.empty():
+            try:
+                block = self.audio_queue.get_nowait()
+                num_samples = len(block)
+                if num_samples > 0:
+                    # Cascade scrolling structural arrays
+                    self.left_history[:-num_samples] = self.left_history[num_samples:]
+                    self.left_history[-num_samples:] = block[:, 0]
+
+                    self.right_history[:-num_samples] = self.right_history[num_samples:]
+                    self.right_history[-num_samples:] = block[:, 1]
+                    updated = True
+            except queue.Empty:
+                break
+
+        if updated:
+            # 1. Update Phase Lissajous Matrix (Rotated 45 degrees to match standard goniometers)
+            # Left feeds X axis, Right feeds Y axis
+            phase_x = self.phase_center_x + (self.left_history - self.right_history) * self.phase_radius * 0.707
+            phase_y = self.phase_center_y + (self.left_history + self.right_history) * self.phase_radius * 0.707
+
+            self.vbo_data[0 : HISTORY_SAMPLES*2 : 2] = phase_x
+            self.vbo_data[1 : HISTORY_SAMPLES*2 : 2] = phase_y
+
+            # 2. Update Discrete Time-Domain Waveforms
+            self.vbo_data[HISTORY_SAMPLES*2 + 1 : HISTORY_SAMPLES*4 : 2] = self.left_wave_center_y + (self.left_history * self.wave_half_height)
+            self.vbo_data[HISTORY_SAMPLES*4 + 1 : : 2] = self.right_wave_center_y + (self.right_history * self.wave_half_height)
+
+            # Ship coordinated buffers to GPU VRAM pipeline memory
+            glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+            glBufferSubData(GL_ARRAY_BUFFER, 0, self.vbo_data.nbytes, self.vbo_data)
+
+    def draw_background_grids(self):
+        """Renders geometric diagnostic scope crosshairs."""
+        glColor4f(0.15, 0.15, 0.2, 1.0)
+        glLineWidth(1.0)
+        glBegin(GL_LINES)
+
+        # Phase Scope Crosshairs (Mid / Side axis references)
+        glVertex2f(self.phase_center_x - self.phase_radius, self.phase_center_y)
+        glVertex2f(self.phase_center_x + self.phase_radius, self.phase_center_y)
+        glVertex2f(self.phase_center_x, self.phase_center_y - self.phase_radius)
+        glVertex2f(self.phase_center_x, self.phase_center_y + self.phase_radius)
+
+        # Time-Domain Baselines
+        glVertex2f(self.wave_start_x, self.left_wave_center_y)
+        glVertex2f(self.wave_start_x + self.wave_width, self.left_wave_center_y)
+        glVertex2f(self.wave_start_x, self.right_wave_center_y)
+        glVertex2f(self.wave_start_x + self.wave_width, self.right_wave_center_y)
+        glEnd()
+
+    def run(self):
+        self.init_opengl()
+
+        self.stream = sd.OutputStream(
+            samplerate=self.sample_rate,
+            channels=2, # Force stereo mode
+            callback=self.audio_callback,
+            blocksize=BUFFER_SIZE
+        )
+
+        print("Launching complex analyzer execution engine...")
+        with self.stream:
+            while not glfw.window_should_close(self.window):
+                glfw.poll_events()
+                self.process_audio_queue()
+
+                glClearColor(0.04, 0.04, 0.05, 1.0) # Slate void canvas palette
+                glClear(GL_COLOR_BUFFER_BIT)
+
+                self.draw_background_grids()
+
+                # Set up accelerated drawing states via VBO bindings
+                glEnableClientState(GL_VERTEX_ARRAY)
+                glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+                glVertexPointer(2, GL_FLOAT, 0, None)
+
+                # Segment 1: Render Phase Lissajous (Glow Cyber-Cyan)
+                glColor4f(0.0, 1.0, 0.7, 0.6) # Blended opacity for vector bloom look
+                glLineWidth(1.5)
+                glDrawArrays(GL_LINE_STRIP, 0, HISTORY_SAMPLES)
+
+                # Segment 2: Render Left Waveform (Neon Pink Channel)
+                glColor4f(1.0, 0.2, 0.5, 1.0)
+                glLineWidth(2.0)
+                glDrawArrays(GL_LINE_STRIP, HISTORY_SAMPLES, HISTORY_SAMPLES)
+
+                # Segment 3: Render Right Waveform (Electric Purple Channel)
+                glColor4f(0.5, 0.4, 1.0, 1.0)
+                glDrawArrays(GL_LINE_STRIP, HISTORY_SAMPLES * 2, HISTORY_SAMPLES)
+
+                glDisableClientState(GL_VERTEX_ARRAY)
+                glBindBuffer(GL_ARRAY_BUFFER, 0)
+
+                glfw.swap_buffers(self.window)
+
+        glDeleteBuffers(1, [self.vbo_id])
+        glfw.terminate()
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python script.py <path_to_wav_file.wav>")
+        sys.exit(1)
+
+    app = ComplexWaveformApp(sys.argv[1])
+    app.run()

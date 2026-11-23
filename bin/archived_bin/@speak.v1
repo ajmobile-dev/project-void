@@ -1,0 +1,54 @@
+#!/usr/bin/env python
+
+import time
+import sys
+import argparse
+
+import safetensors
+from file_utils import *
+
+DEFAULT_VOICE = "alba"
+
+safetensors_dir:str="/python/safetensors"
+
+safetensors:dict[str,str]= { basename(fp,True):fp for fp in listFiles(safetensors_dir,".safetensors")}
+safetensor_names:set[str]= set(safetensors.keys())
+parser = argparse.ArgumentParser(prog=__file__.split('/')[-1])
+
+parser.add_argument('-l', '--_list_tensors', action='store_true')
+parser.set_defaults(_list_tensors=False)
+
+parser.add_argument('-v','--_voice')
+parser.set_defaults(_voice=None)
+parser.add_argument('-s', '--_speech', default="No text provided.")
+#parser.add_argument('-s', '--speech', action='store_true')  # on/off flag
+
+try: args = parser.parse_args()
+except Exception as e:
+    print(e)
+    sys.exit(1)
+
+if args._list_tensors:
+    for _n in safetensor_names: print(_n)
+    sys.exit(0)
+
+
+from _audio import *
+from text2speech import *
+
+
+
+is_valid:bool = (args._voice is not None) and (args._voice in safetensor_names)
+voice_file_or_name:str = safetensors[str(args._voice)] if is_valid else DEFAULT_VOICE
+print(basename(voice_file_or_name,True), ":",args._speech)
+_tensor, sample_rate = to_speech(voice_file_or_name, args._speech)
+
+_robotic = to_robotic_voice(_tensor, sample_rate)
+_shifted_robotic = shift_pitch(_robotic,sample_rate, n_steps=-3)
+
+#play_audio_soundcard(_tensor, sample_rate)
+#play_audio_soundcard(_robotic, sample_rate)
+
+play_audio_soundcard(_shifted_robotic, sample_rate)
+
+sys.exit(0)

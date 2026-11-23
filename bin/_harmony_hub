@@ -1,0 +1,39 @@
+#!/usr/bin/env python
+
+
+import asyncio
+from net_functions import *
+from aioharmony.harmonyapi import HarmonyAPI, SendCommandDevice
+
+
+async def execute(client: HarmonyAPI, device_name:str, command:str) -> None:
+    device_id = client.get_device_id(device_name)
+    if device_id is None: raise ValueError(f"Device {device_name!r} not found")
+    command = SendCommandDevice(device=device_id, command=command, delay=0.2)
+    errors = await client.send_commands([command])
+    if errors:
+        print(f"Failed to send command: {errors}")
+    else:
+        print("Command sent successfully!")
+
+async def send_command(hub:str,device_name:str, command:str):
+    client = HarmonyAPI(ip_address=resolve_host(hub))
+    if await client.connect():
+        await execute(client, device_name=device_name, command=command)
+        await client.close()
+
+if __name__ == "__main__":
+    import argparse, sys
+
+    args = argparse.ArgumentParser(prog=__file__.split('/')[-1])
+    args.add_argument('--h', type=str, required=True)
+    args.add_argument('--d', type=str, required=True)
+    args.add_argument('--c', type=str, required=True)
+
+    try:
+        args = args.parse_args()
+    except Exception as e:
+        print(e)
+        sys.exit(1)
+    print(args)
+    asyncio.run(send_command(hub=args.h,device_name=args.d,command=args.c))

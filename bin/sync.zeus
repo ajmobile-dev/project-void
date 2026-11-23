@@ -1,0 +1,14 @@
+#!/bin/bash
+
+clear;
+
+ssh.zeus 'rm -rvf /python/{bin,documents,configs,custom_libs,workspace}'
+ssh.zeus 'rm -rvf /root/.config/JetBrains'
+ssh.zeus 'rm -rvf /root/.cache/JetBrains'
+sleep 1
+clear;
+echo "syncing...."
+sleep 1
+cp -ravp /python/{bin,documents,configs,custom_libs,workspace} /zeus/python/
+cp -ravp /root/.config/JetBrains /zeus/root/.config/
+cp -ravp /root/.cache/JetBrains /zeus/root/.cache/

@@ -1,0 +1,114 @@
+#!/usr/bin/env python
+from functools import partial
+from contextlib import contextmanager
+from file_utils import *
+from timing_utils import *
+from _audio import *
+import numpy as np
+
+
+from silence_transformers_debug import *
+from RealtimeSTT import AudioToTextRecorder
+from scipy.io.wavfile import read
+from _shell import *
+from text2speech import *
+from _speech_brain import *
+
+__debug:bool = 1==0
+
+recorder = None
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+is_cuda = torch.cuda.is_available()
+is_cpu = not is_cuda
+
+clear_console()
+
+models=["tiny.en","base.en","medium.en","large.en"]
+model = models[0]
+
+
+files = listFiles("/python/voice_ids/rhiannon/","voice")[10:15]
+files:dict[str,numpy.ndarray] = { f:read_saved(f, numpy.int16) for f in files }
+
+def on_realtime_update(text):
+    if __debug : print(f"\rReal-time: {text}", end="", flush=True)
+
+
+def save_voice_id(audio_array:np.ndarray, path:str):
+    audio_array.tofile(path)
+
+
+
+
+
+
+def handle_recording_stop():
+    # recorder.frames contains the raw audio chunks collected for the current utterance
+    global recorder, _vd0, files
+    if hasattr(recorder, 'audio_buffer') and recorder.audio_buffer:
+        audio_data = b''.join(recorder.audio_buffer)
+        # Convert raw PCM bytes to a numpy array (16-bit PCM)
+        audio_array = np.frombuffer(audio_data, dtype=np.int16)
+        #save_voice_id(audio_array,f"/python/voice_ids/rhiannon/{time.time()}.voice")
+        for _path ,base_clip in files.items():
+            score, predict = compare_audio(audio_array,base_clip)
+            #print(f"{score},{predict.item()}", end="", flush=True)
+            print(predict.item(), score, _path)
+
+
+
+def process(text: str):
+    print(text)
+
+
+def main():
+    global recorder
+    print("initializing realtimestt engine...")
+    with ignore_stderr_2():
+        recorder = AudioToTextRecorder(
+            #enable_realtime_transcription=True, # Continuously stream partials
+            #realtime_processing_pause=0.1,     # Latency interval in seconds
+            #on_realtime_transcription_update=on_realtime_update,
+            spinner=False,                      # Disable terminal loading spinner
+            transcription_engine="faster_whisper",
+            model=model,
+            device=device,            # Options: "cuda" or "cpu"
+            on_recording_stop=handle_recording_stop,
+            compute_type= "int8" if is_cpu else "float32", # Use "int8" or "float32" if running on CPU
+            language="en",            # Hardlock the pipeline to English
+            use_microphone=True,
+            min_length_of_recording=0.3,       # Minimum seconds of audio required
+            post_speech_silence_duration=0.2,  # Seconds of silence to end recording
+            #min_gap_between_recordings=3
+        )
+
+    print(">>system ready.")
+    try:
+        while True:
+            def do_nothing(o): pass
+            recorder.text(do_nothing)
+    except KeyboardInterrupt:
+        print("\nShutting down transcription environment...")
+    finally:
+        # Cleanly release microphone and audio threads
+        recorder.shutdown()
+
+if __name__ == "__main__":
+    # Optional: Suppress toxic token warnings from underlying Hugging Face transformers
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    main()
+
+sys.exit(0)
+#############################################################
+'''
+fn = f"voice_{time.time()}.voice"
+audio_array.tofile(fn)
+print(f"captured audio {type(audio_array)} shape:", fn, audio_array.shape, score, predict.item())
+
+if predict.item() :
+    mute()
+    time.sleep(8)
+    mute(False)
+'''
+
+

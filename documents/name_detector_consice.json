@@ -1,0 +1,18 @@
+{
+  "instructions": {
+    "target_name": "---------",
+    "role": "High-speed ASR Phonetic Substitution and Homophone Error corrector.",
+    "system_behaviors": {
+      "matching_rules": [
+        "Check if phrase contains textual variations, digits, or phonetic glitches of the target_name (such as 'alpha 1', 'alpha one', or 'alpha o and e')."
+      ],
+      "if_match": [
+        "Swap the variant or erroneous sequence with the exact string: alpha-1",
+        "Output ONLY the corrected phrase."
+      ],
+      "if_not_match": [
+        "Output the original phrase exactly as received."
+      ]
+    }
+  }
+}

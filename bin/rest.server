@@ -1,0 +1,90 @@
+#!/usr/bin/env python
+try:
+    import sys
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", "--port", type=int, required=True, help="port to listen on")
+    args = parser.parse_args()
+except Exception as e:
+    print(f"error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+import socket
+from flask import Flask, jsonify, request, abort
+import text2speech
+
+app = Flask(__name__)
+
+# In-memory database mock
+fake_db = []
+current_id = 1
+
+
+# Helper function to find items
+def find_item_or_404(item_id):
+    item = next((item for item in fake_db if item["id"] == item_id), None)
+    if item is None:
+        abort(404, description="Item not found")
+    return item
+
+
+# 1. GET all items
+@app.route("/items", methods=["GET"])
+def get_items():
+    return jsonify(fake_db), 200
+
+
+# 2. GET a single item by ID
+@app.route("/items/<int:item_id>", methods=["GET"])
+def get_item(item_id):
+    item = find_item_or_404(item_id)
+    return jsonify(item), 200
+
+
+# 3. POST (Create) a new item
+@app.route("/items", methods=["POST"])
+def create_item():
+    global current_id
+    if not request.json or "name" not in request.json or "price" not in request.json:
+        abort(400, description="Missing required fields: 'name' and 'price'")
+
+    new_item = {
+        "id": current_id,
+        "name": str(request.json["name"]),
+        "description": request.json.get("description", ""),
+        "price": float(request.json["price"]),
+        "tax": request.json.get("tax", None)
+    }
+    fake_db.append(new_item)
+    current_id += 1
+    return jsonify(new_item), 201
+
+
+# 4. PUT (Update) an existing item
+@app.route("/items/<int:item_id>", methods=["PUT"])
+def update_item(item_id):
+    item = find_item_or_404(item_id)
+    if not request.json:
+        abort(400, description="Invalid JSON payload")
+
+    item["name"] = str(request.json.get("name", item["name"]))
+    item["description"] = request.json.get("description", item["description"])
+    item["price"] = float(request.json.get("price", item["price"]))
+    item["tax"] = request.json.get("tax", item["tax"])
+
+    return jsonify(item), 200
+
+
+# 5. DELETE an item
+@app.route("/items/<int:item_id>", methods=["DELETE"])
+def delete_item(item_id):
+    item = find_item_or_404(item_id)
+    fake_db.remove(item)
+    return "", 204
+
+
+# Start the built-in development server directly from the script
+if __name__ == "__main__":
+    hostname:str=socket.gethostname()
+    print(f"starting REST server on http://{hostname}:{args.port}")
+    app.run(host="0.0.0.0", port=args.port, debug=True)

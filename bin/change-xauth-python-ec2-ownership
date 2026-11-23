@@ -1,0 +1,8 @@
+#!/bin/bash
+
+rm -rvf /python/.ssh/
+cp -rv /home/ubuntu/.ssh /python/
+chown -R python:python /python/.ssh | wc -l
+chown -R python:python /python/.ssh/* | wc -l
+chmod 700 /python/.ssh
+chmod 600 /python/.ssh/authorized_keys

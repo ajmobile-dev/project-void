@@ -1,0 +1,41 @@
+#!/bin/bash
+clear;
+# Ensure you have the huggingface-hub library installed
+
+if [[ ! -v _LLAMA_CPP_LIB ]]
+then
+	echo "environment variable _LLAMA_CPP_LIB is not set!"
+	exit 1
+fi
+
+rm -rf "${_LLAMA_CPP_LIB}"
+
+if [ ! -d "${_LLAMA_CPP_LIB}" ]
+then
+	clear
+	cd /python
+	rm -rf llama.cpp
+	git clone https://github.com/ggml-org/llama.cpp
+	cd llama.cpp
+	
+	pip install -r requirements.txt
+	
+	# Build flags tuned for your P70 Skylake Architecture (-march=native)
+	cmake -B build \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DBUILD_SHARED_LIBS=ON \
+	  -DLLAMA_BUILD_EXAMPLES=ON \
+	  -DLLAMA_BUILD_SERVER=ON \
+	  -DLLAMA_BUILD_TESTS=OFF \
+	  -DLLAMA_CURL=ON \
+	  -DLLAMA_LLAVA=ON \
+	  -DLLAMA_LOG_DISABLE=ON \
+	  -DGGML_LOG_DISABLE=ON \
+	  -DCMAKE_C_FLAGS="-O3 -march=native -mtune=native" \
+	  -DCMAKE_CXX_FLAGS="-O3 -march=native -mtune=native"
+
+	cmake --build build --config Release -j $(nproc 2>/dev/null || echo 4)
+
+	rm -rf /python/llama_cpp_libs
+	rsync -aAxXr ./build/* /python/llama_cpp_libs
+fi

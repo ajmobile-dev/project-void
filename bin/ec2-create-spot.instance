@@ -1,0 +1,221 @@
+#!/usr/bin/env python
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import boto3
+from botocore.exceptions import ClientError, WaiterError
+
+NVME_BOOTSTRAP_USER_DATA = """#!/bin/bash
+set -euxo pipefail
+
+NVME_DEV=""
+for model_file in /sys/block/nvme*/device/model; do
+  if grep -q "Amazon EC2 NVMe Instance Storage" "$model_file" 2>/dev/null; then
+    NVME_DEV="/dev/$(basename "$(dirname "$(dirname "$model_file")")")"
+    break
+  fi
+done
+
+if [ -n "$NVME_DEV" ]; then
+  if command -v mkfs.xfs >/dev/null 2>&1; then
+    mkfs.xfs -f "$NVME_DEV"
+  else
+    mkfs.ext4 -F "$NVME_DEV"
+  fi
+  mkdir -p /mnt/nvme
+  mount -o noatime,discard "$NVME_DEV" /mnt/nvme
+  chown fedora:fedora /mnt/nvme
+fi
+"""
+
+
+def _sg_allows_ssh(sg: dict[str, Any]) -> bool:
+    """Return True if the security group has an inbound rule permitting TCP port 22."""
+    for perm in sg.get("IpPermissions", []):
+        proto = str(perm.get("IpProtocol", ""))
+        from_p = perm.get("FromPort")
+        to_p = perm.get("ToPort")
+        if proto == "-1" or (proto == "tcp" and from_p is not None and to_p is not None and from_p <= 22 <= to_p):
+            if perm.get("IpRanges") or perm.get("Ipv6Ranges"):
+                return True
+    return False
+
+
+def discover_ec2_network_ids(region: str = "eu-south-2") -> dict[str, Any]:
+    """List VPCs, subnets, security groups (flagged for SSH), and key pairs in a region.
+
+    Use this tool before launching an instance if subnet_id, sg_id, or key_name is unknown.
+    """
+    ec2 = boto3.client("ec2", region_name=region)
+
+    vpcs = ec2.describe_vpcs().get("Vpcs", [])
+    default_vpc = next((v["VpcId"] for v in vpcs if v.get("IsDefault")), None)
+
+    subnets = [
+        {
+            "subnet_id": s["SubnetId"],
+            "vpc_id": s["VpcId"],
+            "az": s["AvailabilityZone"],
+            "default_for_az": s.get("DefaultForAz", False),
+            "auto_assign_public_ip": s.get("MapPublicIpOnLaunch", False),
+        }
+        for s in ec2.describe_subnets().get("Subnets", [])
+    ]
+
+    security_groups = [
+        {
+            "sg_id": sg["GroupId"],
+            "group_name": sg["GroupName"],
+            "vpc_id": sg.get("VpcId"),
+            "allows_ssh_22": _sg_allows_ssh(sg),
+            "description": sg.get("Description", ""),
+        }
+        for sg in ec2.describe_security_groups().get("SecurityGroups", [])
+    ]
+
+    key_pairs = [k["KeyName"] for k in ec2.describe_key_pairs().get("KeyPairs", [])]
+
+    return {
+        "region": region,
+        "default_vpc_id": default_vpc,
+        "key_pairs": key_pairs,
+        "security_groups": security_groups,
+        "subnets": subnets,
+    }
+
+
+def launch_g7e_spot_instance(
+    ami_id: str,
+    region:str,
+    instance_type:str,
+    instance_name:str,
+    root_volume_gb: int | None = None,
+    sg_id: str | None = None,
+    subnet_id: str | None = None,
+    auto_pick_ssh_sg: bool = True,
+    wait_for_status_ok: bool = True,
+) -> dict[str, Any]:
+    """Launch a one-time EC2 Spot instance with local NVMe auto-mount user data.
+    os.getenv("AWS_SECRET_ACCESS_KEY")
+    Args:
+        ami_id: Registered AMI ID (e.g., "ami-0123456789abcdef0").
+        region: AWS region name (default: "eu-south-2").
+        instance_type: EC2 instance type (default: "g7e.2xlarge").
+        instance_name: Value for the EC2 Name tag.
+        root_volume_gb: Optional root EBS size in GiB (e.g., 500) to override AMI default.
+        sg_id: Optional security group ID. If None and auto_pick_ssh_sg is True,
+            selects an existing SG in the target VPC that allows inbound TCP 22;
+            otherwise AWS attaches the VPC default security group.
+        subnet_id: Optional subnet ID. If None, AWS picks a default VPC subnet
+            in an Availability Zone with Spot capacity.
+        auto_pick_ssh_sg: When sg_id is None, prefer an existing SG that permits TCP 22.
+        wait_for_status_ok: Block until EC2 system and instance status checks pass.
+
+    Returns:
+        Dict with instance_id, public_ip, ssh_target, availability_zone, subnet_id,
+        security_group_ids, and any warnings.
+    """
+    ec2 = boto3.client("ec2", region_name=region)
+    warnings: list[str] = []
+
+    # Resolve an SSH-enabled SG automatically if sg_id was omitted
+    resolved_sg_id = sg_id.strip() if sg_id else None
+    resolved_subnet_id = subnet_id.strip() if subnet_id else None
+
+    if not resolved_sg_id and auto_pick_ssh_sg:
+        target_vpc_id: str | None = None
+        if resolved_subnet_id:
+            sn = ec2.describe_subnets(SubnetIds=[resolved_subnet_id])["Subnets"][0]
+            target_vpc_id = sn["VpcId"]
+        else:
+            default_vpcs = ec2.describe_vpcs(
+                Filters=[{"Name": "is-default", "Values": ["true"]}]
+            ).get("Vpcs", [])
+            if default_vpcs:
+                target_vpc_id = default_vpcs[0]["VpcId"]
+
+        if target_vpc_id:
+            sgs = ec2.describe_security_groups(
+                Filters=[{"Name": "vpc-id", "Values": [target_vpc_id]}]
+            ).get("SecurityGroups", [])
+            ssh_sg = next((sg for sg in sgs if _sg_allows_ssh(sg)), None)
+            if ssh_sg:
+                resolved_sg_id = ssh_sg["GroupId"]
+            else:
+                warnings.append(
+                    "No security group with inbound TCP 22 found in target VPC; "
+                    "using VPC default SG (SSH may time out until port 22 is opened)."
+                )
+
+    run_params: dict[str, Any] = {
+        "ImageId": ami_id,
+        "InstanceType": instance_type,
+        "MinCount": 1,
+        "MaxCount": 1,
+        "KeyName": os.getenv("AWS_SECRET_ACCESS_KEY"),
+        "InstanceMarketOptions": {
+            "MarketType": "spot",
+            "SpotOptions": {"SpotInstanceType": "one-time"},
+        },
+        # boto3 base64-encodes UserData automatically when passed as a plain string
+        "UserData": NVME_BOOTSTRAP_USER_DATA,
+        "TagSpecifications": [
+            {
+                "ResourceType": "instance",
+                "Tags": [{"Key": "Name", "Value": instance_name}],
+            }
+        ],
+    }
+
+    if resolved_sg_id:
+        run_params["SecurityGroupIds"] = [resolved_sg_id]
+    if resolved_subnet_id:
+        run_params["SubnetId"] = resolved_subnet_id
+    if root_volume_gb is not None:
+        run_params["BlockDeviceMappings"] = [
+            {
+                "DeviceName": "/dev/sda1",
+                "Ebs": {
+                    "VolumeSize": root_volume_gb,
+                    "VolumeType": "gp3",
+                    "Iops": 3000,
+                    "Throughput": 250,
+                    "DeleteOnTermination": True,
+                },
+            }
+        ]
+
+    try:
+        resp = ec2.run_instances(**run_params)
+        instance_id: str = resp["Instances"][0]["InstanceId"]
+
+        if wait_for_status_ok:
+            waiter = ec2.get_waiter("instance_status_ok")
+            waiter.wait(InstanceIds=[instance_id])
+
+        desc = ec2.describe_instances(InstanceIds=[instance_id])
+        inst = desc["Reservations"][0]["Instances"][0]
+        public_ip: str | None = inst.get("PublicIpAddress")
+
+        return {
+            "ok": True,
+            "region": region,
+            "instance_id": instance_id,
+            "instance_type": inst["InstanceType"],
+            "state": inst["State"]["Name"],
+            "availability_zone": inst["Placement"]["AvailabilityZone"],
+            "subnet_id": inst.get("SubnetId"),
+            "security_group_ids": [g["GroupId"] for g in inst.get("SecurityGroups", [])],
+            "public_ip": public_ip,
+            "ssh_target": f"fedora@{public_ip}" if public_ip else None,
+            "warnings": warnings,
+        }
+    except (ClientError, WaiterError) as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "warnings": warnings,
+        }
+

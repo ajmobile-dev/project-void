@@ -1,0 +1,39 @@
+#!/usr/bin/env python
+import os
+import sys
+from pathlib import Path
+
+from tokenizer_cluster import TokenizerCluster
+
+dir:str=None
+try: dir = sys.argv[1]
+except Exception as e:
+    print("usage:", Path(__file__).name, "oem_tokenizer_id or /path/to/tokenizer/directory")
+    sys.exit(1)
+
+import Pyro5.api
+from transformers import AutoTokenizer
+import socket
+
+
+
+
+@Pyro5.api.expose
+class StandaloneTokenizer():
+    def __init__(self, oem_tokenizer_id_or_directory:str):
+        self.oem_tokenizer_id_or_directory=oem_tokenizer_id_or_directory
+        self.t_cluster_cluster = TokenizerCluster(oem_tokenizer_id_or_directory,8)
+    def tokenize(self, text)->dict:
+        encoded = self.t_cluster_cluster.get()(text)
+        return {"input_ids":encoded.input_ids, "attention_mask":encoded.attention_mask}
+
+
+standaloneTokenizer = StandaloneTokenizer(dir)
+daemon = Pyro5.api.Daemon(host=socket.gethostname(), port=5433)
+uri = str(daemon.register(obj_or_class=standaloneTokenizer, objectId="tokenizer_cluster")).lower()
+
+print(uri)  # Print the URI so the client can use it
+daemon.requestLoop()
+
+os._exit(0)
+#os.chdir(corpus_base_directory)

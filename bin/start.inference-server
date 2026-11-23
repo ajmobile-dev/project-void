@@ -1,0 +1,64 @@
+#!/usr/bin/env python
+import gc
+import os
+import sys
+
+model_id = sys.argv[1]
+
+import time
+import warnings
+import argparse
+
+from Pyro5.api import expose, Daemon
+import net_functions
+from timing_utils import *
+import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+
+
+@expose
+class TargetModel:
+    def __init__(self,model_id):
+        # 1. Load tokenizer and model manually
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+        self.model = AutoModelForCausalLM.from_pretrained(model_id).to(self.device)
+
+
+    def inference(self,prompt)->str:
+        inputs = self.tokenizer(prompt, return_tensors="pt").to( self.device)
+        stime = time.time()
+        with torch.no_grad():
+            generated_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=250,   # Number of new tokens to generate
+                do_sample=True,      # Enable sampling for creative text
+                temperature=0.7,     # Randomness control
+                top_p=0.92,          # Nucleus sampling
+                pad_token_id=self.tokenizer.eos_token_id  # Set padding token to End-Of-String token
+            )
+
+        # 5. Decode the token IDs back into readable text
+        # skip_special_tokens=True removes <|endoftext|> markers from the output
+        generated_text = self.tokenizer.decode(generated_ids[0], skip_special_tokens=True)
+        printTotalRuntime(stime, "inference")
+        return generated_text
+
+
+_init_time=time.time()
+__model__ = TargetModel(model_id)
+
+
+
+daemon = Daemon(host="0.0.0.0", port=5733)
+instance_name:str = model_id.split("/")[-1].lower()
+instance_name = f"pipeline.{instance_name}"
+uri = str(daemon.register(obj_or_class=__model__, objectId=instance_name)).lower()
+printTotalRuntime(_init_time,f"{model_id} loaded.")
+print(f"kill -9 {os.getpid()}")
+print(uri.replace("0.0.0.0",net_functions.getip()))
+
+daemon.requestLoop()
+
+sys.exit(0)

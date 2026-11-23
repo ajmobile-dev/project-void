@@ -1,0 +1,117 @@
+#!/python/.venv/bin/python
+
+import base64
+import hashlib
+import lzma
+import math
+import subprocess
+import sys
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+import boto3
+from botocore.config import Config
+
+
+IMAGE_XZ = sys.argv[1]
+
+
+REGION = "eu-south-2"
+AMI_NAME = "fedora-cloud-base-45-1.4-x86_64-blackwell-base"
+BLOCK_SIZE = 512 * 1024
+ZERO_BLOCK = b"\x00" * BLOCK_SIZE
+MAX_WORKERS = 16
+
+
+def get_uncompressed_bytes(path: str) -> int:
+    out = subprocess.check_output(["xz", "--robot", "-l", path], text=True)
+    for line in out.splitlines():
+        if line.startswith("totals"):
+            return int(line.split("\t")[4])
+    raise RuntimeError("Could not determine uncompressed image size from xz")
+
+
+def main() -> None:
+    raw_bytes = get_uncompressed_bytes(IMAGE_XZ)
+    snap_gib = max(8, math.ceil(raw_bytes / (1024**3)))
+    print(f"Uncompressed size: {raw_bytes / (1024**3):.2f} GiB -> Snapshot size: {snap_gib} GiB")
+
+    cfg = Config(max_pool_connections=MAX_WORKERS * 2, retries={"max_attempts": 10, "mode": "standard"})
+    ebs = boto3.client("ebs", region_name=REGION, config=cfg)
+    ec2 = boto3.client("ec2", region_name=REGION, config=cfg)
+
+    snap_id = ebs.start_snapshot(
+        VolumeSize=snap_gib,
+        Description="Fedora Cloud Base 45-1.4 x86_64 (EBS Direct)",
+    )["SnapshotId"]
+    print(f"Started snapshot: {snap_id}")
+
+    def upload_block(idx: int, data: bytes) -> None:
+        checksum = base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+        ebs.put_snapshot_block(
+            SnapshotId=snap_id,
+            BlockIndex=idx,
+            BlockData=data,
+            DataLength=BLOCK_SIZE,
+            Checksum=checksum,
+            ChecksumAlgorithm="SHA256",
+        )
+
+    uploaded = 0
+    in_flight = set()
+
+    with lzma.open(IMAGE_XZ, "rb") as f, ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        idx = 0
+        while True:
+            chunk = f.read(BLOCK_SIZE)
+            if not chunk:
+                break
+            if len(chunk) < BLOCK_SIZE:
+                chunk += b"\x00" * (BLOCK_SIZE - len(chunk))
+            if chunk != ZERO_BLOCK:
+                in_flight.add(pool.submit(upload_block, idx, chunk))
+                uploaded += 1
+                if len(in_flight) >= MAX_WORKERS * 2:
+                    done, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        fut.result()
+            idx += 1
+
+        for fut in in_flight:
+            fut.result()
+
+    print(f"Uploaded {uploaded} non-zero blocks (skipped {idx - uploaded} zero blocks). Completing...")
+    ebs.complete_snapshot(SnapshotId=snap_id, ChangedBlocksCount=uploaded)
+
+    ec2.get_waiter("snapshot_completed").wait(SnapshotIds=[snap_id])
+    print(f"Snapshot ready: {snap_id}")
+
+    ami_id = ec2.register_image(
+        Name=AMI_NAME,
+        Description="Fedora Cloud Base 45-1.4 x86_64 for G7/G7e Blackwell",
+        Architecture="x86_64",
+        VirtualizationType="hvm",
+        RootDeviceName="/dev/sda1",
+        EnaSupport=True,
+        SriovNetSupport="simple",
+        BootMode="uefi-preferred",
+        ImdsSupport="v2.0",
+        BlockDeviceMappings=[
+            {
+                "DeviceName": "/dev/sda1",
+                "Ebs": {
+                    "SnapshotId": snap_id,
+                    "VolumeSize": 30,
+                    "VolumeType": "gp3",
+                    "Iops": 3000,
+                    "Throughput": 250,
+                    "DeleteOnTermination": True,
+                },
+            }
+        ],
+    )["ImageId"]
+    print(f"Registered AMI in {REGION}: {ami_id}")
+
+
+if __name__ == "__main__":
+    main()
+

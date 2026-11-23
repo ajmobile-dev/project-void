@@ -1,0 +1,19 @@
+#!/bin/bash
+
+
+[ -z ${@} ] && echo "usage:$(basename $0) directory_name" && exit 1;
+
+dir="/python/workspace/${1}"
+py_file="${dir}/main_"
+mkdir -pv "${dir}"
+cd "${dir}"
+echo -e '#!/usr/bin/env python\n\nfrom _shell import *\n\n' > "${py_file}"
+echo -e 'def main(): pass\n\n\n\n\n\n\n\n' >> "${py_file}"
+echo -e 'if __name__ == "__main__": main()' >> "${py_file}"
+chmod 777 -v "${py_file}"
+
+mkdir -pv template_py_scripts
+seq 1 10 | while read i
+do
+	cp -vpa "${py_file}" "template_py_scripts/template_${i}"
+done

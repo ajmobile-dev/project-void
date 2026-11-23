@@ -1,0 +1,7 @@
+{
+  "gguf_file": "/python/core_models/gguf/functiongemma-270m-it-gguf/functiongemma-270m-it-BF16.gguf",
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "functions",
+  "threads": 4,
+  "port": 3080
+}

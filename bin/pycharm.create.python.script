@@ -1,0 +1,6 @@
+#!/bin/bash
+
+
+echo -e '#!/usr/bin/env python\n\n' >> "${1}" && \
+chmod +x "${1}" && \
+dbus-launch pycharm "${1}" &>/dev/null &

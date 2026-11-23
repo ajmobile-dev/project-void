@@ -1,0 +1,93 @@
+﻿import os
+import shutil
+import subprocess
+import sys
+
+
+
+
+def generate_husky_tts(
+    text_prompt: str,
+    model_path: str,
+    reference_audio: str,
+    output_path: str = "output_husky.wav",
+    temperature: float = 0.6,
+) -> None:
+    """Generates Text-to-Speech using llama.cpp and a husky reference voice."""
+    # 1. Locate the native llama-tts executable
+    executable = shutil.which("llama-tts")
+    if not executable:
+        print(
+            "Error: 'llama-tts' executable not found in PATH.", file=sys.stderr
+        )
+        print(
+            "Please compile llama.cpp with TTS tools enabled.", file=sys.stderr
+        )
+        sys.exit(1)
+
+
+    # 2. Verify files exist
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"GGUF Model file not found at: {model_path}")
+    if not os.path.exists(reference_audio):
+        raise FileNotFoundError(
+            f"Reference audio missing at: {reference_audio}"
+        )
+
+
+    # 3. Construct the inference command using Qwen3-TTS syntax
+    # Adjust --temp lower to prevent the model from drifting away from the reference register.
+    command = [
+        executable,
+        "-hf",
+        model_path,  # Path to the GGUF weights
+        "-p",
+        text_prompt,  # The text to synthesize
+        "--tts-lang",
+        "en",  # Target language
+        "--tts-speaker-file",
+        reference_audio,  # Clones the voice register
+        "--output",
+        output_path,  # Where to save the generated audio
+        "--temp",
+        str(temperature),  # Controls variance
+    ]
+
+
+    print(f"Starting inference with {executable}...")
+    print(f"Prompt: '{text_prompt}'")
+
+
+    # 4. Execute the backend inference process
+    try:
+        result = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True
+        )
+        print(f"Success! Audio successfully saved to: {output_path}")
+
+
+    except subprocess.CalledProcessError as e:
+        print(f"Inference failed with exit code {e.returncode}", file=sys.stderr)
+        print(f"STDERR Output:\n{e.stderr}", file=sys.stderr)
+
+
+
+
+if __name__ == "__main__":
+    # Define file configurations
+    MODEL = "models/Qwen3-TTS-12Hz-1.7B-Base-GGUF.gguf"
+    SPEAKER_REF = "audio/husky_speaker.wav"  # Your raspy voice reference clip
+    OUTPUT = "samantha_style_output.wav"
+
+
+    # Define the line you want generated
+    PROMPT = "The heart is not like a box that gets filled up. It expands in size the more you love."
+
+
+    generate_husky_tts(
+        text_prompt=PROMPT,
+        model_path=MODEL,
+        reference_audio=SPEAKER_REF,
+        output_path=OUTPUT,
+        temperature=0.55,  # Slightly lower temperature maintains the lower register structure
+    )

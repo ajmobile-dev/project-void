@@ -1,0 +1,50 @@
+#!/usr/bin/env python
+import gc
+import os
+import sys
+import time
+import warnings
+import argparse
+import signal
+import Pyro5.api
+import _shell
+
+
+
+def printTotalRuntime(start,_message=None):
+    end = time.time()
+    minutes, seconds = divmod((end - start), 60)
+    if _message: message = f"{_message} completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    else: message = f"completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    print(message)
+
+
+
+import Pyro5.api
+
+_uri=sys.argv[1]
+_shell.clear_console()
+print(_uri)
+
+user_query = "What are you?"
+
+context = ""
+# 3. Format prompt and generate response with Llama 3.2
+messages = [
+    {"role": "system", "content": "answer the question using the following context:"},
+   {"role": "user", "content": f"context:{context}"},
+   {"role": "user", "content":  f"{user_query}"},
+]
+
+# Using 'with' automatically closes the connection socket when done
+with Pyro5.api.Proxy(_uri) as _model:
+    try:
+        _init_time=time.time()
+        print(_model.inference(messages))
+        printTotalRuntime(_init_time)
+    except Exception as e:
+        print(f"An error occurred: {e}")
+
+
+
+sys.exit(0)
