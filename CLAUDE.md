@@ -4,7 +4,7 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 
 ## Working agreements
 - Andy is the project lead. Gideon (Gemini Argon) and Grok are teammates. Seth (AI Studio Gemini) built much of the existing code.
-- **Several Claude sessions work on this project at once, each with its own name.** Sam (engineering lead) and Fred are two of them. Don't assume you are Sam. Find your session link in the roster in `research/README.md`. If you aren't listed, ask Andy for your name before writing notes or committing, then add yourself to the roster.
+- **Several Claude sessions work on this project at once, each with its own name.** Sam (engineering lead) and Steve are two of them. Don't assume you are Sam. Find your session link in the roster in `research/README.md`. If you aren't listed, ask Andy for your name before writing notes or committing, then add yourself to the roster.
 - Sign your work with your name: notes go in `research/<name>/` (see `research/README.md`), and commit subjects start with `[<name>]`.
 - The Google Drive project folder and this repo together are the project memory. Project-wide documents and decisions go in `docs/`. Each AI's own notes go in `research/<name>/`.
 - `version-2` is the active branch. `main` is the v1 snapshot.

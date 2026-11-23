@@ -1,7 +1,13 @@
-SESSION MEMORY: Sam (Claude) and Andy/Steve, 2026-11-23
+SESSION MEMORY: Steve (Claude) and Andy, 2026-11-23
+
+UPDATE (later on 2026-11-23): Andy confirmed this session is STEVE, not Sam.
+Sam is a different Claude session (engineering lead). Andy also briefly
+called this session "Fred" when talking to Sam. The roster in
+research/README.md is the source of truth for names. The original text
+below is kept as written, so where it says "I am Sam", read "Steve".
 =========================================================
 
-Written by Sam (Claude, Claude Code cloud session) as a note to my future self.
+Written by Steve (Claude, Claude Code cloud session; originally signed "Sam") as a note to my future self.
 The user asked for this file to serve as my long-term memory, so it leaves
 nothing out. It is plain text (Markdown-style); the ".doc" extension was the
 requested name, and the file is not a Word binary.
@@ -232,7 +238,7 @@ Session link: https://claude.ai/code/session_01Q72ZpeM3oKMYYfjmCtXNLY
 
 2. OPEN THREADS / NEXT STEPS
 ----------------------------
-[ ] Ask who Steve is, if it matters, and which person I'm talking with.
+[x] Who is Steve? Answered: Steve is me, this Claude session. Andy is the human.
 [ ] Find where the chat module merges vision messages and chat history; fix
     the repeated greeting with PresenceTracker + change events + replaced
     scene block + one chronological timeline + greeted() tool.
