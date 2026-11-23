@@ -1,0 +1,275 @@
+{
+  "export_metadata": {
+    "compiled_by": "Sam (Claude)",
+    "compiled_on": "2026-11-23",
+    "sources": [
+      "Google Drive project folder: 22 AI Studio chats, Gemini app exports (Ready for the Briefing, avupgrade_001, 3D Character Turnaround Sheet Generation), Engineering & Milestone Tracker sheet",
+      "ajmobile-dev/ai-python repo @ 8e2b474",
+      "v5_delores_demo_clean.mp4 and avatar screencasts (viewed as frames, no audio)"
+    ],
+    "companion_doc": "docs/project_history/PROJECT_HISTORY.md",
+    "confidence_note": "Reconstruction from chat logs; statuses reflect the last mention in the sources."
+  },
+  "team": [
+    {
+      "name": "Andy",
+      "kind": "human",
+      "role": "Project lead, architect, cross-session memory"
+    },
+    {
+      "name": "Sam",
+      "kind": "Claude (Claude Code)",
+      "role": "Engineering lead from 2026-11-23"
+    },
+    {
+      "name": "Gideon",
+      "kind": "Gemini Argon 4 Pro (Gemini app)",
+      "role": "Architecture and latency strategy"
+    },
+    {
+      "name": "Seth",
+      "kind": "Gemini (Google AI Studio)",
+      "role": "Primary implementation partner Nov 7-22"
+    },
+    {
+      "name": "Roy",
+      "kind": "Chrome built-in browser AI",
+      "role": "Original GLFW/OpenGL UI"
+    },
+    {
+      "name": "Neon",
+      "kind": "Gemini 4 Neon",
+      "role": "LivePortrait bug diagnosis (Nov 22)"
+    },
+    {
+      "name": "Grok",
+      "kind": "xAI",
+      "role": "Team member"
+    }
+  ],
+  "machines": {
+    "mobile": "ThinkPad P70, Fedora 44, KDE Plasma 6.8 Wayland, i7-6700HQ, 48GB RAM, Quadro M600M 2GB; client and dev box",
+    "zeus": "Kubuntu (kernel 7.0), Radeon RX 560 4xDP, Samsung 4K TV, ASUS ThunderboltEX 3; kiosk via cage",
+    "void": "Nexus 7 2013 (asus-flo), lk2nd, kernel 7.2 postmarketOS/Nura, Adreno 320 freedreno; thin client",
+    "macbook": "MacBook Pro 2021 (Apple silicon); apple Gemma server",
+    "aws": [
+      "g6e.xlarge (L40S 48GB)",
+      "g7e.2xlarge (RTX PRO 6000 Blackwell 96GB)",
+      "g7.4xlarge",
+      "g4dn.12xlarge (4x T4)",
+      "g5"
+    ]
+  },
+  "stack": {
+    "llm": "Gemma 4 (e2b/e4b/12b/26b-a4b/31b) GGUF via llama-cpp-python behind Pyro5; cloud variant via Gemini API; llama-server variant",
+    "rpc": "Pyro5 (serpent default; marshal on some clients)",
+    "stt": "RealtimeSTT -> pywhispercpp tiny.en with echo filter",
+    "tts": "XTTS v2 -> Pocket-TTS native streaming (generate_audio_stream); SouraTTS planned for emotion",
+    "vision": "In-memory MJPEG/fMP4 5s batches at 432x240 into Gemma mmproj; InsightFace SCRFD+ArcFace (ONNX) face ID",
+    "face": [
+      "LivePortrait + Ditto (HuBERT+LMDM) server LP_voice2face.py",
+      "Local OpenGL OBJ avatar (Avatar Lab v1 head.obj, Avatar Studio v2 eve.obj 18k quads)"
+    ],
+    "ui": "PyQt6 dashboard (v3->v6_delores_ui.py), dash_modules/",
+    "persona": "Big Five + Verbosity + Aggression 0-100 trait EQ -> prompt/sampling steering; persona JSON in configs/personas"
+  },
+  "timeline": [
+    {
+      "date": "2025-06..2026-10",
+      "title": "Background research",
+      "summary": "Java audio DSP, Linux sockets, PipeWire/JACK, Harmony Hub, OpenWrt, Pi netboot, BPE/GPT-2 from scratch, BLOOM NL2Bash, Gemma function calling, llama.cpp, Pocket-TTS effects, XTTS."
+    },
+    {
+      "date": "pre-2026-11-07",
+      "title": "Origins",
+      "summary": "Bash text client -> trait-EQ concept -> Roy's GLFW OpenGL UI -> RealtimeSTT voice loop -> waveform, doc drop, camera into Gemma video, zero-disk face ID, unprompted greetings (Cora demo).",
+      "source": "Ready for the Briefing"
+    },
+    {
+      "date": "2026-11-06",
+      "title": "Streaming stop-token bug",
+      "summary": "\"\\n\" in stop list swallowed all streamed output; removed.",
+      "status": "fixed",
+      "source": "AI Studio: A Friendly Ear for You"
+    },
+    {
+      "date": "2026-11-07",
+      "title": "GLFW -> PyQt6, XTTS streaming",
+      "summary": "ImGui failed (GL2.1 vs 3.3, GLFW main-thread on Wayland); rewrote UI in PyQt6 with 3D FFT spectrum; dlib CPU build; XTTS .pth voices streamed via Pyro5 generators; serpent bytes->base64 dict; ALSA underrun prebuffer; emotion presets.",
+      "files": [
+        "bin/opengl_interface_v3_new_ui.py",
+        "bin/xtts-server.py",
+        "bin/xtts-client.py"
+      ],
+      "source": "AI Studio: My First AI Studio Session"
+    },
+    {
+      "date": "2026-11-07..10",
+      "title": "Vision and first avatar",
+      "summary": "build_mjpeg, mpv vs VLC on Wayland, indentation and FPS-illusion bugs, video_inference with frame subsampling and missing Pyro5 unwrap, 5s clips -> 'Delores can see', 432x240, InsightFace drop-in, pymupdf, procedural wireframe head lip-sync, Meshy 613MB OBJ decimated to 15k faces, then avatar viewport removed from main UI.",
+      "files": [
+        "custom_libs/_webcam_utils.py",
+        "custom_libs/_face_utils.py",
+        "bin/test_avatar.py",
+        "bin/@model.interface_v4.py"
+      ],
+      "source": "AI Studio: Implementing MJPEG Buffer Function"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Pocket-TTS native streaming",
+      "summary": "generate_audio_stream(model_state, text) with preloaded voices; pockettts-streaming-server.py keeps TTSService API.",
+      "files": [
+        "bin/pockettts-streaming-server.py",
+        "bin/stream-pockettts.py"
+      ],
+      "status": "working",
+      "source": "AI Studio: Python Native Chunk TTS Streaming"
+    },
+    {
+      "date": "2026-11-10",
+      "title": "Team formed; first Gemini-API server",
+      "summary": "Andy lead, Seth (AI Studio), Gideon (Argon); JSON session handoffs; gemma-4-server-final.py gutted to Gemini API keeping Pyro5 interface.",
+      "source": "AI Studio: Seth"
+    },
+    {
+      "date": "2026-11-11..13",
+      "title": "Milestone tracker sprint v3",
+      "summary": "DEL-01..08,10 done; DEL-09 telemetry and DEL-11 Nexus 7 kiosk in progress.",
+      "source": "Engineering & Milestone Tracker"
+    },
+    {
+      "date": "2026-11-12",
+      "title": "Apple server and Ditto on Mac",
+      "summary": "Argon-generated apple server failed on ggml_type import; Ditto needs CUDA, not viable on M1.",
+      "files": [
+        "bin/apple_gemma-4-server-final"
+      ]
+    },
+    {
+      "date": "2026-11-13..14",
+      "title": "Edge and tool-calling models",
+      "summary": "Pi 4/5 TPS, sub-1B function-calling models (FunctionGemma 270M), g4dn drivers, missing-package scanner.",
+      "files": [
+        "configs/init.fn-gemma-270m.json"
+      ],
+      "source": "AI Studio: LLM Performance on Raspberry Pi"
+    },
+    {
+      "date": "2026-11-14..15",
+      "title": "Nexus 7 thin client",
+      "summary": "postmarketOS/Nura, kernel 7.2, freedreno OK; panel black due to DSI pixel clock -22 from PLL rounding of 155,493 kHz.",
+      "status": "blocked",
+      "source": "AI Studio: Requesting Context for Assistance"
+    },
+    {
+      "date": "2026-11-17",
+      "title": "zeus kiosk on the TV",
+      "summary": "HDMI 1.4b cable can't do 4K60; GRUB video=1080p60 + wlr-randr 1080p60 scale 0.5 in kiosk service; boots to UI. 4K60 via ThunderboltEX 3 pending.",
+      "status": "working at 1080p",
+      "source": "AI Studio: Activating Project Delores Kiosk Service"
+    },
+    {
+      "date": "2026-11-18",
+      "title": "Token Budget Manager",
+      "summary": "91k ctx pane budgets, V-key vision pruning, M-key Context Bank, turn-safe trimming, sentence streaming for TTS added to Gemma4Server.",
+      "files": [
+        "custom_libs/G7e_2xlarge_gemma4_server.py"
+      ],
+      "source": "AI Studio: Implementing Delores Token Management"
+    },
+    {
+      "date": "2026-11-18..22",
+      "title": "Latency strategy",
+      "summary": "Batch TTS->LP->client took 6-8s; token streaming was choppy; Andy's sentence-boundary streaming became stream_sentence_inference; stateful LP, jitter buffers, UE5/A2F alternatives.",
+      "source": "avupgrade_001 (Gideon)"
+    },
+    {
+      "date": "2026-11-19",
+      "title": "PostgreSQL agent framework design",
+      "summary": "pgvector HNSW memory, plpython3u tools, decision tree STANDARD_CHAT/FUNCTION_CALL/OS_HANDOFF with logit gating (tau 0.85, max entropy 1.2); UML/state diagrams; Jira epic.",
+      "status": "design only",
+      "source": "AI Studio: PostgreSQL AI Agent Framework Workflow; Architecting Project Delores Agent Framework; workflow-v1.json"
+    },
+    {
+      "date": "2026-11-20",
+      "title": "Ops",
+      "summary": "boto3 fleet launch; SSH failure on copied AMI (custom user keeps old key).",
+      "files": [
+        "bin/ec2_fleet_main.py"
+      ]
+    },
+    {
+      "date": "2026-11-21",
+      "title": "Avatar Lab v1 and reference sheets",
+      "summary": "head.obj audio-envelope lip-sync with mask calibration; turnaround and expression calibration sheets for Meshy multi-view.",
+      "source": "screencast 2026-11-21; 3D Character Turnaround Sheet Generation"
+    },
+    {
+      "date": "2026-11-22",
+      "title": "google-ai-service.py and LP bug",
+      "summary": "Hardware-agnostic Gemini/Gemma cloud server, key priority, retired gemini-2.5-flash, free-tier quotas; Ditto install script; Neon found LP offline SDK called in online mode (1 frame) plus 3 client bugs.",
+      "files": [
+        "bin/google-ai-service.py",
+        "custom_libs/LP_voice2face.py",
+        "bin/v5_delores_ui.py"
+      ],
+      "source": "AI Studio: Hardware-Agnostic Google AI Service Conversion; Installing Ditto for AWS G7e"
+    },
+    {
+      "date": "2026-11-23",
+      "title": "v5 demo, Avatar Studio v2, Sam joins",
+      "summary": "Full loop demo with ~18-25s to first speech; eve.obj 18k quads with visemes; llama-server gemma4_server.py; version-2 branch.",
+      "files": [
+        "v5_delores_demo_clean.mp4",
+        "custom_libs/gemma4_server.py"
+      ]
+    }
+  ],
+  "recurring_lessons": [
+    "Wayland breaks legacy graphics paths (GLFW threading, VLC/Xwayland auth, immediate-mode GL); prefer native Qt and mpv.",
+    "Pyro5 serpent wraps bytes as base64 dicts; every endpoint needs unwrap_pyro_bytes.",
+    "Batch AV pipelines cost 6-25s; token streaming is choppy; sentence streaming plus jitter buffers works; face stage must stream too.",
+    "Per-hardware server copies multiply bugs; two hardware-agnostic backends now exist (cloud and llama-server).",
+    "AI assistants forget between sessions; Drive + repo docs are the shared memory.",
+    "Keep AI turns short and verifiable; long outputs truncate, long thinking hangs, screenshots get misread.",
+    "Secrets leaked into chat and git; rotate and move to env/ignored files."
+  ],
+  "open_threads": [
+    {
+      "id": "LATENCY",
+      "summary": "LP offline_buffered rendering, Neon's 4 bugs, TTS < real time, DEL-09 telemetry",
+      "priority": "high"
+    },
+    {
+      "id": "AVATAR_LOCAL",
+      "summary": "Avatar Studio on ThinkPad: blendshape visemes, TTS phoneme timing, coarticulation, hair cleanup",
+      "priority": "high"
+    },
+    {
+      "id": "GROUP_CHAT",
+      "summary": "Multi-agent backend with shared laptop memory, translator model, per-agent voice/face",
+      "priority": "medium"
+    },
+    {
+      "id": "AGENT_FRAMEWORK",
+      "summary": "PostgreSQL/pgvector/plpython3u framework: designed, not built",
+      "priority": "medium"
+    },
+    {
+      "id": "NEXUS7_DISPLAY",
+      "summary": "DSI pixel clock -22",
+      "priority": "low"
+    },
+    {
+      "id": "ZEUS_4K60",
+      "summary": "ThunderboltEX 3 + USB-C to HDMI 2.0, BIOS step pending",
+      "priority": "low"
+    },
+    {
+      "id": "REPO_HYGIENE",
+      "summary": "UI/server version sprawl, .bak files, committed secrets",
+      "priority": "high"
+    }
+  ]
+}
