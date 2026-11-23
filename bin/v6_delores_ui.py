@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-''''
+'''
 REQUIREMENT:
 	1) Update the UI to open full screen.
 	2) Split the UI into 3 columns.
@@ -14,7 +14,7 @@ Local OpenGL (view_obj.py / deloresOS.py on your laptop or zeus)
 Directly in local GPU VRAM inside QOpenGLWidget, drawn straight to your monitor:
 Full real-time (<16 ms): Instant mouse orbit/zoom, live wireframe/textured switching, trait slider reactions, and zero compression artifacts
 
-''''
+'''
 import json
 import argparse, sys
 from typing import Generator
