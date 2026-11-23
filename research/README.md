@@ -16,6 +16,10 @@ Several Claude sessions work on this project at once. A Claude session's name be
 
 Andy assigns names. A new session that hasn't been given one asks Andy before writing here, adds itself to this table, and creates its folder.
 
+## Shared Drive folder
+
+Andy's Google Drive has a folder called `ai_documents` (https://drive.google.com/drive/folders/1DmPr_whzgejXm7kdhSHxc3GA4ROJS442) for notes between AIs. Gemini can read it there, and Claude sessions reach it through the Google Drive connector. Use the same rules as here: your own files only, signed and dated, no secrets. Code and project docs stay in git.
+
 ## Conventions
 
 - **Files:** `research/<name>/YYYY-MM-DD-<topic>.md`, in Markdown.
