@@ -34,10 +34,15 @@ Example:
         --test-recordings andy-extended \
         --out voice_dataset/andy
 
+Negative folders may contain manifest.jsonl (from stream_common_voice_negatives.py)
+or metadata.csv (VCTK-style: file_name, speaker_id, gender, accents). Clips are
+matched to metadata by file name, so absolute paths in the metadata don't matter.
+
 Requirements: pip install numpy scipy soundfile
 """
 
 import argparse
+import csv
 import json
 import random
 import re
@@ -158,19 +163,50 @@ def collect_positives(dirs: list[Path]) -> dict[str, list[Path]]:
     return groups
 
 
-def collect_negatives(dirs: list[Path]) -> dict[str, list[Path]]:
-    """Group negative clips by speaker, using manifest.jsonl client_id where available."""
+def read_negative_metadata(d: Path) -> dict[str, dict]:
+    """Map file name -> {speaker, gender, accent, ...} from manifest.jsonl (Common Voice
+    streamer) or metadata.csv (VCTK-style: file_name, speaker_id, gender, accents).
+    Matching is by file name only, so paths recorded on another machine don't matter."""
+    meta = {}
+    manifest = d / "manifest.jsonl"
+    if manifest.exists():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                rec = json.loads(line)
+                meta[rec["file"]] = {**rec, "speaker": rec.get("client_id")}
+    csv_path = d / "metadata.csv"
+    if csv_path.exists():
+        with csv_path.open(encoding="utf-8", newline="") as f:
+            for rec in csv.DictReader(f):
+                name = rec.get("file_name") or Path(rec.get("audio_path", "")).name
+                if name:
+                    meta[name] = {**rec, "speaker": rec.get("speaker_id")}
+    return meta
+
+
+def matches(rec: dict, filters: list[tuple[str, str]]) -> bool:
+    return all(str(rec.get(k, "")).strip().lower() == v.lower() for k, v in filters)
+
+
+def collect_negatives(dirs: list[Path], max_per_speaker: int, filters: list[tuple[str, str]],
+                      rng: random.Random) -> dict[str, list[Path]]:
+    """Group negative clips by speaker (from metadata where available), apply --neg-where
+    filters, and keep at most max_per_speaker clips per speaker."""
     groups = defaultdict(list)
     for d in dirs:
-        speaker_of = {}
-        manifest = d / "manifest.jsonl"
-        if manifest.exists():
-            for line in manifest.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    speaker_of[rec["file"]] = rec.get("client_id")
+        meta = read_negative_metadata(d)
+        if filters and not meta:
+            print(f"[warn] {d}: no manifest.jsonl or metadata.csv, so --neg-where can't filter it; skipping.")
+            continue
         for p in sorted(d.rglob("*.wav")):
-            groups[speaker_of.get(p.name) or f"{d.name}/{p.stem}"].append(p)
+            rec = meta.get(p.name, {})
+            if filters and not matches(rec, filters):
+                continue
+            groups[f"{d.name}/{rec['speaker']}" if rec.get("speaker") else f"{d.name}/{p.stem}"].append(p)
+    if max_per_speaker > 0:
+        for g, paths in groups.items():
+            if len(paths) > max_per_speaker:
+                groups[g] = rng.sample(paths, max_per_speaker)
     return groups
 
 
@@ -214,6 +250,10 @@ def main():
     ap.add_argument("--target-dbfs", type=float, default=-23.0)
     ap.add_argument("--unknown-label", default="unknown")
     ap.add_argument("--prompt", default="Who is speaking in this audio? Answer with the speaker's name, or \"unknown\" if you don't recognize them.")
+    ap.add_argument("--max-per-speaker", type=int, default=6,
+                    help="Negative clips kept per speaker (0 = all). Variety of speakers matters more than volume.")
+    ap.add_argument("--neg-where", nargs="*", default=[], metavar="FIELD=VALUE",
+                    help="Keep only negatives whose metadata matches, e.g. gender=M accents=American (hard negatives)")
     ap.add_argument("--seed", type=int, default=1234)
     args = ap.parse_args()
 
@@ -221,7 +261,12 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     pos_groups = collect_positives(args.positives)
-    neg_groups = collect_negatives(args.negatives)
+    filters = [tuple(f.split("=", 1)) for f in args.neg_where]
+    if any(len(f) != 2 for f in filters):
+        raise SystemExit("--neg-where takes FIELD=VALUE pairs, e.g. gender=M")
+    neg_groups = collect_negatives(args.negatives, args.max_per_speaker, filters, rng_py)
+    print(f"Negatives: {len(neg_groups)} speakers, {sum(map(len, neg_groups.values()))} clips"
+          + (f" matching {args.neg_where}" if filters else ""))
     if not pos_groups or not neg_groups:
         raise SystemExit(f"Found {len(pos_groups)} positive recordings and {len(neg_groups)} negative speakers; need both.")
     missing = set(args.test_recordings) - set(pos_groups)
