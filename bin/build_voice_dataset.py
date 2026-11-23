@@ -35,7 +35,8 @@ Example:
         --out voice_dataset/andy
 
 Negative folders may contain manifest.jsonl (from stream_common_voice_negatives.py)
-or metadata.csv (VCTK-style: file_name, speaker_id, gender, accents). Clips are
+or metadata.csv (VCTK-style: file_name, speaker_id, gender, accents), in the
+folder itself or one level up. Clips are
 matched to metadata by file name, so absolute paths in the metadata don't matter.
 
 Requirements: pip install numpy scipy soundfile
@@ -174,8 +175,10 @@ def read_negative_metadata(d: Path) -> dict[str, dict]:
             if line.strip():
                 rec = json.loads(line)
                 meta[rec["file"]] = {**rec, "speaker": rec.get("client_id")}
-    csv_path = d / "metadata.csv"
-    if csv_path.exists():
+    # VCTK layouts often keep metadata.csv one level up (voice_training/metadata.csv
+    # next to voice_training/wavs/), so check the folder and its parent.
+    csv_path = next((c for c in (d / "metadata.csv", d.parent / "metadata.csv") if c.exists()), None)
+    if csv_path:
         with csv_path.open(encoding="utf-8", newline="") as f:
             for rec in csv.DictReader(f):
                 name = rec.get("file_name") or Path(rec.get("audio_path", "")).name
@@ -195,6 +198,9 @@ def collect_negatives(dirs: list[Path], max_per_speaker: int, filters: list[tupl
     groups = defaultdict(list)
     for d in dirs:
         meta = read_negative_metadata(d)
+        if not meta:
+            print(f"[warn] {d}: no manifest.jsonl or metadata.csv found here or one level up. Each clip is "
+                  f"treated as its own speaker, so the speaker-level split can't keep a voice out of test.")
         if filters and not meta:
             print(f"[warn] {d}: no manifest.jsonl or metadata.csv, so --neg-where can't filter it; skipping.")
             continue
