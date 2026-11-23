@@ -1,0 +1,252 @@
+SESSION MEMORY: Sam (Claude) and Andy/Steve, 2026-11-23
+=========================================================
+
+Written by Sam (Claude, Claude Code cloud session) as a note to my future self.
+The user asked for this file to serve as my long-term memory, so it leaves
+nothing out. It is plain text (Markdown-style); the ".doc" extension was the
+requested name, and the file is not a Word binary.
+
+File location: research/claude-steve-and-andy-11232026.doc on the version-2
+branch of ajmobile-dev/ai-python. The user asked for a new top-level
+"research/" directory. (CLAUDE.md says new research normally goes in docs/;
+the user's explicit instruction took precedence.)
+
+Session link: https://claude.ai/code/session_01Q72ZpeM3oKMYYfjmCtXNLY
+
+
+0. WHO'S WHO (read first)
+-------------------------
+- I am "Sam". That is my name on this team (see CLAUDE.md and
+  docs/project_history/PROJECT_HISTORY.md). I am engineering lead on
+  Project Delores.
+- The filename names "Steve" and "Andy". Andy is project lead (per CLAUDE.md).
+  The user did not say who Steve is, and Steve does not appear anywhere in the
+  repo docs. Do not assume which of them is the person typing. Ask if it
+  matters.
+- MISTAKE 1: the user opened with "sam?" (calling me by my name). Because the
+  repo was not attached and the container was empty, I did not know my name
+  and guessed they meant AWS SAM, Segment Anything, or a person called Sam.
+  Next time, "Sam" means me.
+- MISTAKE 2: as an example label in a face-recognition JSON I used the name
+  "AJ", taken from the user's account details without asking. I owned up to
+  it and said I would use whatever name they choose. Do not repeat it; use
+  names the user gives.
+- Delores ("she") is the AI companion being built: Gemma 4 brain, senses,
+  voice, face. See PROJECT_HISTORY.md for the full picture.
+
+
+1. CONVERSATION LOG (in order)
+------------------------------
+
+1.1 "sam?"
+    Misread (see Mistake 1). I asked for clarification.
+
+1.2 "review llama-cpp-server vs native python thread."
+    The working directory was empty, so I gave a general comparison of
+    llama.cpp's llama-server (separate process, HTTP) and llama-cpp-python
+    running in a Python thread:
+    - llama-server: real parallel decoding (--parallel N slots plus
+      continuous batching), separate from the GIL, crash isolation (a
+      segfault or CUDA OOM kills only the server), clean cancellation by
+      closing the HTTP connection, about 1 ms of HTTP overhead (negligible),
+      per-slot prompt cache, speculative decoding, grammars/JSON schema,
+      OpenAI-compatible API, /metrics, /health, always current with upstream.
+      The model is loaded once and shared. Easy to scale or swap. Costs one
+      more process to supervise.
+    - llama-cpp-python in a thread: one Llama object is not thread-safe
+      (needs a lock, so requests run one at a time); Python-side work competes
+      with the GIL; a native crash kills the app; threads can't be killed, so
+      cancellation goes through a stopping_criteria flag; no IPC; full
+      low-level control (logits, samplers, KV state save/load); the bindings
+      lag upstream; one copy of the model per worker process.
+    - Recommendation: llama-server for multi-user or long-running services;
+      in-process for single-user scripts, notebooks, batch jobs, or logit and
+      KV hacking.
+    - Pitfalls listed: sharing one Llama across threads without a lock;
+      blocking the FastAPI event loop (use run_in_executor); assuming N
+      threads give N-way parallelism; oversubscribing n_threads.
+    - Note: PROJECT_HISTORY says the project already uses llama.cpp served
+      over Pyro5, and I (Sam) wrote the llama-server client
+      custom_libs/gemma4_server.py. So the project has effectively already
+      chosen llama-server.
+    The user then said "nevermind".
+
+1.3 "How many pages is 1 hour of reading text?"
+    - Reading speed is about 200-300 wpm (250 midpoint), so 1 hour is about
+      15,000 words (range 12k-18k).
+    - Pages: paperback (250-300 words/page) about 50-60; double-spaced
+      manuscript about 60; single-spaced A4/Letter (about 500 words/page)
+      about 30; dense textbook about 25-35.
+    - For LLM generation: 15k words is about 20k tokens; generate it as an
+      outline plus about 10-15 chapters of 1,000-1,500 words.
+    - Narrated audio runs about 150 wpm, so 1 hour of SPEECH is only about
+      9,000 words. This number matters for the voice-data plan below.
+
+1.4 The idea: "ears" training data
+    The user's plan: generate 1 hour of the user's own voice reading (cloned
+    voice via a TTS model), a separate process slices the audio into chunks,
+    a Hugging Face repo provides effectively unlimited negative samples
+    (other speakers), and Gemma 4 E4B-it (accepts audio input) is fine-tuned
+    on all of it. In short: a personal speaker recognizer.
+    My advice:
+    a) Synthetic-only positives are a trap. If every positive is TTS and
+       every negative is real human audio, the model learns "synthetic vs.
+       real" instead of "this speaker vs. others". Fixes: mix in real
+       recordings of the user (even 5-10 minutes), and run OTHER voices
+       through the same TTS and label them negative, so artifacts appear in
+       both classes.
+    b) Augment both classes: reverb, noise, mic and codec simulation,
+       pitch and speed jitter.
+    c) Balance the negatives (about 1:3 to 1:10), with hard negatives
+       (similar gender, accent, pitch).
+    d) A speaker-embedding model (ECAPA-TDNN via SpeechBrain, or WavLM)
+       plus a cosine threshold could do verification alone. Gemma makes sense
+       if one model should verify AND understand/respond.
+    e) Pipeline: script (about 15k words, or about 9k for 1 hour of speech)
+       -> voice-clone TTS -> slice with VAD (Silero) into 1-5 s clips ->
+       balanced negatives including TTS negatives -> augment -> LoRA
+       fine-tune of Gemma 4 E4B on audio -> evaluate on REAL held-out
+       recordings.
+
+1.5 The decision: Gemma is the base. The eyes already exist.
+    - The user said Gemma is perfect. They ALREADY HAVE a working module
+      that draws bounding boxes and labels faces with names, and a projector
+      module that feeds that data into the model.
+    - Goal: build "eyes" and "ears" together as a perception service that
+      ANY model can use.
+    - My proposed architecture:
+        Webcam -> vision worker (face detect -> embed -> match -> name + bbox)
+        Mic    -> audio worker (VAD -> speaker embed -> match -> ASR)
+        Both   -> fusion -> event bus -> API (MCP / WebSocket / REST)
+        Shared identity store: name <-> face embeddings <-> voice embeddings
+    - Fusion is the payoff:
+        * active speaker detection (lip motion in a face box + voice
+          activity at the same moment) gives "who is speaking";
+        * cross-checking face and voice confidence (and catching spoofing
+          with a photo or a recording);
+        * self-enrollment: when the face is confidently matched, add the
+          voice heard at that moment to that person's voice profile. This
+          gives REAL voice samples and removes the TTS-artifact problem.
+    - Two output modes: structured text/JSON events (work with ANY LLM,
+      including Claude) plus projector embeddings into Gemma (richer, but
+      Gemma-specific). Offer both.
+    - Interface idea: an MCP server with tools who_is_present(),
+      who_is_speaking(), get_transcript(since=...), enroll(name),
+      forget(name), plus a streaming feed (WebSocket or SSE).
+    - Design from day one: label unmatched people "unknown_N" and track
+      them; consent and privacy (biometric laws: GDPR, Illinois BIPA; enroll
+      only people who opted in; store embeddings, not raw media; keep it
+      local; provide forget()); smoothing across frames so labels don't
+      flicker; vision at about 5-10 fps with identity cached; audio
+      streaming.
+    - Build order: (1) wrap the existing vision module as an event-emitting
+      service, (2) audio worker: VAD + streaming ASR (Whisper or
+      faster-whisper) + speaker embedding, (3) shared identity store,
+      (4) fusion (active speaker detection), (5) MCP interface, then the
+      Gemma projector path.
+
+1.6 Correction the user made (they were right)
+    I had said that streaming a webcam to me would not let me recognize the
+    user. The user pointed out that the frames carry the name drawn next to
+    the face, so I would identify them by READING THE LABEL. Correct: I
+    don't recognize faces, but I read the label the service drew, so the
+    service does the identifying and any vision model reads the answer.
+    Burned-in labels are the most universal interface (no integration
+    needed).
+    Trade-off: burned-in labels work with any vision model but can be
+    misread when small or overlapping, can hide the face, and have no room
+    for confidence or track IDs; a JSON sidecar is exact and holds
+    everything but needs integration. Recommendation: do BOTH. Draw labels
+    outside or above the box on a high-contrast background. Later, highlight
+    the active speaker's box and add a subtitle line with the transcript.
+
+1.7 The goal and the known bug
+    - Goal: one inference function that accepts audio + video (video with
+      face tracking and labels) and identifies the speaker it sees and
+      hears. Later, a combined video-with-audio module. It plugs into the
+      user's EXISTING CHAT MODULE.
+    - Earlier working version: a live image stream into their model running
+      on an AWS g7e.8xlarge. (PROJECT_HISTORY lists g7e.2xlarge and others;
+      the user said g7e.8xlarge for this run.)
+    - BUG: every time Delores saw someone she recognized, she said hello and
+      named them, EVERY time. The user suspects the instructions, and that
+      chat history wasn't used to merge the regular chat log with the system
+      log that the video function writes.
+    - My diagnosis: the video function sends SNAPSHOTS (e.g. "[system] I
+      see Sarah" every frame or interval), not CHANGES. Each one looks like a
+      new sighting, so she greets again. Made worse if the vision log and
+      the chat log are separate streams or out of order, so she can't see
+      she already greeted that person. Root issue: we're asking the LLM to do
+      state tracking, and instructions alone won't fix that.
+    - My fix:
+        1. Track presence IN CODE (a PresenceTracker) with hysteresis:
+           enter after N consecutive frames (e.g. 5); leave after unseen for
+           exit_secs (e.g. 20); greet again only after regreet_secs
+           (e.g. 1800).
+        2. Send the model EVENTS ONLY ON CHANGE: "arrived" (with a
+           greet: yes/no flag) and "left".
+        3. A CURRENT-SCENE block in the system prompt that is REPLACED each
+           turn, never appended, e.g. "Present: Sarah (since 14:02,
+           greeted), Mike (since 14:05)".
+        4. ONE chronological timeline: chat turns and perception events
+           interleaved by timestamp, events as short tagged lines such as
+           "[perception 14:02:11] Sarah arrived (greet: yes)".
+        5. Instruction: greet only when an event says greet: yes; the scene
+           block is background, not a prompt to speak.
+        6. mark_greeted(name) after she greets, preferably via a tool
+           greeted(name) she calls, rather than parsing her reply.
+      The ears use the same event format, e.g.
+      "[perception 14:03:40] Sarah said: 'can you dim the lights?' (voice
+      0.91, face-speaking 0.87)".
+    - PresenceTracker sketch given in chat (Python):
+
+        class PresenceTracker:
+            def __init__(self, enter_frames=5, exit_secs=20, regreet_secs=1800): ...
+            def update(self, names_in_frame, now=None) -> list[events]
+                # per name: count consecutive frames, last_seen, present, since
+                # "arrived" when count >= enter_frames and not present;
+                #   greet = now - greeted[name] > regreet_secs
+                # "left" when unseen > exit_secs
+            def mark_greeted(self, name)
+            def scene(self) -> [{"name", "since", "greeted"}]
+
+    - NOT DONE YET: I have not looked at the real chat module or the vision
+      code. The greeting bug lives where vision messages and chat history
+      are combined. Find that code (likely in bin/v*_delores_ui.py,
+      bin/dash_modules/, or custom_libs/) before changing anything. Respect
+      the CLAUDE.md rule: don't break the Pyro5 interfaces.
+
+1.8 Memory
+    The user asked whether I'll remember a name across sessions. Answer: no,
+    not by myself. The cloud container is temporary. Options: CLAUDE.md in
+    the repo (loaded automatically every session), or telling me each
+    session. CLAUDE.md already exists in ai-python and names me Sam. This
+    file is the user's chosen long-term memory for the session.
+
+1.9 This file
+    The user asked me to create this document in a new directory "research"
+    in the repo "ai-python [version-2]" and check it in. I attached
+    ajmobile-dev/ai-python, cloned branch version-2, wrote this file,
+    committed and pushed to version-2.
+
+
+2. OPEN THREADS / NEXT STEPS
+----------------------------
+[ ] Ask who Steve is, if it matters, and which person I'm talking with.
+[ ] Find where the chat module merges vision messages and chat history; fix
+    the repeated greeting with PresenceTracker + change events + replaced
+    scene block + one chronological timeline + greeted() tool.
+[ ] Build the "ears" worker: VAD (Silero) -> streaming ASR (faster-whisper)
+    -> speaker embedding -> match against the identity store -> events in
+    the same format as vision.
+[ ] Shared identity store (name <-> face and voice embeddings), with
+    enroll/forget and consent.
+[ ] Fusion: active speaker detection (lip motion + voice activity), cross
+    confidence, self-enrollment of voice from face-matched moments.
+[ ] Overlay: speaker highlight + subtitle; JSON sidecar beside each frame.
+[ ] Unified inference function (audio + labeled video -> who is speaking +
+    what they said), plugged into the existing chat module.
+[ ] Expose as an MCP server + event stream so any model can use it.
+[ ] Gemma 4 E4B LoRA fine-tune on audio (real + TTS positives, TTS + real
+    negatives, augmented, balanced), evaluated on real held-out audio.
+    Optional, since self-enrollment through fusion may cover most of it.
