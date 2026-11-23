@@ -1,0 +1,8 @@
+#!/bin/bash
+
+
+[ ${#} -ne 2 ] && echo "usage:$(basename $0) instance-type count" && exit 1;
+
+
+aws ec2 run-instances --image-id 'ami-061cf0e5d514163c8' --instance-type $1 --key-name 'instance-1' --ebs-optimized --block-device-mappings '{"DeviceName":"/dev/sda1","Ebs":{"Encrypted":false,"DeleteOnTermination":true,"Iops":3000,"SnapshotId":"snap-0c35684850c03771d","VolumeSize":500,"VolumeType":"gp3","Throughput":125}}' --network-interfaces '{"AssociatePublicIpAddress":true,"DeviceIndex":0,"Groups":["sg-0f5d30c33abe713ee"]}' --tag-specifications '{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"void"}]}' --instance-market-options '{"MarketType":"spot","SpotOptions":{"InstanceInterruptionBehavior":"stop","MaxPrice":"1.2","SpotInstanceType":"persistent"}}' --metadata-options '{"HttpEndpoint":"enabled","HttpPutResponseHopLimit":2,"HttpTokens":"required"}' --private-dns-name-options '{"HostnameType":"ip-name","EnableResourceNameDnsARecord":true,"EnableResourceNameDnsAAAARecord":false}' --count $2 --region us-east-2
+

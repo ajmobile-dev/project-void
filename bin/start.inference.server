@@ -1,0 +1,4 @@
+#!/bin/bash
+set -e
+source /python/.venv/bin/activate && \
+/python/bin/inference.server -m meta-llama/llama-3.2-11b-vision-instruct -i coda -p 30000

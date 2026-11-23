@@ -1,0 +1,8 @@
+{
+  "gguf_file": "/python/core_models/gguf/gemma-4-12b-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf",
+  "mmproj_file": "/python/core_models/gguf/gemma-4-12b-it-qat-q4_0-gguf/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "void.media",
+  "threads": 3,
+  "port": 3081
+}

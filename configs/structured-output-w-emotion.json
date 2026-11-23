@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org",
+  "type": "object",
+  "properties": {
+    "emotions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["angry", "disgust", "fear", "happy", "neutral", "sad"]
+      }
+    },
+    "statement": {
+      "type": "string"
+    }
+  },
+  "required": ["emotions", "statement"]
+}

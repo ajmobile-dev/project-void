@@ -1,0 +1,97 @@
+#!/usr/bin/env python
+import Pyro5.api
+import argparse
+import random
+from inference_utils import *
+from torch import Tensor
+from transformers import pipeline
+from text2speech import getaudio_bytearray
+from _shell import *
+default_port:int=random.randint(60_000,65_530)
+default_instance_name:str=f"ai-{random.randint(1,50)}"
+#google/gemma-3-1b-it
+parser = argparse.ArgumentParser()
+parser.add_argument("-m","--model_id", type=str, default="huggingfacetb/smollm-1.7b-instruct", help="llm model id")
+parser.add_argument("-i","--instance_name", type=str, default=default_instance_name, help="instance name")
+parser.add_argument("-p","--port", type=int, default=default_port, help="pyro5 port#")
+parser.add_argument("-t","--task", type=int, default=0, help="task[] index#")
+parser.add_argument("-s","--statement", type=str, default="State your name and your purpose.", help="user prompt.")
+parser.add_argument("-mx","-max_new_tokens", type=int, default=150, help="max_new_tokens")
+#parser.add_argument('-d', '--debug', action='store_true')
+#parser.set_defaults(debug=False)
+try:
+    args = parser.parse_args()
+except Exception as e:
+    print(f"Error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+first_init:bool=True
+
+clear_console()
+
+_init_time=time.time()
+
+print(f"building : _pipeline_instance = pipeline({tasks[args.task]}, model={args.model_id}, torch_dtype={torch.bfloat16})")
+_pipeline_instance = pipeline(
+    tasks[args.task]
+    , model=args.model_id
+    , torch_dtype=torch.bfloat16
+    , device=torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+)
+printTotalRuntime(_init_time,"pipeline created")
+
+
+def pipe(message, max_new_tokens:int)->str:
+    global first_init
+    if first_init:
+        print(f"initializing [{args.model_id}]...")
+    else:
+        print(f"inferencing [{args.model_id}]...")
+
+    _time = time.time()
+    response=_pipeline_instance(message, max_new_tokens=max_new_tokens, do_sample=True, temperature=0.6, top_p=0.9, return_full_text=False)
+    printTotalRuntime(_time)
+    response = f"initialization completed in {getTotalRuntime(_time)}." if first_init else response[0]["generated_text"]
+    first_init=False
+    return response
+
+
+
+
+@Pyro5.api.expose
+class ModelPipeLine():
+    global _system_memory_
+    def __init__(self): pass
+
+
+    def inference(self, message, max_new_tokens:int=50)->str:
+        statement_type = zeroshot_classifier(message, statement_types)['labels'][0]
+        store_in_system_memory(f"on {current_datetime()} user {statement_type}: \"{message}\"")
+        message = createMessage(message,max_new_tokens) if isinstance(message,str) else message
+        response = pipe(message,max_new_tokens)
+        statement_type = zeroshot_classifier(response, statement_types)['labels'][0]
+        store_in_system_memory(f"on {current_datetime()} you {statement_type}: \"{response}\"")
+        return response
+
+    def audio_inference(self, message, voice:str="eve", max_new_tokens:int=50,echo:float=0.0)-> tuple[list, int, str]:
+        speech = self.inference( message, max_new_tokens)
+        tensor, sample_rate, text = getaudio_bytearray(text=speech,voice=voice, echo=echo)
+        return tensor.tolist(), sample_rate, text
+
+
+
+
+__model__ = ModelPipeLine()
+print("initializing...")
+for init in range(2):
+    print(__model__.inference(args.statement,150))
+
+
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=args.port)
+uri = str(daemon.register(obj_or_class=__model__, objectId=args.instance_name)).lower()
+print(f"kill -9 {os.getpid()}")
+printTotalRuntime(_init_time,uri.replace("0.0.0.0","hostname"))
+
+daemon.requestLoop()
+
+sys.exit(0)

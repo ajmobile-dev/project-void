@@ -1,0 +1,253 @@
+#!/usr/bin/env python
+import sys
+import time
+import threading
+import queue
+import cv2
+import glfw
+from OpenGL.GL import *
+from PIL import Image, ImageDraw, ImageFont
+
+# --- PRODUCTION CONFIGURATION ---
+# Amcrest RTSP standard format: rtsp://username:password@IP_ADDRESS:554/cam/realmonitor?channel=1&subtype=0
+RTSP_URL = "rtsp://admin:jokers00@nvr:554/cam/realmonitor?channel=1&subtype=0"
+
+WINDOW_WIDTH = 1280
+WINDOW_HEIGHT = 720
+LOWER_THIRD_HEIGHT = 80  # Height of the CNN-like bar in pixels
+TICKER_SPEED = 76.0     # Pixels per second
+
+
+def get_feed_text()-> str :  return f"TIMESTAMP: {time.time()}"
+
+class RTSPStreamThread(threading.Thread):
+    """
+    Isolated background thread that continuously pulls raw video frames
+    from the Amcrest RTSP stream to prevent network lag from locking up OpenGL.
+    """
+    def __init__(self, rtsp_url):
+        super().__init__()
+        self.rtsp_url = rtsp_url
+        self.frame_queue = queue.Queue(maxsize=2) # Strict size limits prevent memory backup
+        self.running = True
+
+    def run(self):
+        while self.running:
+            print(f"[RTSP] Connecting to stream: {self.rtsp_url}")
+            cap = cv2.VideoCapture(self.rtsp_url)
+
+            # Performance optimization tweaks for production feeds
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+            while self.running and cap.isOpened():
+                ret, frame = cap.read()
+                if not ret:
+                    print("[RTSP] Frame drop or disconnection detected. Reconnecting...")
+                    break
+
+                # Convert BGR (OpenCV default) to RGB
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+                # Push the freshest frame into the queue. Drop the old one if full.
+                if self.frame_queue.full():
+                    try:
+                        self.frame_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                self.frame_queue.put(frame_rgb)
+
+            cap.release()
+            time.sleep(2) # Prevent rapid CPU thrashing during connection drops
+
+    def stop(self):
+        self.running = False
+
+class ProductionStreamViewer:
+    def __init__(self, rtsp_url):
+        self.window = None
+        self.rtsp_url = rtsp_url
+        self.stream_thread = None
+
+        # OpenGL Textures
+        self.video_texture = None
+        self.ticker_texture = None
+
+        # Lower-third animation attributes
+
+        self.ticker_x_offset = float(WINDOW_WIDTH)
+        self.ticker_width = 0
+        self.last_time = 0.0
+
+        # Fallback frame placeholder color
+        self.fallback_color = (30, 33, 40)
+
+    def init_window(self):
+        """Initializes the GLFW context and defines basic 2D layout rules."""
+        if not glfw.init():
+            print("Failed to initialize GLFW", file=sys.stderr)
+            return False
+
+        glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 2)
+        glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 1)
+
+        self.window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, self.rtsp_url, None, None)
+        if not self.window:
+            glfw.terminate()
+            print("Failed to create GLFW window", file=sys.stderr)
+            return False
+
+        glfw.make_context_current(self.window)
+        glfw.swap_interval(1) # Force VSync for screen-tear-free ticker scrolling
+
+        # Set up 2D Coordinate System
+        glMatrixMode(GL_PROJECTION)
+        glLoadIdentity()
+        glOrtho(0, WINDOW_WIDTH, 0, WINDOW_HEIGHT, -1, 1)
+        glMatrixMode(GL_MODELVIEW)
+        glLoadIdentity()
+
+        glEnable(GL_TEXTURE_2D)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+        # Generate initial texture containers
+        self.video_texture = glGenTextures(1)
+        self.ticker_texture = glGenTextures(1)
+
+        return True
+
+    def update_video_texture(self):
+        """Checks the background queue for a new video frame and uploads it to GPU."""
+        if self.stream_thread and not self.stream_thread.frame_queue.empty():
+            try:
+                frame = self.stream_thread.frame_queue.get_nowait()
+                height, width, _ = frame.shape
+
+                glBindTexture(GL_TEXTURE_2D, self.video_texture)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+
+                # Note: OpenCV formats coordinate systems from top-to-bottom.
+                # Feeding data to glTexImage2D directly maps it naturally for basic orthographic viewports.
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, frame)
+            except queue.Empty:
+                pass
+
+    def generate_ticker_texture(self):
+        """Bakes text into a canvas mapping texture for hardware-accelerated rendering."""
+        font = ImageFont.load_default()
+        self.ticker_width = len(get_feed_text()) * 6  # Rough pixel length estimation
+
+        ticker_img = Image.new("RGBA", (self.ticker_width, LOWER_THIRD_HEIGHT), color=(0, 0, 0, 0))
+        draw = ImageDraw.Draw(ticker_img)
+
+        text_y = (LOWER_THIRD_HEIGHT - 12) // 2
+        draw.text((0, text_y), get_feed_text(), fill=(255, 255, 255, 255), font=font)
+
+        # Flip coordinates vertically to match standard bottom-up OpenGL mappings
+        ticker_img = ticker_img.transpose(Image.FLIP_TOP_BOTTOM)
+        ticker_data = ticker_img.tobytes()
+
+        glBindTexture(GL_TEXTURE_2D, self.ticker_texture)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ticker_img.width, ticker_img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, ticker_data)
+
+    def update_ticker_physics(self):
+        """Uses delta time calculations to maintain uniform scrolling speed across any monitor refresh rate."""
+        current_time = glfw.get_time()
+        dt = current_time - self.last_time
+        self.last_time = current_time
+
+        self.ticker_x_offset -= TICKER_SPEED * dt
+        if self.ticker_x_offset < -self.ticker_width:
+            self.ticker_x_offset = float(WINDOW_WIDTH)
+
+    def render(self):
+        """Coordinates independent layout renders across screen viewports."""
+        glClearColor(self.fallback_color[0]/255.0, self.fallback_color[1]/255.0, self.fallback_color[2]/255.0, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT)
+        glLoadIdentity()
+
+        # --- PASS 1: Main Video Stream Layer ---
+        glBindTexture(GL_TEXTURE_2D, self.video_texture)
+        glBegin(GL_QUADS)
+        # Map texture coordinates carefully so live video fills the canvas area above the bar
+        glTexCoord2f(0.0, 1.0); glVertex2f(0, 0)
+        glTexCoord2f(1.0, 1.0); glVertex2f(WINDOW_WIDTH, 0)
+        glTexCoord2f(1.0, 0.0); glVertex2f(WINDOW_WIDTH, WINDOW_HEIGHT)
+        glTexCoord2f(0.0, 0.0); glVertex2f(0, WINDOW_HEIGHT)
+        glEnd()
+
+        # --- PASS 2: Red CNN Graphic Banner Accent ---
+        glBindTexture(GL_TEXTURE_2D, 0)
+        glColor4f(0.85, 0.0, 0.0, 1.0) # Solid Crimson
+        glBegin(GL_QUADS)
+        glVertex2f(0, LOWER_THIRD_HEIGHT)
+        glVertex2f(WINDOW_WIDTH, LOWER_THIRD_HEIGHT)
+        glVertex2f(WINDOW_WIDTH, LOWER_THIRD_HEIGHT + 4) # 4-pixel border strip
+        glVertex2f(0, LOWER_THIRD_HEIGHT + 4)
+        glEnd()
+
+        # --- PASS 3: Dark Charcoal Background Matte for Text ---
+        glColor4f(0.06, 0.06, 0.07, 0.95)
+        glBegin(GL_QUADS)
+        glVertex2f(0, 0)
+        glVertex2f(WINDOW_WIDTH, 0)
+        glVertex2f(WINDOW_WIDTH, LOWER_THIRD_HEIGHT)
+        glVertex2f(0, LOWER_THIRD_HEIGHT)
+        glEnd()
+        glColor4f(1.0, 1.0, 1.0, 1.0) # Reset coloring filters
+
+        # --- PASS 4: Scissor-Box Guarded News Ticker Loop ---
+        glEnable(GL_SCISSOR_TEST)
+        glScissor(0, 0, WINDOW_WIDTH, LOWER_THIRD_HEIGHT) # Restricts rendering commands exclusively to lower third bounds
+
+        glBindTexture(GL_TEXTURE_2D, self.ticker_texture)
+        glBegin(GL_QUADS)
+        x_start = self.ticker_x_offset
+        x_end = x_start + self.ticker_width
+
+        glTexCoord2f(0.0, 0.0); glVertex2f(x_start, 0)
+        glTexCoord2f(1.0, 0.0); glVertex2f(x_end, 0)
+        glTexCoord2f(1.0, 1.0); glVertex2f(x_end, LOWER_THIRD_HEIGHT)
+        glTexCoord2f(0.0, 1.0); glVertex2f(x_start, LOWER_THIRD_HEIGHT)
+        glEnd()
+
+        glDisable(GL_SCISSOR_TEST)
+
+    def run(self):
+        if not self.init_window():
+            return
+
+        self.generate_ticker_texture()
+        self.last_time = glfw.get_time()
+
+        # Spin up background thread to continuously drink from the RTSP pipeline
+        self.stream_thread = RTSPStreamThread(self.rtsp_url)
+        self.stream_thread.start()
+
+        # Main window polling loop
+        while not glfw.window_should_close(self.window):
+            glfw.poll_events()
+
+            self.update_video_texture()
+            self.update_ticker_physics()
+            self.render()
+
+            glfw.swap_buffers(self.window)
+
+        # Graceful Thread Termination & Clean up
+        self.stream_thread.stop()
+        self.stream_thread.join()
+
+        glDeleteTextures([self.video_texture, self.ticker_texture])
+        glfw.terminate()
+
+if __name__ == "__main__":
+    viewer = ProductionStreamViewer(sys.argv[1])
+    viewer.run()
+
+
+
+

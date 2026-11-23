@@ -1,0 +1,26 @@
+[CURRENT CONDITIONS]
+• Condition:   Patchy rain nearby
+• Temperature: 26°C (78°F) | Feels like: 27°C (81°F)
+• Humidity:    73%
+• Wind:        11 km/h from S
+--------------------------------------------------
+
+[FORECAST]
+
+Date: 2026-09-17
+  • Temp Range: High 29°C (83°F) / Low 22°C (71°F)
+  • UV Index:   6
+  • Sun Cycle:  Sunrise 06:38 AM | Sunset 07:01 PM
+  • Midday Sky: Cloudy
+
+Date: 2026-09-18
+  • Temp Range: High 29°C (83°F) / Low 22°C (72°F)
+  • UV Index:   7
+  • Sun Cycle:  Sunrise 06:39 AM | Sunset 07:00 PM
+  • Midday Sky: Partly Cloudy
+
+Date: 2026-09-19
+  • Temp Range: High 22°C (71°F) / Low 16°C (61°F)
+  • UV Index:   6
+  • Sun Cycle:  Sunrise 06:40 AM | Sunset 06:58 PM
+  • Midday Sky: Overcast

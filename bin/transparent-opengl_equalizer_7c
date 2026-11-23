@@ -1,0 +1,343 @@
+#!/usr/bin/env python
+
+
+import sys
+import os
+import wave
+import threading
+import numpy as np
+import sounddevice as sd
+import glfw
+from OpenGL.GL import *
+from OpenGL.GL.shaders import compileProgram, compileShader
+from scipy.signal import lfilter
+
+# ==========================================
+# 📊 EQUALIZER CONFIGURATION
+# ==========================================
+BAND_FREQS = [60, 150, 400, 1000, 2500, 6000, 15000]
+NUM_BANDS = len(BAND_FREQS)
+
+WIDGET_MODE = False  # Set to True to strip OS window borders/title bar
+
+band_gains_db = np.zeros(NUM_BANDS, dtype=np.float32)
+current_amplitudes = np.zeros(NUM_BANDS, dtype=np.float32)
+
+audio_mutex = threading.Lock()
+is_playing = True
+
+# ==========================================
+# 🎛️ BIQUAD FILTER COEFFICIENT GENERATOR
+# ==========================================
+def get_peaking_eq_coefficients(f0, fs, gain_db, Q=1.2):
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * np.pi * f0 / fs
+    alpha = np.sin(w0) / (2.0 * Q)
+
+    b0 = 1.0 + alpha * A
+    b1 = -2.0 * np.cos(w0)
+    b2 = 1.0 - alpha * A
+    a0 = 1.0 + alpha / A
+    a1 = -2.0 * np.cos(w0)
+    a2 = 1.0 - alpha / A
+
+    b = np.array([b0, b1, b2]) / a0
+    a = np.array([a0, a1, a2]) / a0
+    return b, a
+
+# ==========================================
+# 🎵 AUDIO PROCESSING & STREAMING THREAD
+# ==========================================
+def audio_worker(wav_path):
+    global is_playing, band_gains_db, current_amplitudes
+
+    try:
+        wf = wave.open(wav_path, 'rb')
+    except Exception as e:
+        print(f"Error opening WAV file: {e}")
+        is_playing = False
+        return
+
+    fs = wf.getframerate()
+    channels = wf.getnchannels()
+    sampwidth = wf.getsampwidth()
+
+    if sampwidth != 2:
+        print("Error: Only 16-bit PCM WAV files are supported.")
+        is_playing = False
+        wf.close()
+        return
+
+    zi_left = [np.zeros(2) for _ in range(NUM_BANDS)]
+    zi_right = [np.zeros(2) for _ in range(NUM_BANDS)]
+    block_size = 2048
+
+    def callback(outdata, frames, time_info, status):
+        global band_gains_db, current_amplitudes
+
+        data = wf.readframes(frames)
+        if len(data) == 0:
+            raise sd.CallbackStop()
+
+        audio_chunk = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+
+        if channels == 1:
+            left = audio_chunk
+            right = audio_chunk.copy()
+        else:
+            audio_chunk = audio_chunk.reshape(-1, channels)
+            left = audio_chunk[:, 0]
+            right = audio_chunk[:, 1]
+
+        if len(left) < frames:
+            padding = frames - len(left)
+            left = np.pad(left, (0, padding), 'constant')
+            right = np.pad(right, (0, padding), 'constant')
+
+        with audio_mutex:
+            local_gains = band_gains_db.copy()
+
+        for i in range(NUM_BANDS):
+            b, a = get_peaking_eq_coefficients(BAND_FREQS[i], fs, local_gains[i], Q=1.2)
+            left, zi_left[i] = lfilter(b, a, left, zi=zi_left[i])
+            right, zi_right[i] = lfilter(b, a, right, zi=zi_right[i])
+
+            band_energy = np.sqrt(np.mean(left**2 + right**2))
+            current_amplitudes[i] = current_amplitudes[i] * 0.65 + band_energy * 0.35
+
+        outdata[:, 0] = np.clip(left, -1.0, 1.0)
+        outdata[:, 1] = np.clip(right, -1.0, 1.0)
+
+    try:
+        stream = sd.OutputStream(samplerate=fs, channels=2, callback=callback, blocksize=block_size)
+        with stream:
+            while is_playing and stream.active:
+                sd.sleep(100)
+    except Exception as e:
+        print(f"Streaming error: {e}")
+    finally:
+        is_playing = False
+        wf.close()
+
+# ==========================================
+# 🎨 GLSL SHADER CODE
+# ==========================================
+VERTEX_SHADER_SRC = """
+#version 330 core
+layout (location = 0) in vec2 position;
+layout (location = 1) in vec4 color;
+out vec4 fragColor;
+void main() {
+    gl_Position = vec4(position, 0.0, 1.0);
+    fragColor = color;
+}
+"""
+
+FRAGMENT_SHADER_SRC = """
+#version 330 core
+in vec4 fragColor;
+out vec4 outColor;
+void main() {
+    outColor = fragColor;
+}
+"""
+
+# ==========================================
+# 🖥️ GRAPHICS INTERACTIVE CONTROLS
+# ==========================================
+active_slider = -1
+
+def cursor_pos_callback(window, xpos, ypos):
+    global active_slider, band_gains_db
+    if active_slider != -1:
+        width, height = glfw.get_window_size(window)
+        norm_y = 1.0 - (ypos / height)
+        gain = ((norm_y - 0.5) / 0.35) * 12.0
+        gain = np.clip(gain, -12.0, 12.0)
+
+        with audio_mutex:
+            band_gains_db[active_slider] = gain
+
+def mouse_button_callback(window, button, action, mods):
+    global active_slider
+    if button == glfw.MOUSE_BUTTON_LEFT:
+        if action == glfw.PRESS:
+            xpos, ypos = glfw.get_cursor_pos(window)
+            width, height = glfw.get_window_size(window)
+            col_width = width / NUM_BANDS
+            clicked_band = int(xpos // col_width)
+            if 0 <= clicked_band < NUM_BANDS:
+                active_slider = clicked_band
+        elif action == glfw.RELEASE:
+            active_slider = -1
+
+# ==========================================
+# 🚀 CORE ENTRY APPLICATION INITIALIZER
+# ==========================================
+def main():
+    global is_playing, band_gains_db, current_amplitudes
+
+    if len(sys.argv) < 2:
+        print("Usage: python equalizer_fixed.py <path_to_wav_file.wav>")
+        sys.exit(1)
+
+    wav_path = sys.argv[1]
+    if not os.path.exists(wav_path):
+        print(f"Error: Path '{wav_path}' does not exist.")
+        sys.exit(1)
+
+    try: code:int=int(sys.argv[2])
+    except: code:int=-1
+
+    # 🌟 STEP 1: INITIALIZE GLFW FIRST
+    if not glfw.init():
+        print("Critical Error: Failed to initialize GLFW library framework.")
+        sys.exit(1)
+
+    # 🌟 STEP 2: APPLY CONFIGURATION HINTS SAFELY NOW
+    glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+    glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+    glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+    glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, GL_TRUE)
+    glfw.window_hint(glfw.TRANSPARENT_FRAMEBUFFER, glfw.TRUE)
+
+    if WIDGET_MODE:
+        glfw.window_hint(glfw.DECORATED, glfw.FALSE)
+
+    # 🌟 STEP 3: CREATE THE WINDOW CONTEXT
+    window = glfw.create_window(850, 480, "7-Band Equalizer (Fixed Initialization)", None, None)
+    if not window:
+        print("Critical Error: Failed to create OpenGL window context. Check system display compositor.")
+        glfw.terminate()
+        sys.exit(1)
+
+    glfw.make_context_current(window)
+    glfw.set_cursor_pos_callback(window, cursor_pos_callback)
+    glfw.set_mouse_button_callback(window, mouse_button_callback)
+    glfw.swap_interval(1)
+
+    # 🌟 STEP 4: START PARALLEL AUDIO THREAD AFTER WINDOW IS READY
+    audio_thread = threading.Thread(target=audio_worker, args=(wav_path,))
+    audio_thread.daemon = True
+    audio_thread.start()
+
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+    shader_program = compileProgram(
+        compileShader(VERTEX_SHADER_SRC, GL_VERTEX_SHADER),
+        compileShader(FRAGMENT_SHADER_SRC, GL_FRAGMENT_SHADER)
+    )
+
+    vao = glGenVertexArrays(1)
+    vbo = glGenBuffers(1)
+
+    glBindVertexArray(vao)
+    glBindBuffer(GL_ARRAY_BUFFER, vbo)
+
+    glEnableVertexAttribArray(0)
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, ctypes.c_void_p(0))
+    glEnableVertexAttribArray(1)
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 24, ctypes.c_void_p(8))
+
+    def append_quad(vertices, x1, y1, x2, y2, color):
+        vertices.extend([x1, y1, *color])
+        vertices.extend([x2, y1, *color])
+        vertices.extend([x2, y2, *color])
+        vertices.extend([x1, y1, *color])
+        vertices.extend([x2, y2, *color])
+        vertices.extend([x1, y2, *color])
+
+    print("\n" + "="*50)
+    print("🎛️  FIXED EQUALIZER INITIALIZED & RUNNING")
+    print("="*50)
+
+    while not glfw.window_should_close(window) and is_playing:
+        glfw.poll_events()
+        match code:
+            case 0:
+                #The values must be floating-point numbers between 0.0 (minimum) and 1.0 (maximum).
+                #All-Clear
+                glClearColor(0.0, 0.0, 0.0, 0.0)
+            case 1:
+                # Option 1: Semi-Transparent Deep Charcoal (Modern App Style)
+                # This gives a subtle, dark translucent glass effect over your desktop.python
+                # 30% opaque deep charcoal grey
+                glClearColor(0.12, 0.12, 0.14, 0.3)
+            case 2:
+                # Option 2: Dark Glass Cyberpunk VioletPerfect if you want a subtle
+                # tinted vibe that still lets your desktop show through underneath.python
+                # 20% opaque dark purple tint
+                glClearColor(0.08, 0.05, 0.15, 0.2)
+            case 3:
+                #Option 3: Fully Opaque Solid Black (Disables Transparency)
+                #If you want to turn off transparency completely and use a solid dark background,
+                # turn the alpha channel (the 4th number) up to 1.0
+                # 100% solid pitch black background
+                glClearColor(0.0, 0.0, 0.0, 1.0)
+            case 4:
+                # Option 4: Opaque Midnight Dark Bluepython# 100% solid sleek dark blue
+                glClearColor(0.05, 0.07, 0.12, 1.0)
+            case 5:
+                #  Use code with caution.🎨 Quick Color Conversion GuideIf you have standard 0-255 RGB
+                #  values from a design tool, simply divide each number by 255.0 to get the
+                #  OpenGL float value. For example, a sleek slate gray color (30, 40, 50) with a 50%
+                #  transparency look would look like this:  (30/255, 40/255, 50/255, 0.5)
+                glClearColor(0.117, 0.156, 0.196, 0.5)
+
+            case _: glClearColor(0.0, 0.0, 0.0, 1.0)
+
+
+
+        glClear(GL_COLOR_BUFFER_BIT)
+
+        glUseProgram(shader_program)
+        glBindVertexArray(vao)
+
+        vertices = []
+
+        # Zero-Line center benchmark indicator
+        grid_color = [1.0, 1.0, 1.0, 0.15]
+        append_quad(vertices, -1.0, -0.003, 1.0, 0.003, grid_color)
+
+        for i in range(NUM_BANDS):
+            x_min = -1.0 + (i * (2.0 / NUM_BANDS)) + 0.03
+            x_max = -1.0 + ((i + 1) * (2.0 / NUM_BANDS)) - 0.03
+
+            gain_val = band_gains_db[i]
+            slider_y = (gain_val / 12.0) * 0.35
+
+            signal_height = np.clip(current_amplitudes[i] * 2.2, 0.0, 0.4)
+
+            # Interactive Slider slots
+            slot_color = [1.0, 1.0, 1.0, 0.08]
+            x_mid = (x_min + x_max) / 2.0
+            append_quad(vertices, x_mid - 0.005, -0.35, x_mid + 0.005, 0.35, slot_color)
+
+            # Interactive Knob blocks
+            knob_color = [0.0, 0.68, 1.0, 0.9] if i == active_slider else [0.5, 0.55, 0.65, 0.6]
+            append_quad(vertices, x_min + 0.01, slider_y - 0.02, x_max - 0.01, slider_y + 0.02, knob_color)
+
+            # Bouncing audio level meters
+            sig_mix = [0.0, 0.95, 0.55, 0.8] if signal_height < 0.25 else [1.0, 0.25, 0.25, 0.8]
+            y_base = -0.85
+            append_quad(vertices, x_min, y_base, x_max, y_base + signal_height, sig_mix)
+
+        vbo_data = np.array(vertices, dtype=np.float32)
+        if len(vbo_data) > 0:
+            glBufferData(GL_ARRAY_BUFFER, vbo_data.nbytes, vbo_data, GL_DYNAMIC_DRAW)
+            glDrawArrays(GL_TRIANGLES, 0, len(vertices) // 6)
+
+        glfw.swap_buffers(window)
+
+    is_playing = False
+    glDeleteVertexArrays(1, [vao])
+    glDeleteBuffers(1, [vbo])
+    glDeleteProgram(shader_program)
+    glfw.terminate()
+
+
+
+if __name__ == "__main__":
+    main()
+

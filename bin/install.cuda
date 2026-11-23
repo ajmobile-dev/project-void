@@ -1,0 +1,16 @@
+#!/bin/bash
+
+if [ ! -f /documents/cuda-ubuntu2604.pin ]
+then
+	set -e
+	mkdir -pv /documents 
+	curl -LO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-ubuntu2604.pin
+	mv -v ./cuda-ubuntu2604.pin /documents/
+	cat /documents/cuda-ubuntu2604.pin > /etc/apt/preferences.d/cuda-repository-pin-600
+	curl -LO https://developer.download.nvidia.com/compute/cuda/13.4.2/local_installers/cuda-repo-ubuntu2604-13-4-local_13.4.2-1_amd64.deb
+	mv -v ./cuda-repo-ubuntu2604-13-4-local_13.4.2-1_amd64.deb /documents/
+	dpkg -i /documents/cuda-repo-ubuntu2604-13-4-local_13.4.2-1_amd64.deb
+	cp /var/cuda-repo-ubuntu2604-13-4-local/cuda-*-keyring.gpg /usr/share/keyrings/
+	apt -y update
+	apt -y install cuda-toolkit-13-4
+fi

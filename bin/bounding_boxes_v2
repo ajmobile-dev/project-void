@@ -1,0 +1,129 @@
+#!/usr/bin/env python
+import time
+
+import cv2
+import face_recognition
+import numpy as np
+from _shell import *
+
+known_people_dict = {
+        "Jozi": "joziah.jpeg",
+        "Rhiannon": "rhiannon.jpeg",
+    }
+known_face_encodings = []
+known_face_names = []
+
+
+for name, img_path in known_people_dict.items():
+    bgr_img = cv2.imread(img_path)
+    if bgr_img is None:
+        print(f"Warning: Could not read reference image for {name} at {img_path}. Skipping.")
+        continue
+    rgb_img = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2RGB)
+    encodings = face_recognition.face_encodings(rgb_img)
+    if encodings:
+        # Append the first detected face embedding array
+        known_face_encodings.append(encodings[0])
+        known_face_names.append(name)
+    else:
+        print(f"Warning: No face found in the reference photo for {name}.")
+
+
+def label_multiple_faces_clean(target_image_path, output_path="clear_output.png"):
+    """
+    Detects and labels multiple faces in a PNG or JPG image using non-obstructive
+    HUD-style corner brackets and top-aligned text.
+
+    :param known_people_dict: Dict of {"Person Name": "path/to/reference_face.png"}
+    :param target_image_path: Path to the main image containing groups/individuals
+    :param output_path: Destination path for the processed output image
+    """
+
+
+    # 2. Load and process the target group image
+    target_bgr = cv2.imread(target_image_path)
+    if target_bgr is None:
+        print(f"Error: Target image {target_image_path} not found.")
+        return
+
+    target_rgb = cv2.cvtColor(target_bgr, cv2.COLOR_BGR2RGB)
+
+    # 3. Detect ALL faces across the canvas matrix
+    print("Scanning image canvas for faces...")
+    face_locations = face_recognition.face_locations(target_rgb, model="hog")
+    face_encodings = face_recognition.face_encodings(target_rgb, face_locations)
+
+    print(f"Found {len(face_locations)} faces. Initializing non-obstructive rendering...")
+
+    # 4. Process each discovered face location sequentially
+    for (top, right, bottom, left), face_encoding in zip(face_locations, face_encodings):
+        name = "Unknown"
+        box_color = (0, 0, 255)  # Red brackets for unidentified faces (BGR format)
+
+        if known_face_encodings:
+            # Perform direct vector comparison thresholding
+            matches = face_recognition.compare_faces(known_face_encodings, face_encoding, tolerance=0.55)
+            # Find the absolute mathematical match using distance metrics
+            face_distances = face_recognition.face_distance(known_face_encodings, face_encoding)
+
+            if len(face_distances) > 0:
+                best_match_index = np.argmin(face_distances)
+                if matches[best_match_index]:
+                    name = known_face_names[best_match_index]
+                    box_color = (0, 255, 0)  # Green brackets for known profile hits
+
+        # =================================================================
+        # 5. DRAWING CODES: Unobstructive Framing Layout
+        # =================================================================
+        bracket_length = 40  # length of each corner segment in pixels
+        thickness = 4
+
+        # Top-Left Bracket
+        cv2.line(target_bgr, (left, top), (left + bracket_length, top), box_color, thickness)
+        cv2.line(target_bgr, (left, top), (left, top + bracket_length), box_color, thickness)
+
+        # Top-Right Bracket
+        cv2.line(target_bgr, (right, top), (right - bracket_length, top), box_color, thickness)
+        cv2.line(target_bgr, (right, top), (right, top + bracket_length), box_color, thickness)
+
+        # Bottom-Left Bracket
+        cv2.line(target_bgr, (left, bottom), (left + bracket_length, bottom), box_color, thickness)
+        cv2.line(target_bgr, (left, bottom), (left, bottom - bracket_length), box_color, thickness)
+
+        # Bottom-Right Bracket
+        cv2.line(target_bgr, (right, bottom), (right - bracket_length, bottom), box_color, thickness)
+        cv2.line(target_bgr, (right, bottom), (right, bottom - bracket_length), box_color, thickness)
+
+        # Dynamic Text Boundary Adjusting: Flip below chin if touching the canvas ceiling
+        text_y = top - 12 if top - 12 > 25 else bottom + 22
+
+        # =================================================================
+        # ADJUST FONT SIZE AND THICKNESS HERE
+        # =================================================================
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 2.0  # <--- Increase this (e.g., from 0.6 to 1.0 or 1.2)
+        text_thick = 2  # <--- Increase this to keep the text bold at larger sizes
+
+        # Dynamic Text Position: Push the text higher up (e.g., -18) so larger text doesn't overlap the brackets
+        text_y = top - 18 if top - 18 > 30 else bottom + 32
+
+        # Render background drop shadow string (Thicker black outline layer)
+        cv2.putText(target_bgr, name, (left, text_y), font, font_scale, (0, 0, 0), text_thick + 2, cv2.LINE_AA)
+        # Render high-visibility white foreground text
+        cv2.putText(target_bgr, name, (left, text_y), font, font_scale, (255, 255, 255), text_thick, cv2.LINE_AA)
+
+    # 6. Save the finalized uncompressed canvas image array to a file
+    cv2.imwrite(output_path, target_bgr)
+    print(f"Success! Unobstructed labeled image exported cleanly to: {output_path}")
+
+
+# ==========================================
+# Script Execution Configuration Pipeline
+# ==========================================
+if __name__ == "__main__":
+    # Define a clean database dictionary pointing to single face reference profiles
+
+    i=time.time()
+    # Execute code execution block
+    label_multiple_faces_clean( "all.jpg", "final_render.jpg")
+    printTotalRuntime(i)

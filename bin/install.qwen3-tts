@@ -1,0 +1,8 @@
+#!/bin/bash
+# 2. Force the C/C++ compiler to target your physical CPU feature flags exactly
+pip install --upgrade pip
+export CFLAGS="-march=native -O3"
+export CXXFLAGS="-march=native -O3"
+
+# 3. Reinstall directly from the repository source line
+pip install git+https://github.com/femelo/py-qwen3-tts-cpp --no-cache-dir --no-binary :all:

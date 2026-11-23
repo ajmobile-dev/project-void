@@ -1,0 +1,10 @@
+#!/bin/bash
+
+export PYCHARM_BIN="/Users/python/pycharm/bin"
+export PYTHONPATH="/Users/python/custom_libs"
+export PYTHONUNBUFFERED="1"
+export PYTHON_BIN="/Users/python/bin"
+export PYTHONWARNINGS="ignore"
+export PATH="${PYTHON_BIN}:${PATH}:${HOME}/bin"
+source /Users/python/_venv3.12/bin/activate
+/Users/python/bin/apple_gemma-4-server-final "${@}" 

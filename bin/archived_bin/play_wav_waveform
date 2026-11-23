@@ -1,0 +1,195 @@
+#!/usr/bin/env python
+
+import sys
+import queue
+import numpy as np
+import sounddevice as sd
+import scipy.io.wavfile as wav
+import glfw
+from OpenGL.GL import *
+
+# Configuration Constants
+WINDOW_WIDTH = 1024
+WINDOW_HEIGHT = 400
+BUFFER_SIZE = 2048       # Size of the audio chunk per update
+HISTORY_SAMPLES = 8192   # Total number of points visible on screen at once
+
+class WaveformApp:
+    def __init__(self, wav_path):
+        # Load audio file
+        self.sample_rate, self.audio_data = wav.read(wav_path)
+
+        # Normalize audio data to float32 between -1.0 and 1.0
+        if self.audio_data.dtype != np.float32:
+            if self.audio_data.dtype == np.int16:
+                self.audio_data = self.audio_data.astype(np.float32) / 32768.0
+            elif self.audio_data.dtype == np.int32:
+                self.audio_data = self.audio_data.astype(np.float32) / 2147483648.0
+            elif self.audio_data.dtype == np.uint8:
+                self.audio_data = (self.audio_data.astype(np.float32) - 128.0) / 128.0
+
+        # Handle multi-channel (Downmix to mono for visualization, keep original for playback)
+        if len(self.audio_data.shape) > 1:
+            self.mono_data = np.mean(self.audio_data, axis=1)
+            self.channels = self.audio_data.shape[1]
+        else:
+            self.mono_data = self.audio_data
+            self.channels = 1
+
+        # Thread-safe audio queue to bridge audio thread and GUI main loop
+        self.audio_queue = queue.Queue(maxsize=100)
+        self.play_position = 0
+        self.stream = None
+
+        # Dynamic circular display buffer
+        self.waveform_history = np.zeros(HISTORY_SAMPLES, dtype=np.float32)
+
+        # Pre-calculate X coordinates mapped evenly across screen width
+        self.x_coords = np.linspace(0, WINDOW_WIDTH, HISTORY_SAMPLES, dtype=np.float32)
+
+        # Combined array for OpenGL VBO Interleaved Data [X1, Y1, X2, Y2, ...]
+        self.vbo_data = np.zeros(HISTORY_SAMPLES * 2, dtype=np.float32)
+        self.vbo_data[0::2] = self.x_coords  # Set static X components
+
+        self.vbo_id = None
+        self.window = None
+
+    def audio_callback(self, outdata, frames, time_info, status):
+        """High-priority audio rendering callback thread."""
+        if status:
+            print(status, file=sys.stderr)
+
+        start = self.play_position
+        end = start + frames
+
+        if end > len(self.audio_data):
+            remainder = len(self.audio_data) - start
+            if remainder > 0:
+                outdata[:remainder] = self.audio_data[start:]
+                outdata[remainder:] = 0
+            else:
+                outdata[:] = 0
+            self.play_position = 0
+            raise sd.CallbackStop()
+        else:
+            outdata[:] = self.audio_data[start:end]
+
+            # Send raw mono buffer to queue for visual processing
+            try:
+                self.audio_queue.put_nowait(self.mono_data[start:end])
+            except queue.Full:
+                pass # Prevent audio dropouts if GUI slips a frame
+
+            self.play_position = end
+
+    def init_opengl(self):
+        """Initializes modern core-compatible GLFW window window and buffers."""
+        if not glfw.init():
+            raise Exception("GLFW could not be initialized.")
+
+        self.window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, "Real-time Waveform Visualizer (PyOpenGL)", None, None)
+        if not self.window:
+            glfw.terminate()
+            raise Exception("GLFW window creation failed.")
+
+        glfw.make_context_current(self.window)
+        glfw.swap_interval(1)  # Enable VSync to match monitor refresh rate
+
+        # Establish 2D Orthographic coordinate mapping space
+        glViewport(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+        glMatrixMode(GL_PROJECTION)
+        glLoadIdentity()
+        glOrtho(0, WINDOW_WIDTH, 0, WINDOW_HEIGHT, -1, 1)
+        glMatrixMode(GL_MODELVIEW)
+        glLoadIdentity()
+
+        # Generate and initialize the Vertex Buffer Object (VBO)
+        self.vbo_id = glGenBuffers(1)
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+        glBufferData(GL_ARRAY_BUFFER, self.vbo_data.nbytes, None, GL_DYNAMIC_DRAW)
+
+    def process_audio_queue(self):
+        """Consumes fresh audio frames and maps them into the VBO array sequence."""
+        updated = False
+        while not self.audio_queue.empty():
+            try:
+                block = self.audio_queue.get_nowait()
+                num_samples = len(block)
+
+                if num_samples > 0:
+                    # Shift history leftward to make room for incoming frame
+                    self.waveform_history[:-num_samples] = self.waveform_history[num_samples:]
+                    self.waveform_history[-num_samples:] = block
+                    updated = True
+            except queue.Empty:
+                break
+
+        if updated:
+            # Map Y components: Scale amplitude to window bounds and center vertically
+            half_height = WINDOW_HEIGHT / 2
+            y_coords = half_height + (self.waveform_history * half_height * 0.9) # 90% headroom padding
+
+            # Interleave into VBO structure
+            self.vbo_data[1::2] = y_coords
+
+            # Sub-allocate modified values onto GPU VRAM memory space
+            glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+            glBufferSubData(GL_ARRAY_BUFFER, 0, self.vbo_data.nbytes, self.vbo_data)
+
+    def run(self):
+        self.init_opengl()
+
+        # Spin up native stream output audio pipe threads
+        self.stream = sd.OutputStream(
+            samplerate=self.sample_rate,
+            channels=self.channels,
+            callback=self.audio_callback,
+            blocksize=BUFFER_SIZE
+        )
+
+        print("Starting real-time playback rendering lifecycle...")
+        with self.stream:
+            while not glfw.window_should_close(self.window):
+                glfw.poll_events()
+
+                # Intercept stream and pass down elements onto GPU pipeline
+                self.process_audio_queue()
+
+                # Clean viewport frame buffers
+                glClearColor(0.05, 0.05, 0.07, 1.0) # Deep charcoal slate background
+                glClear(GL_COLOR_BUFFER_BIT)
+
+                # Draw Center Baseline Reference
+                glColor4f(0.2, 0.2, 0.25, 1.0)
+                glBegin(GL_LINES)
+                glVertex2f(0.0, WINDOW_HEIGHT / 2)
+                glVertex2f(WINDOW_WIDTH, WINDOW_HEIGHT / 2)
+                glEnd()
+
+                # Draw Waveform Line Profile using accelerated Array Pointers
+                glColor4f(0.0, 0.8, 1.0, 1.0) # Neon Blue / Cyan Waveform Line
+                glLineWidth(2.0)
+
+                glEnableClientState(GL_VERTEX_ARRAY)
+                glBindBuffer(GL_ARRAY_BUFFER, self.vbo_id)
+                glVertexPointer(2, GL_FLOAT, 0, None)
+
+                # Draw continuous connected structural outline paths
+                glDrawArrays(GL_LINE_STRIP, 0, HISTORY_SAMPLES)
+
+                glDisableClientState(GL_VERTEX_ARRAY)
+                glBindBuffer(GL_ARRAY_BUFFER, 0)
+
+                glfw.swap_buffers(self.window)
+
+        # Cleanup hooks
+        glDeleteBuffers(1, [self.vbo_id])
+        glfw.terminate()
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python script.py <path_to_wav_file.wav>")
+        sys.exit(1)
+
+    app = WaveformApp(sys.argv[1])
+    app.run()

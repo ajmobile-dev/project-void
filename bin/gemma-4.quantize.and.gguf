@@ -1,0 +1,94 @@
+#!/usr/bin/env python
+import sys
+try: model_id = f"google/gemma-4-e{sys.argv[1]}b-it"
+except Exception as e:
+    print("missing google/gemma-4-e<version>b-it where version is either 2 -or- 4.")
+    sys.exit(1)
+
+import warnings
+from _shell import *
+_start_time=time.time()
+from huggingface_hub import snapshot_download
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+llama_cpp_libs="/python/llama_cpp_libs"
+llama_cpp= "/python/llama.cpp"
+
+
+
+quantized_models_dir="/python/quantized_models"
+
+
+_model_basename=(model_id.split("/")[-1])
+basedir=f"{quantized_models_dir}/{_model_basename}"
+
+rm(basedir)
+mkdir(basedir)
+# 1. Configuration
+local_dir = f"{basedir}/{_model_basename}-nonquantized-or-guff"
+text_only_dir = f"{basedir}/{_model_basename}-text-only"
+output_gguf_fp16 = f"{basedir}/{_model_basename}-fp16.gguf"
+output_gguf_q4 = f"{basedir}/{_model_basename}-Q4_K_M.gguf"
+
+
+print("--- step 1: downloading model from hugging face ---")
+# Authenticate via environment variable HF_TOKEN if required
+download_dir = snapshot_download(
+    repo_id=model_id,
+    local_dir=local_dir,
+    ignore_patterns=["*.msgpack", "*.h5"]
+)
+
+print("--- step 2: extracting text-only weights to optimize thinkpad vram ---")
+# Gemma 4 is native multimodal. For purely fast text inference, loading via
+# AutoModelForCausalLM drops the auxiliary image/audio weights to fit low VRAM.
+tokenizer = AutoTokenizer.from_pretrained(local_dir)
+model = AutoModelForCausalLM.from_pretrained(
+    local_dir,
+    dtype="auto",
+    device_map="cpu" # Perform extraction strictly on CPU to avoid OOM
+)
+
+model.save_pretrained(text_only_dir)
+tokenizer.save_pretrained(text_only_dir)
+
+clear_console()
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+
+    print("--- step 3: converting pytorch weights to gguf fp16 format ---")
+    # Call the llama.cpp conversion script
+    subprocess.run([
+        "python", f"{llama_cpp}/convert_hf_to_gguf.py",
+        text_only_dir,
+        "--outfile", output_gguf_fp16,
+        "--outtype", "f16"
+    ])
+
+    print("--- step 4: quantizing to 4-bit (q4_k_m) for fast inference ---")
+
+
+    # execute the quantization tool
+    subprocess.run([
+        f"{llama_cpp_libs}/bin/llama-quantize",
+        output_gguf_fp16,
+        output_gguf_q4,
+        "q4_k_m"
+    ])
+
+    print(f"\n success! quantized model ready for inference at: {output_gguf_q4}")
+
+    printTotalRuntime(_start_time)
+'''
+
+
+print("--- Step 3: Cloning llama.cpp for GGUF conversion tools ---")
+if not os.path.exists("llama.cpp"):
+    subprocess.run(["git", "clone", "https://github.com"])
+    # Install conversion requirements
+    subprocess.run(["pip", "install", "-r", "llama.cpp/requirements.txt"])
+
+
+
+'''

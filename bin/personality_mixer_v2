@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+import sys
+import os
+import json
+import argparse
+import threading
+
+from imgui_bundle import imgui, hello_imgui
+
+
+class PersonalityMixerApp:
+    def __init__(self, json_path: str):
+        self.json_path = os.path.abspath(json_path)
+        self.json_data = None
+        self.personality_data = {}
+        self.load_data()
+
+    def load_data(self):
+        if not os.path.exists(self.json_path):
+            self.personality_data = {
+                "verbosity": 50,
+                "openness": 50,
+                "concientiousness": 50,
+                "extraversion": 50,
+                "agreeableness": 50,
+                "neuroticism": 50,
+                "aggression": 50,
+            }
+            self.save_data()
+            return
+
+        try:
+            with open(self.json_path, 'r') as f:
+                content = f.read()
+
+            self.json_data = json.loads(content)
+            raw_traits = self.json_data.get("personality").get("adopt").pop("traits")
+
+            # Cast all incoming values to strict integers including the new traits
+            self.personality_data = {
+                "verbosity": int(float(raw_traits.get("verbosity", 50))),
+                "openness": int(float(raw_traits.get("openness", 0))),
+                "concientiousness": int(float(raw_traits.get("concientiousness", 0))),
+                "extraversion": int(float(raw_traits.get("extraversion", 0))),
+                "agreeableness": int(float(raw_traits.get("agreeableness", 0))),
+                "neuroticism": int(float(raw_traits.get("neuroticism", 0))),
+                "aggression": int(float(raw_traits.get("aggression", 50)))
+            }
+        except Exception as e:
+            raise e
+
+    def save_data(self):
+        """Saves strict integer values directly back to disk in real-time."""
+        if self.json_data is None:
+            self.json_data = {"personality": {"adopt": {}}}
+
+        self.json_data.get("personality").get("adopt")["traits"] = self.personality_data
+        try:
+            with open(self.json_path, 'w') as f:
+                json.dump(self.json_data, f, indent=4)
+        except IOError as e:
+            print(f"Failed to update file in real-time: {e}", file=sys.stderr)
+
+    def setup_custom_theme(self):
+        """Applies dark studio mixer theme settings natively."""
+        style = imgui.get_style()
+        style.window_rounding = 8.0
+        style.frame_rounding = 4.0
+        style.grab_rounding = 3.0
+
+        style.set_color_(imgui.Col_.window_bg, imgui.ImVec4(0.08, 0.09, 0.12, 1.00))
+        style.set_color_(imgui.Col_.frame_bg, imgui.ImVec4(0.14, 0.16, 0.22, 1.00))
+        style.set_color_(imgui.Col_.frame_bg_hovered, imgui.ImVec4(0.18, 0.22, 0.30, 1.00))
+        style.set_color_(imgui.Col_.slider_grab, imgui.ImVec4(0.26, 0.59, 0.98, 1.00))
+        style.set_color_(imgui.Col_.slider_grab_active, imgui.ImVec4(0.40, 0.70, 1.00, 1.00))
+
+    def draw_gui(self):
+        """Draws the equalizer sliders inside the automatically managed frame viewport."""
+        io = imgui.get_io()
+        imgui.set_next_window_pos(imgui.ImVec2(0, 0))
+        imgui.set_next_window_size(imgui.ImVec2(io.display_size.x, io.display_size.y))
+
+        imgui.begin("Equalizer Console Panel", False,
+                    imgui.WindowFlags_.no_title_bar |
+                    imgui.WindowFlags_.no_resize |
+                    imgui.WindowFlags_.no_move |
+                    imgui.WindowFlags_.no_collapse)
+
+        imgui.text("PERSONALITY TRAIT EQUALIZER (INTEGER MODE)")
+        imgui.text_disabled(f"Active File Target: {self.json_path}")
+        imgui.separator()
+        imgui.dummy(imgui.ImVec2(0.0, 15.0))
+
+        changed = False
+        available_width = imgui.get_content_region_avail().x
+        slider_width = 85.0
+        num_sliders = len(self.personality_data)
+        spacing = (available_width - (slider_width * num_sliders)) / (num_sliders + 1)
+
+        for i, trait in enumerate(list(self.personality_data.keys())):
+            imgui.push_id(i)
+
+            start_x = imgui.get_cursor_pos_x()
+            if i == 0:
+                imgui.set_cursor_pos_x(start_x + spacing)
+            else:
+                imgui.same_line(0.0, spacing)
+
+            current_x = imgui.get_cursor_pos_x()
+
+            imgui.begin_group()
+
+            current_val = self.personality_data[trait]
+
+            # Center current integer string metrics above the channels
+            val_text = f"{current_val}%"
+            val_text_width = imgui.calc_text_size(val_text).x
+            imgui.set_cursor_pos_x(current_x + (slider_width - val_text_width) / 2.0)
+            imgui.text(val_text)
+
+            imgui.set_cursor_pos_x(current_x)
+
+            imgui.push_item_width(slider_width)
+            slider_changed, new_val = imgui.v_slider_int(
+                "##v_slider",
+                imgui.ImVec2(slider_width, 240.0),
+                current_val,
+                0,
+                100,
+                ""
+            )
+            if slider_changed:
+                self.personality_data[trait] = new_val
+                changed = True
+            imgui.pop_item_width()
+
+            imgui.spacing()
+            display_label = trait.upper()[:12]
+
+            text_width = imgui.calc_text_size(display_label).x
+            imgui.set_cursor_pos_x(current_x + (slider_width - text_width) / 2.0)
+            imgui.text(display_label)
+
+            imgui.end_group()
+            imgui.pop_id()
+
+        imgui.end()
+
+        if changed:
+            self.save_data()
+
+    def run(self):
+        """Launches the window mixer safely using standard RunnerParams assignment blocks."""
+        params = hello_imgui.RunnerParams()
+        params.app_window_params.window_title = "Personality Trait Equalizer"
+        params.app_window_params.window_geometry.size = (860, 480)  # Expanded window size for comfort spacing
+
+        params.callbacks.post_init = self.setup_custom_theme
+        params.callbacks.show_gui = self.draw_gui
+
+        hello_imgui.run(params)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Real-time OpenGL Personality Parameter Equalizer")
+    parser.add_argument("json_path", help="Path to the personality configuration JSON file")
+    args = parser.parse_args()
+
+    app = PersonalityMixerApp(args.json_path)
+    #threading.Thread(target=app.run).start()
+    app.run()

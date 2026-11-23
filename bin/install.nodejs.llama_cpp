@@ -1,0 +1,9 @@
+#!/bin/bash
+
+
+mkdir -pv mkdir /python/nodejs-workspace/llama_cpp
+cd /python/nodejs-workspace/llama_cpp
+
+npm init -y
+npm pkg set type="module"  # Enable ES Modules
+npm install node-llama-cpp

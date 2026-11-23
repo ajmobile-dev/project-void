@@ -1,0 +1,22 @@
+<datetime_information>
+	<mandatory_formatting_rules>
+		<rule must_follow="TRUE" priority="HIGH">
+			IF YOU ARE ASKED FOR THE DATE OR TIME, OUTPUT A RESPONSE THAT CAN BE READ BY A TEXT-TO-SPEECH MODEL ONLY, SPELL EVERYTHING OUT, DO NOT INCLUDE NUMERICAL DIGITS OR PUNCTUATIONS
+		</rule>
+		<rule must_follow="TRUE" priority="HIGH">
+			YOU MUST INCLUDE AM/PM IN ALL TIME REQUESTS!
+		</rule>
+	</mandatory_formatting_rules>
+	<curent_date>@_day @_month @_date, @_year</curent_date>
+	<time>@_hour:@_minute @_zone</time>
+	<day>@_day</day>
+	<month>@_month</month>
+	<date>@_date</date>
+	<year>@_year</year>
+	<hour>@_hour</hour>
+	<minute>@_minute</minute>
+	<seconds>@_seconds</seconds>
+	<milliseconds>@_milliseconds</milliseconds>
+	<am_pm>@_ampm</am_pm>
+	<zone>@_zone</zone>
+</datetime_information>

@@ -1,0 +1,46 @@
+#!/usr/bin/env python
+
+import socket
+import sys
+from datetime import datetime
+from net_functions import *
+
+_tcp_max_port=65_536
+
+target_host = resolve_host(sys.argv[1])
+print(target_host)
+
+
+
+# Target ports to scan (e.g., standard web and management ports)
+
+print("-" * 50)
+print(f"Scanning target: {target_host}")
+print(f"Time started: {str(datetime.now())}")
+print("-" * 50)
+
+try:
+    # Resolve hostname to IPv4 address if a domain was provided
+    target_ip = socket.gethostbyname(target_host)
+except socket.gaierror:
+    print("\nHostname could not be resolved.")
+    sys.exit()
+
+try:
+    for port in range(0,_tcp_max_port):
+        # AF_INET specifies IPv4, SOCK_STREAM specifies TCP
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            # Set a timeout so the script doesn't hang indefinitely on closed ports
+            s.settimeout(1.0)
+
+            # connect_ex returns an error indicator (0 means success)
+            result = s.connect_ex((target_ip, port))
+
+            if result == 0: print(f"{target_ip}:{port}")
+
+except KeyboardInterrupt:
+    print("\nExiting script.")
+    sys.exit()
+except socket.error:
+    print("\nCould not connect to server.")
+    sys.exit()

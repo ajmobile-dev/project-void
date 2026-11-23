@@ -1,0 +1,5 @@
+#!/bin/bash
+
+
+[ -z ${@} ] && echo "usage:$(basename $0) [rtsp://url]" && exit 1;
+/python/bin/stream.rtsp "${@}" 2>/dev/null &>/dev/null &

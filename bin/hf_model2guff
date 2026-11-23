@@ -1,0 +1,21 @@
+#!/bin/bash
+
+
+[ -z ${@} ] && echo "usage:$(basename $0) [arguments]" && exit 1;
+
+basedir="/python/llama_cpp_libs"
+set -e
+clear;
+model_id="`echo ${1} | cut -d/ -f2`"
+
+source ${basedir}/venv.llama.cpp/bin/activate
+mkdir -pv /pyhon/downloaded_models
+if [ ! -d "/pyhon/downloaded_models/${model_id}" ]
+then
+	hf download ${1} --local-dir /pyhon/downloaded_models/${model_id}
+fi
+python ${basedir}/llama.cpp/convert_hf_to_gguf.py  /pyhon/downloaded_models/${model_id} --outtype f16 --outfile ${model_id}-f16.gguf
+llama-quantize /pyhon/downloaded_models/${model_id}-f16.gguf ${model_id}-8-bit.gguf Q8_0
+llama-quantize /pyhon/downloaded_models/${model_id}-f16.gguf ${model_id}-4-bit.gguf Q4_K_M
+
+

@@ -1,0 +1,7 @@
+#!/bin/bash
+
+cd /python && \
+rm -rf stable-audio-3 && \
+git clone https://github.com/Stability-AI/stable-audio-3.git && \
+cd stable-audio-3
+pip install -e . torch

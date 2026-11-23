@@ -1,0 +1,8 @@
+#!/bin/bash
+
+set -e
+
+source /etc/profile.d/ajmobile_env.sh
+source /python/.venv/bin/activate
+_gguf_file="`cat /python/bin/_gguf_target_file.txt | xargs`"
+/python/bin/llama_cpp.server -g "${_gguf_file}" -i void -p 40080

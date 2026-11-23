@@ -1,0 +1,13 @@
+gradio
+hap-python
+hap-python[qrcode]
+nibabel
+nipype
+omegaconf
+onvif-zeep
+opencv-python
+opencv_python_headless
+python-multipart
+pytubefix
+pyxnat
+target

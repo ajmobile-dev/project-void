@@ -1,0 +1,15 @@
+#!/usr/bin/env python
+import time
+
+from _shell import *
+import _audio
+import text2speech
+
+
+
+i=time.time()
+text2speech.speak(sys.argv[1])
+printTotalRuntime(i)
+class Speakers:
+    def __init__(self):
+        ...

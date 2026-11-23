@@ -1,0 +1,82 @@
+#!/usr/bin/env python
+
+from file_utils import *
+from timing_utils import *
+from _shell import *
+
+import sys
+import argparse
+from _audio import *
+#from audio_visualizer import *
+from text2speech import *
+from emotts import EmoTTS
+
+DEFAULT_VOICE = "/python/safetensors/english_male.safetensors"
+emotions:list[str] = ["angry", "disgust", "fear", "happy", "neutral", "sad"]
+safetensors_dir:str="/python/safetensors"
+safetensors:dict[str,str]= { basename(fp,True):fp for fp in listFiles(safetensors_dir,".safetensors")}
+safetensor_names:set[str]= set(safetensors.keys())
+
+
+parser = argparse.ArgumentParser(prog=__file__.split('/')[-1])
+
+parser.add_argument('-l', '--list_tensors', action='store_true')
+parser.set_defaults(list_tensors=False)
+
+parser.add_argument('-v','--voice', default="alba")
+parser.add_argument('-s', '--speech', default="No text provided.")
+parser.add_argument('-e', '--emotion', default="neutral")
+parser.add_argument('-ec', '--echo', type=float, default=0.0)
+parser.add_argument('-i', '--intensity', type=float, default=2.5)
+
+parser.add_argument('-ae', '--add_echo', action='store_true')
+parser.set_defaults(robotic=False)
+
+parser.add_argument('-r', '--robotic', action='store_true')
+parser.set_defaults(robotic=False)
+
+try: args = parser.parse_args()
+except Exception as e:
+    print(e)
+    sys.exit(1)
+
+if args.list_tensors:
+    for _n in safetensor_names: print(_n)
+    sys.exit(0)
+
+
+
+
+
+
+
+tts = EmoTTS( weights="/python/_custom_libs/SouraTTS.pt", meta="/python/_custom_libs/SouraTTS.json")
+
+s=time.time()
+clear_console()
+#engine = WaveformEngine()
+# Wait for the UI thread initialization window to frame up
+#time.sleep(1.5)
+
+is_valid:bool = (args.voice is not None) and (args.voice in safetensor_names)
+voice_file_or_name:str = safetensors[str(args.voice)] if is_valid else DEFAULT_VOICE
+
+print(voice_file_or_name, args.emotion, args.intensity)
+
+_tensor, sample_rate = tts.to_speech(voice=voice_file_or_name, text=args.speech, emotion=args.emotion, intensity=args.intensity)
+#engine.play(_tensor)
+printTotalRuntime(s)
+
+
+if args.robotic:
+    print("robotic")
+    #_shifted_robotic_tensor = shift_pitch(_tensor,sample_rate, n_steps=-3)
+    #_tensor = to_robotic_voice(_tensor, sample_rate)
+    _tensor = add_echo(_tensor, sample_rate, delay_seconds=args.echo)
+    #_tensor = pitch_shift(_tensor, sr=tts_model.sample_rate, bins_per_octave=6, n_steps=-1)
+if args.add_echo:
+    print("add_echo")
+    #_tensor = add_echo(_tensor,  sample_rate=tts_model.sample_rate)
+
+
+play_audio_soundcard(_tensor, sample_rate)

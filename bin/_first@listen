@@ -1,0 +1,65 @@
+#!/usr/bin/env python
+
+import warnings
+warnings.filterwarnings("ignore", message="resource_tracker: There appear to be.*")
+import os
+import sys
+import subprocess
+from contextlib import contextmanager
+import string
+import logging
+logging.getLogger("RealtimeSTT").setLevel(logging.WARNING)
+logging.disable(logging.CRITICAL)
+logger = logging.getLogger('pocket_tts')
+logger.setLevel(level=logging.ERROR)
+logging.disable()
+print("disabled logging")
+
+from RealtimeSTT import AudioToTextRecorder
+
+
+@contextmanager
+def ignore_stderr():
+    # Keep a duplicate of the original stderr
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    old_stderr = os.dup(sys.stderr.fileno())
+
+    # Redirect stderr to /dev/null
+    os.dup2(devnull, sys.stderr.fileno())
+    os.close(devnull)
+
+    try:
+        yield
+    finally:
+        # Restore original stderr
+        os.dup2(old_stderr, sys.stderr.fileno())
+        os.close(old_stderr)
+
+
+
+_exit = { "exit", "quit", "terminate", "abort", "stop", "goodbye" }
+_poweroff = {"poweroff", "power off", "shutdown now", "shut down now"}
+print("init...")
+with ignore_stderr():
+    recorder = AudioToTextRecorder(
+        model="large.en",
+        spinner=False,
+        level=0,
+        use_microphone=True,
+        min_length_of_recording=3,       # Minimum seconds of audio required
+        post_speech_silence_duration=1,  # Seconds of silence to end recording
+        min_gap_between_recordings=1.0     # Cool-down time between recordings
+    )
+
+try:
+    while True:
+        prompt = recorder.text().strip().lower()
+        translator = str.maketrans('', '', string.punctuation)
+        prompt = prompt.translate(translator).casefold()
+        print(prompt)
+        if prompt in _exit:
+            try: os._exit(0)
+            except: pass
+        elif prompt in _poweroff: subprocess.run("poweroff")
+except KeyboardInterrupt:
+    print("\nexited")

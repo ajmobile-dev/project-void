@@ -1,0 +1,176 @@
+#!/bin/bash
+
+if [ -z "${1}" ]
+then
+	echo "missing python-version"
+	exit 1
+fi
+
+py_version="${1}"
+_python="python${py_version}"
+_venv="/python/_venv${1}"
+_distro="`/_bin/@distro`"
+
+clear; 
+
+if [ "${_distro}" == "ubuntu" ]
+then
+
+	#wget https://developer.download.nvidia.com/compute/cuda/13.4.2/local_installers/cuda_13.4.2_linux.run
+	#sh cuda_13.4.2_linux.run
+	apt -y update
+	apt install ubuntu-drivers-common -y
+	#ubuntu-drivers install
+	apt list --upgradable | cut -d/ -f1 | sed -e /^Listing/d | xargs -r apt -y --allow-change-held-packages upgrade
+	apt -y autoremove
+	apt -y install python3-onnxruntime espeak-ng libpq-dev portaudio19-dev build-essential cmake* libopenblas* liblapack* libx11* \
+					libjxl-dev build-essential cmake pkg-config libx11-dev libopenblas-dev libgtk-3-dev python3-dev \
+					python3-venv python3-pip libopenblas-dev libxsimd-dev g++ gfortran build-essential cmake libopenblas-dev liblapack-dev \
+					build-essential cmake pkg-config libx11-dev libgtk-3-dev python3-dev python3-venv python3-pip \
+					libx11-dev python3-dev python3-requests libasound2-dev gcc mpv \
+					libsdl2-dev libspeexdsp-dev gfortran pkg-config libavcodec-dev libavformat-dev
+	
+	
+elif [ "${_distro}" == "fedora" ]
+then
+	dnf -y install openblas-devel xsimd-devel gcc-c++ gcc-gfortran python3-devel alsa-lib-devel \
+	               gcc SDL-* SDL2-* mpv gcc gcc-c++ swig swig* speexdsp-* conda-* python3-onnxruntime python3-requests python3-devel \
+	               gcc-gfortran pkgconf-pkg-config ffmpeg-free-devel
+	if [ ! -d /usr/local/cuda ]
+	then
+		cd /documents/
+		curl -LO https://developer.download.nvidia.com/compute/cuda/13.4.2/local_installers/cuda-repo-fedora44-13-4-local-13.4.2-1.x86_64.rpm
+		cd
+		dnf -y update
+		dnf -y install /documents/cuda-repo-fedora44-13-4-local-13.4.2-1.x86_64.rpm
+		dnf -y update
+		dnf clean all
+		dnf -y install cuda-toolkit-13-4
+		
+		#dnf install lxdm xorg-x11-xauth xorg-x11-server-Xorg
+	fi
+else
+	echo "not supported on this distro"
+fi
+
+
+
+fuser /python/.venv
+umount -lf /python/.venv
+
+
+[ -z "${2}" ] && set -e
+
+rm -rf /python/.venv
+rm -rf $_venv
+sed '/^\/python\/_venv/d' -i /etc/fstab
+echo "${_venv} /python/.venv  none  bind,x-mount.mkdir  0  0" >> /etc/fstab
+mkdir -pv /python/.venv
+$_python -m venv $_venv
+mount -v --bind $_venv /python/.venv
+source /python/.venv/bin/activate
+python --version
+pip --version
+
+t_url=;
+
+
+pip install --no-cache-dir --upgrade pip
+pip install --no-cache-dir --upgrade setuptools wheel kernels pyxnat pytokens
+pip install --no-cache-dir --upgrade  pytubefix python-multipart aioharmony python-kasa
+pip install --no-cache-dir --upgrade -r /python/bin/_venv.requirements.txt
+clear;
+
+pip install --no-cache-dir git+https://github.com/huggingface/transformers.git
+pip install --no-cache-dir git+https://github.com/dscripka/openWakeWord
+pip install --no-cache-dir git+https://github.com/KoljaB/RealtimeSTT
+pip install --no-cache-dir git+https://github.com/kyutai-labs/pocket-tts
+clear;
+
+pip install --no-cache-dir -U nipype gguf speechbrain speechrecognition pyqt6 pyro5 realtimestt pytest peft opencv-python opencv_python_headless sounddevice numpy numpy-rms numpy-minmax numpy numpy-rms
+
+[ "${_distro}" == "fedora" ] && pip install --no-cache-dir speexdsp
+
+update.pip.packages
+pip install --no-cache-dir -U torch torchaudio torchvision
+update.pip.packages
+pip install --no-cache-dir -U transformers
+update.pip.packages
+#pip install --no-cache --upgrade aioharmony datasets diffusers googleapis-common-protos instructor kernels litellm mlx-lm onnx opentelemetry-proto pyatv pytubefix sentence-transformers tensorflow torchvision
+systemctl daemon-reload
+
+[ "${_distro}" == "fedora" ] && pip install --no-cache-dir --upgrade charset-normalizer html5lib python-debian mechanize
+
+pip install --no-cache-dir --upgrade llama-cpp-python
+
+
+install-llama.cpp-libs
+
+cd /python
+rm -rf Pocket-TTS-Spokenword
+git clone https://github.com/danneauxs/Pocket-TTS-Spokenword
+pip install --no-cache git+https://github.com/danneauxs/Pocket-TTS-Spokenword
+pip install --no-cache --force-reinstall optimum-intel "kernels>=0.14.1,<0.15" "scipy==1.17.1"
+#update.pip.packages
+
+#pip install qwen-tts
+
+
+# Ensure you have the huggingface-hub library installed
+#set -e
+#basedir="/python/llama_cpp_libs"
+#if [ ! -d ${basedir}/venv.llama.cpp ]
+#then
+	#clear;
+	#echo "installing llama.cpp from git..."
+	#rm -rf ${basedir}
+	#mkdir -pv ${basedir}
+	#python -m venv ${basedir}/venv.llama.cpp
+	#cd ${basedir}/
+	#git clone https://github.com/ggml-org/llama.cpp
+	#cd ${basedir}/llama.cpp
+	#pip install -r requirements.txt
+	#cmake -B build
+	#cmake --build build --config Release --parallel $(nproc)
+	#rsync -aAxXr ./build/* /python/llama_cpp_libs
+	#echo "done"
+#fi
+
+
+#if [ "${_distro}" == "ubuntu" ]
+#then
+	#pip install --no-cache-dir torchaudio --index-url "https://download.pytorch.org/whl/cu134"
+#else
+	#pip install --no-cache-dir torch torchcodec torchvision torchaudio
+#fi
+
+#pip install --no-cache-dir --upgrade llmcompressor numpy-minmax pocket-tts numpy torchaudio numpy-rms transformers torchvision accelerate torch langchain langchain-community langchain-chroma sentence-transformers chromadb
+#pip install --no-cache-dir git+https://github.com/Stability-AI/stable-audio-3
+#pip install --no-cache-dir scipy --only-binary=:all: 
+#numpy torch torchaudio torchcodec torchvision transformers
+#conda create -p $_python_venv python="${py_version}" -y
+#conda init
+#source ~/.bashrc
+#echo -e '#!/bin/bash\n\n' > $_python_venv/bin/activate
+#echo "conda activate $_python_venv" >> $_python_venv/bin/activate
+#source ~/.bashrc
+#realtimestt[faster-whisper,porcupine,openwakeword,recommended]
+#pip install --no-cache-dir pvporcupine==1.9.5 # REQUIRED FOR REALTIMESTT WakeWords
+#pip install --no-cache-dir cv2-enumerate-cameras
+#pip install --no-cache-dir -U --force-reinstall PyAudio simpleaudio  librosa tqdm filetype imageio opencv_python_headless scikit-image cython cuda-python imageio-ffmpeg colored polygraphy torch transformers torchaudio torchvision ninja numpy sounddevice scipy fury cosmos_guardrail pygame torchvision matplotlib diffusers accelerate gradio beautifulsoup4 bitsandbytes scikit-image scikit-learn boto3 botocore cuda-bindings cuda-pathfinder cuda-toolkit dataclasses-json datasets faster-whisper googleapis-common-protos google-auth google-genai hf-xet httpcore httplib2 httptools httpx httpx-sse huggingface_hub jproperties jsonpatch jsonpointer jsonschema jsonschema-specifications langchain langchain-chroma langchain-classic langchain-community langchain-core langchain-ollama langchain-protocol langchain-text-splitters langgraph langgraph-checkpoint langgraph-prebuilt langgraph-sdk langsmith librosa llama-index llama-index-core log-symbols looseversion lxml markdown-it-py MarkupSafe marshmallow mdurl mmh3 mpmath multidict multiprocess mypy_extensions narwhals nest-asyncio networkx nibabel ninja nipype nltk nodejs-wheel-binaries numerize openai opencv-python opentelemetry-api opentelemetry-exporter-otlp-proto-common opentelemetry-exporter-otlp-proto-grpc opentelemetry-proto opentelemetry-sdk opentelemetry-semantic-conventions openwakeword optimum-quanto orjson ormsgpack outcome overrides packaging pandas pasimple path pathlib pathspec pdfkit pdfminer.six pdfplumber peft pgvector pillow pjrmi platformdirs playsound3 playwright pluggy pocket-tts propcache protobuf prov psutil psycopg psycopg2-binary psycopg-binary pulsectl puremagic pvporcupine pyarrow pyasn1 pyasn1_modules PyAudio pybase64 pycparser pydantic pydantic_core pydantic-settings pydot pydyf pyee Pygments Pympler pymupdf pyparsing pypdf pypdfium2 pyphen PyPika pyproject_hooks Pyro5 PySocks pytest pytest-asyncio python-dateutil python-dotenv python-multipart python-snappy pytokens pytubefix pyxnat PyYAML rdflib realtimestt referencing regex requests requests-oauthlib requests-toolbelt rich rpds-py ruff s3transfer safetensors scikit-learn selenium sentry-sdk serpent setuptools shellingham simpleaudio simplejson six smmap smolagents sniffio sortedcontainers sounddevice soundfile soupsieve spacy spinners SQLAlchemy starlette sympy tenacity termcolor thinc threadpoolctl tiktoken tinycss2 tinyhtml5 tinytag tokenizers tqdm traits trio trio-websocket triton trl typer typing_extensions typing-inspect typing-inspection urllib3 uuid_utils uvicorn uvloop watchfiles weasyprint webencodings webrtcvad-wheels websocket-client websockets wrapt wsproto xxhash yarl zipp zopfli zstandard
+#pip install --no-cache-dir accelerate acres aiohappyeyeballs aiohttp aiosignal aiosqlite annotated-doc annotated-types anyio attrs audioread av banks bcrypt beartype beautifulsoup4 bitsandbytes black boto3 botocore brotli build certifi cffi chardet charset-normalizer chromadb ci-info click colorama confection configobj configparser cramjam cryptography cssselect2 ctranslate2 cuda-bindings cuda-pathfinder cuda-toolkit dataclasses-json datasets decord defusedxml Deprecated diffusers dill dirtyjson distro durationpy einops enum34 etelemetry faiss-cpu fastapi faster-whisper filelock filetype flatbuffers fonttools frozenlist fsspec genson gitdb GitPython googleapis-common-protos google-auth google-genai gradio greenlet griffe griffecli griffelib grpcio h11 halo hf-xet httpcore httplib2 httptools httpx httpx-sse huggingface_hub idna importlib_metadata importlib_resources iniconfig Jinja2 jiter jmespath joblib jproperties jsonpatch jsonpointer jsonschema jsonschema-specifications kagglehub kagglesdk kubernetes langchain langchain-chroma langchain-classic langchain-community langchain-core langchain-ollama langchain-protocol langchain-text-splitters langgraph langgraph-checkpoint langgraph-prebuilt langgraph-sdk langsmith librosa llama-index llama-index-core log-symbols looseversion lxml markdown-it-py MarkupSafe marshmallow mdurl mmh3 mpmath multidict multiprocess mypy_extensions narwhals nest-asyncio networkx nibabel ninja nipype nltk nodejs-wheel-binaries numerize numpy nvidia-cublas nvidia-cuda-cupti nvidia-cuda-nvrtc nvidia-cuda-runtime nvidia-cudnn-cu13 nvidia-cufft nvidia-cufile nvidia-curand nvidia-cusolver nvidia-cusparse nvidia-cusparselt-cu13 nvidia-nccl-cu13 nvidia-nvjitlink nvidia-nvshmem-cu13 nvidia-nvtx oauthlib ollama onnxruntime openai opencv-python opentelemetry-api opentelemetry-exporter-otlp-proto-common opentelemetry-exporter-otlp-proto-grpc opentelemetry-proto opentelemetry-sdk opentelemetry-semantic-conventions openwakeword optimum-quanto orjson ormsgpack outcome overrides packaging pandas pasimple path pathlib pathspec pdfkit pdfminer.six pdfplumber peft pgvector pillow pjrmi platformdirs playsound3 playwright pluggy pocket-tts propcache protobuf prov psutil psycopg psycopg2-binary psycopg-binary pulsectl puremagic pvporcupine pyarrow pyasn1 pyasn1_modules PyAudio pybase64 pycparser pydantic pydantic_core pydantic-settings pydot pydyf pyee Pygments Pympler pymupdf pyparsing pypdf pypdfium2 pyphen PyPika pyproject_hooks Pyro5 PySocks pytest pytest-asyncio python-dateutil python-dotenv python-multipart python-snappy pytokens pytubefix pyxnat PyYAML rdflib realtimestt referencing regex requests requests-oauthlib requests-toolbelt rich rpds-py ruff s3transfer safetensors scikit-learn selenium sentry-sdk serpent setuptools shellingham simpleaudio simplejson six smmap smolagents sniffio sortedcontainers sounddevice soundfile soupsieve spacy spinners SQLAlchemy starlette sympy tenacity termcolor thinc threadpoolctl tiktoken tinycss2 tinyhtml5 tinytag tokenizers tqdm traits trio trio-websocket triton trl typer typing_extensions typing-inspect typing-inspection urllib3 uuid_utils uvicorn uvloop watchfiles weasyprint webencodings webrtcvad-wheels websocket-client websockets wrapt wsproto xxhash yarl zipp zopfli zstandard
+#pip install --no-cache-dir --force-reinstall optimum optimum-quanto einops
+#_bash_rcfile="none"
+#if [ "`/_bin/@distro`" == "fedora" ]
+#then
+		#_bash_rcfile="/etc/bashrc"
+#elif [ "`/_bin/@distro`" == "ubuntu" ]
+#then		
+		#_bash_rcfile="/etc/bash.bashrc"
+#fi
+#echo "$_bash_rcfile"
+#sed "/^source \/python\/\.venv/d" -i $_bash_rcfile
+#echo "source /python/.venv/bin/activate" >> $_bash_rcfile
+#sed "/^source \/python\/\.venv/d" -i /etc/profile
+#echo "source /python/.venv/bin/activate" >> /etc/profile
+#source /python/.venv/bin/activate

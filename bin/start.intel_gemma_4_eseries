@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+source /python/.venv/bin/activate && \
+source /etc/profile.d/ajmobile_env.sh && \
+cd /python/bin/ && \
+/python/.venv/bin/python ./intel_gemma_4_eseries.server  -n system -p 40082

@@ -1,0 +1,264 @@
+#!/usr/bin/env python
+
+import sys
+import queue
+import numpy as np
+import soundfile as sf
+import sounddevice as sd
+import glfw
+from OpenGL.GL import *
+from OpenGL.GL.shaders import compileProgram, compileShader
+
+# --- Configuration Constants ---
+WINDOW_WIDTH = 1200
+WINDOW_HEIGHT = 700
+FFT_SIZE = 2048          # Frequency resolution
+HOP_SIZE = 512           # Block update rate
+HISTORY_COLS = 1024      # Number of horizontal points (columns) across the screen
+
+VERTEX_SHADER_SRC = """
+#version 330 core
+layout (location = 0) in vec2 aPos;
+layout (location = 1) in vec2 aTexCoord;
+
+out vec2 TexCoord;
+
+void main() {
+    gl_Position = vec4(aPos, 0.0, 1.0);
+    TexCoord = aTexCoord; // Simple static mapping
+}
+"""
+
+FRAGMENT_SHADER_SRC = """
+#version 330 core
+out vec4 FragColor;
+in vec2 TexCoord;
+
+uniform sampler2D uSpectrogramTex;
+uniform float uSweepPosition; // Normalized 0.0 to 1.0 position of the current time line
+
+// Fast procedural HSV to RGB conversion
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+    // Read raw intensity (stored in Red channel)
+    float intensity = texture(uSpectrogramTex, TexCoord).r;
+
+    // Draw a prominent sweeping cursor line slightly ahead of the write position
+    float distanceToCursor = abs(TexCoord.x - uSweepPosition);
+    if (TexCoord.x > uSweepPosition && TexCoord.x < uSweepPosition + 0.012) {
+        // Clear a small blank buffer/blank space right before the new data writes over old data
+        FragColor = vec4(0.01, 0.02, 0.05, 1.0);
+        return;
+    } else if (distanceToCursor < 0.003) {
+        // Bright white/cyan cursor line tracking real-time playback
+        FragColor = vec4(0.0, 1.0, 1.0, 1.0);
+        return;
+    }
+
+    // Full color spectrum mapping logic:
+    // Hue maps across the frequency scale (TexCoord.y), inverted so bass is red/orange, high pitch is blue
+    // Saturation stays anchored high for vivid colors
+    // Value (brightness) is driven directly by decibel audio intensity
+    float hue = 0.7 * (1.0 - TexCoord.y); 
+    float saturation = 0.95;
+    float value = intensity; 
+
+    vec3 spectrumColor = hsv2rgb(vec3(hue, saturation, value));
+
+    // Blend background noise slightly toward a clean dark void
+    spectrumColor += vec3(0.01, 0.01, 0.02) * (1.0 - intensity);
+
+    FragColor = vec4(spectrumColor, 1.0);
+}
+"""
+
+class InPlaceSpectrogramPlayer:
+    def __init__(self, file_path):
+        # 1. Audio IO Setup
+        try:
+            self.audio_data, self.sample_rate = sf.read(file_path, dtype='float32')
+        except Exception as e:
+            print(f"Error loading audio file: {e}")
+            sys.exit(1)
+
+        if len(self.audio_data.shape) > 1:
+            self.mono_data = np.mean(self.audio_data, axis=1)
+        else:
+            self.mono_data = self.audio_data
+
+        self.play_position = 0
+        self.audio_len = len(self.mono_data)
+        self.audio_queue = queue.Queue()
+
+        # 2. DSP Buffers
+        self.num_freq_bins = FFT_SIZE // 2
+        self.current_col_idx = 0  # Moves from 0 up to HISTORY_COLS
+        self.window = np.hanning(FFT_SIZE)
+        self.analysis_buffer = np.zeros(FFT_SIZE, dtype=np.float32)
+
+    def audio_callback(self, outdata, frames, time_info, status):
+        if status:
+            print(status, file=sys.stderr)
+
+        remainder = self.audio_len - self.play_position
+        if remainder <= 0:
+            outdata[:] = 0
+            raise sd.CallbackStop()
+
+        chunk_size = min(frames, remainder)
+        if len(self.audio_data.shape) > 1:
+            outdata[:chunk_size] = self.audio_data[self.play_position:self.play_position + chunk_size]
+        else:
+            outdata[:chunk_size, 0] = self.audio_data[self.play_position:self.play_position + chunk_size]
+
+        if chunk_size < frames:
+            outdata[chunk_size:] = 0
+
+        self.audio_queue.put(self.mono_data[self.play_position:self.play_position + chunk_size])
+        self.play_position += chunk_size
+
+    def init_opengl(self):
+        # Compile GLSL Shader Program
+        self.shader_program = compileProgram(
+            compileShader(VERTEX_SHADER_SRC, GL_VERTEX_SHADER),
+            compileShader(FRAGMENT_SHADER_SRC, GL_FRAGMENT_SHADER)
+        )
+
+        # Define Screen-space Quad Mesh Data (X, Y geometry layout mapping 0 to 1 UV space)
+        quad_vertices = np.array([
+            -1.0,  1.0,  0.0, 1.0,  # Top-Left
+            1.0,  1.0,  1.0, 1.0,  # Top-Right
+            1.0, -1.0,  1.0, 0.0,  # Bottom-Right
+            -1.0, -1.0,  0.0, 0.0   # Bottom-Left
+        ], dtype=np.float32)
+
+        quad_indices = np.array([0, 1, 2, 2, 3, 0], dtype=np.uint32)
+
+        # Generate & Bind Mesh Objects
+        self.vao = glGenVertexArrays(1)
+        self.vbo = glGenBuffers(1)
+        self.ebo = glGenBuffers(1)
+
+        glBindVertexArray(self.vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
+        glBufferData(GL_ARRAY_BUFFER, quad_vertices.nbytes, quad_vertices, GL_STATIC_DRAW)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, self.ebo)
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, quad_indices.nbytes, quad_indices, GL_STATIC_DRAW)
+
+        # Attribute Bindings
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, ctypes.c_void_p(8))
+        glEnableVertexAttribArray(1)
+
+        # Setup Spectrogram Texture Configuration
+        # Swapped layout dimensions: Width = HISTORY_COLS, Height = self.num_freq_bins
+        self.tex_id = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+
+        empty_data = np.zeros((self.num_freq_bins, HISTORY_COLS), dtype=np.uint8)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, HISTORY_COLS, self.num_freq_bins,
+                     0, GL_RED, GL_UNSIGNED_BYTE, empty_data)
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+
+        self.u_sweep_pos_loc = glGetUniformLocation(self.shader_program, "uSweepPosition")
+
+    def process_audio(self):
+        new_data = False
+        while not self.audio_queue.empty():
+            chunk = self.audio_queue.get()
+            chunk_len = len(chunk)
+            if chunk_len >= FFT_SIZE:
+                self.analysis_buffer[:] = chunk[-FFT_SIZE:]
+            else:
+                self.analysis_buffer[:-chunk_len] = self.analysis_buffer[chunk_len:]
+                self.analysis_buffer[-chunk_len:] = chunk
+            new_data = True
+
+        if not new_data:
+            return
+
+        # Execute windowed Fast Fourier Transform
+        windowed = self.analysis_buffer * self.window
+        fft_res = np.fft.fft(windowed)[:self.num_freq_bins]
+        log_mags = 20 * np.log10(np.abs(fft_res) + 1e-5)
+
+        # Normalize dB bounds (-60dB to 0dB)
+        normalized = np.clip((log_mags - (-60.0)) / 60.0, 0.0, 1.0)
+        texture_column = (normalized * 255).astype(np.uint8)
+
+        # Inject the new slice vertically into a single column slot at the sweep location
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+
+        # Size details: Width = 1, Height = self.num_freq_bins
+        glTexSubImage2D(GL_TEXTURE_2D, 0, self.current_col_idx, 0, 1, self.num_freq_bins,
+                        GL_RED, GL_UNSIGNED_BYTE, texture_column)
+
+        # Advance column sweep index forward
+        self.current_col_idx = (self.current_col_idx + 1) % HISTORY_COLS
+
+    def render(self):
+        glClearColor(0.01, 0.02, 0.05, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT)
+
+        glUseProgram(self.shader_program)
+
+        # Pass normalized cursor marker coordinates down to fragment shader
+        sweep_ratio = self.current_col_idx / HISTORY_COLS
+        glUniform1f(self.u_sweep_pos_loc, sweep_ratio)
+
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        glBindVertexArray(self.vao)
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, None)
+
+    def run(self):
+        if not glfw.init():
+            return
+
+        glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+        glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+        glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+
+        window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, "In-Place Stationary Spectrogram Player", None, None)
+        if not window:
+            glfw.terminate()
+            return
+
+        glfw.make_context_current(window)
+        glfw.swap_interval(1)
+
+        self.init_opengl()
+
+        stream = sd.OutputStream(
+            samplerate=self.sample_rate,
+            channels=self.audio_data.shape if len(self.audio_data.shape) > 1 else 1,
+            callback=self.audio_callback,
+            blocksize=HOP_SIZE
+        )
+
+        with stream:
+            while not glfw.window_should_close(window):
+                glfw.poll_events()
+                self.process_audio()
+                self.render()
+                glfw.swap_buffers(window)
+
+        glfw.terminate()
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print("Usage: python inplace_spectrogram.py <path_to_wav_file>")
+        sys.exit(1)
+
+    player = InPlaceSpectrogramPlayer(sys.argv[1])
+    player.run()

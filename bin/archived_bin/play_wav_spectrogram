@@ -1,0 +1,251 @@
+#!/usr/bin/env python
+import sys
+import queue
+import numpy as np
+import soundfile as sf
+import sounddevice as sd
+import glfw
+from OpenGL.GL import *
+from OpenGL.GL.shaders import compileProgram, compileShader
+
+# --- Configuration Constants ---
+WINDOW_WIDTH = 1024
+WINDOW_HEIGHT = 640
+FFT_SIZE = 2048          # Resolution of frequency axis
+HOP_SIZE = 512           # Sliding window step size
+HISTORY_ROWS = 512       # Depth of time axis buffer
+
+# Vertex Shader: Pass coordinates and offset texture coordinates for seamless looping
+VERTEX_SHADER_SRC = """
+#version 330 core
+layout (location = 0) in vec2 aPos;
+layout (location = 1) in vec2 aTexCoord;
+
+out vec2 TexCoord;
+uniform float uTimeOffset;
+
+void main() {
+    gl_Position = vec4(aPos, 0.0, 1.0);
+    // Offset the Y component to handle the GPU-side rolling effect
+    TexCoord = vec4(aTexCoord.x, aTexCoord.y + uTimeOffset, 0.0, 1.0).xy;
+}
+"""
+
+# Fragment Shader: Applies a dynamic, high-contrast color map (Magma preset) based on raw float intensity
+FRAGMENT_SHADER_SRC = """
+#version 330 core
+out vec4 FragColor;
+in vec2 TexCoord;
+
+uniform sampler2D uSpectrogramTex;
+
+// Procedural Color Mapping Function (Magma Palette Variant)
+vec3 getMagmaColor(float intensity) {
+    // Polynomial approximations for fast GPU calculation of the Magma scale
+    vec3 c = vec3(0.0);
+    c.r = pow(intensity, 2.0) * 1.5 - pow(intensity, 5.0) * 0.5;
+    c.g = pow(intensity, 3.0) * 1.1;
+    c.b = intensity < 0.5 ? intensity * 1.2 : 0.6 + (intensity - 0.5) * 0.8;
+
+    // Add subtle ambient low-end blue base for silence
+    c += vec3(0.03, 0.01, 0.1) * (1.0 - intensity);
+    return clamp(c, 0.0, 1.0);
+}
+
+void main() {
+    // Read the single-channel intensity (stored in red channel)
+    float rawIntensity = texture(uSpectrogramTex, TexCoord).r;
+
+    // Convert intensity to a rich RGB gradient mapping
+    vec3 color = getMagmaColor(rawIntensity);
+
+    FragColor = vec4(color, 1.0);
+}
+"""
+
+class ColoredSpectrogramPlayer:
+    def __init__(self, file_path):
+        # 1. Audio IO Setup
+        try:
+            self.audio_data, self.sample_rate = sf.read(file_path, dtype='float32')
+        except Exception as e:
+            print(f"Error loading audio file: {e}")
+            sys.exit(1)
+
+        # Convert stereo channel arrays to mono mixdowns down the line
+        if len(self.audio_data.shape) > 1:
+            self.mono_data = np.mean(self.audio_data, axis=1)
+        else:
+            self.mono_data = self.audio_data
+
+        self.play_position = 0
+        self.audio_len = len(self.mono_data)
+        self.audio_queue = queue.Queue()
+
+        # 2. DSP Variables
+        self.num_freq_bins = FFT_SIZE // 2
+        self.current_row_idx = 0
+        self.window = np.hanning(FFT_SIZE)
+        self.analysis_buffer = np.zeros(FFT_SIZE, dtype=np.float32)
+
+    def audio_callback(self, outdata, frames, time_info, status):
+        if status:
+            print(status, file=sys.stderr)
+
+        remainder = self.audio_len - self.play_position
+        if remainder <= 0:
+            outdata[:] = 0
+            raise sd.CallbackStop()
+
+        chunk_size = min(frames, remainder)
+        if len(self.audio_data.shape) > 1:
+            outdata[:chunk_size] = self.audio_data[self.play_position:self.play_position + chunk_size]
+        else:
+            outdata[:chunk_size, 0] = self.audio_data[self.play_position:self.play_position + chunk_size]
+
+        if chunk_size < frames:
+            outdata[chunk_size:] = 0
+
+        self.audio_queue.put(self.mono_data[self.play_position:self.play_position + chunk_size])
+        self.play_position += chunk_size
+
+    def init_opengl(self):
+        # Build and compile modern GLSL Shader program
+        self.shader_program = compileProgram(
+            compileShader(VERTEX_SHADER_SRC, GL_VERTEX_SHADER),
+            compileShader(FRAGMENT_SHADER_SRC, GL_FRAGMENT_SHADER)
+        )
+
+        # Define Screen-space Quad Mesh Data (Position X, Y, Texture Coordinates U, V)
+        quad_vertices = np.array([
+            -1.0,  1.0,  0.0, 1.0,  # Top-Left
+            1.0,  1.0,  1.0, 1.0,  # Top-Right
+            1.0, -1.0,  1.0, 0.0,  # Bottom-Right
+            -1.0, -1.0,  0.0, 0.0   # Bottom-Left
+        ], dtype=np.float32)
+
+        quad_indices = np.array([0, 1, 2, 2, 3, 0], dtype=np.uint32)
+
+        # Generate and populate VAO, VBO, EBO buffers
+        self.vao = glGenVertexArrays(1)
+        self.vbo = glGenBuffers(1)
+        self.ebo = glGenBuffers(1)
+
+        glBindVertexArray(self.vao)
+
+        glBindBuffer(GL_ARRAY_BUFFER, self.vbo)
+        glBufferData(GL_ARRAY_BUFFER, quad_vertices.nbytes, quad_vertices, GL_STATIC_DRAW)
+
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, self.ebo)
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, quad_indices.nbytes, quad_indices, GL_STATIC_DRAW)
+
+        # Attribute Pointers (Stride is 4 floats * 4 bytes = 16)
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, ctypes.c_void_p(8))
+        glEnableVertexAttribArray(1)
+
+        # Configure Spectrogram Texture
+        self.tex_id = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+
+        # Use single-channel GL_RED to minimize VRAM data size
+        empty_data = np.zeros((HISTORY_ROWS, self.num_freq_bins), dtype=np.uint8)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, self.num_freq_bins, HISTORY_ROWS,
+                     0, GL_RED, GL_UNSIGNED_BYTE, empty_data)
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT) # Repeat is critical for wrapping layout
+
+        # Cache Shader uniform references
+        self.u_time_offset_loc = glGetUniformLocation(self.shader_program, "uTimeOffset")
+
+    def process_audio(self):
+        new_data = False
+        while not self.audio_queue.empty():
+            chunk = self.audio_queue.get()
+            chunk_len = len(chunk)
+            if chunk_len >= FFT_SIZE:
+                self.analysis_buffer[:] = chunk[-FFT_SIZE:]
+            else:
+                self.analysis_buffer[:-chunk_len] = self.analysis_buffer[chunk_len:]
+                self.analysis_buffer[-chunk_len:] = chunk
+            new_data = True
+
+        if not new_data:
+            return
+
+        # STFT pipeline execution
+        windowed = self.analysis_buffer * self.window
+        fft_res = np.fft.fft(windowed)[:self.num_freq_bins]
+        log_mags = 20 * np.log10(np.abs(fft_res) + 1e-5)
+
+        # Normalize dynamically between -65dB and -5dB
+        normalized = np.clip((log_mags - (-65.0)) / 60.0, 0.0, 1.0)
+        texture_row = (normalized * 255).astype(np.uint8)
+
+        # Inject only the latest slice into our shifting GPU memory ring buffer
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, self.current_row_idx, self.num_freq_bins, 1,
+                        GL_RED, GL_UNSIGNED_BYTE, texture_row)
+
+        self.current_row_idx = (self.current_row_idx + 1) % HISTORY_ROWS
+
+    def render(self):
+        glClearColor(0.02, 0.01, 0.05, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT)
+
+        glUseProgram(self.shader_program)
+
+        # Send streaming vertical translation float mapping directly to Vertex program
+        offset = self.current_row_idx / HISTORY_ROWS
+        glUniform1f(self.u_time_offset_loc, offset)
+
+        glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        glBindVertexArray(self.vao)
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, None)
+
+    def run(self):
+        if not glfw.init():
+            return
+
+        glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+        glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+        glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+
+        window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, "GPU Color-Mapped Spectrogram Waterfall", None, None)
+        if not window:
+            glfw.terminate()
+            return
+
+        glfw.make_context_current(window)
+        glfw.swap_interval(1) # Cap animation to VSync refresh rate
+
+        self.init_opengl()
+
+        stream = sd.OutputStream(
+            samplerate=self.sample_rate,
+            channels=self.audio_data.shape[1] if len(self.audio_data.shape) > 1 else 1,
+            callback=self.audio_callback,
+            blocksize=HOP_SIZE
+        )
+
+        with stream:
+            while not glfw.window_should_close(window):
+                glfw.poll_events()
+                self.process_audio()
+                self.render()
+                glfw.swap_buffers(window)
+
+        glfw.terminate()
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print("Usage: python colored_spectrogram.py <path_to_wav_file>")
+        sys.exit(1)
+
+    player = ColoredSpectrogramPlayer(sys.argv[1])
+    player.run()

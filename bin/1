@@ -1,0 +1,25 @@
+
+(nemo:5257): Nemo-WARNING **: 12:51:05.946: Current gtk theme is not known to have nemo support (Breeze) - checking...
+
+(nemo:5257): Nemo-WARNING **: 12:51:06.070: The theme appears to have no nemo support.  Adding some...
+ImportError: could not import gobject (error was: ModuleNotFoundError("No module named 'gi'"))
+
+** (nemo:5257): WARNING **: 12:51:06.111: pygobject initialization failed
+
+** (nemo:5257): WARNING **: 12:51:06.111: nemo_python_init_python failed
+
+(nemo:5257): Nemo-WARNING **: 12:51:06.224: Action '90_new-launcher.nemo_action' is missing dependency: cinnamon-desktop-editor
+
+(nemo:5257): Nemo-WARNING **: 12:52:33.730: Could not inhibit power management: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(nemo:5257): Nemo-WARNING **: 12:52:50.047: Could not inhibit power management: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(nemo:5257): Nemo-WARNING **: 12:53:53.872: Could not inhibit power management: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(nemo:5257): Nemo-WARNING **: 12:54:34.347: Could not inhibit power management: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+WARNING: Glycin running without sandbox.
+WARNING: Glycin running without sandbox.
+
+** (org.gnome.Evince:32500): WARNING **: 18:24:40.276: failed to get find a colord device: device id 'cups-HP_LaserJet_200_color_M251nw_641A96' does not exist
+
+** (org.gnome.Evince:32500): WARNING **: 18:25:11.427: failed to get find a colord device: device id 'cups-HP_LaserJet_200_color_M251nw_641A96' does not exist

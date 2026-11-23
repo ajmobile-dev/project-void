@@ -1,0 +1,252 @@
+#!/bin/bash
+
+if [ -z "${1}" ]
+then
+	echo "missing python-version"
+	exit 1
+fi
+
+py_version="${1}"
+_python="python${py_version}"
+_distro="`/_bin/@distro`"
+
+
+set +e
+_is_cuda="`nvidia-smi &>/dev/null && echo $?`"
+_is_cuda="$(echo $_is_cuda  | sed -e 's/^$/false/g' -e 's/0/true/g')"
+
+
+if [ "${_distro}" == "ubuntu" ]
+then
+	apt -y update
+	apt install ubuntu-drivers-common -y
+	apt list --upgradable | cut -d/ -f1 | sed -e /^Listing/d | xargs -r apt -y --allow-change-held-packages upgrade
+	apt -y autoremove
+	apt -y install python3-onnxruntime espeak-ng libpq-dev portaudio19-dev build-essential cmake* libopenblas* liblapack* libx11* \
+					libjxl-dev build-essential cmake pkg-config libx11-dev libopenblas-dev libgtk-3-dev python3-dev \
+					python3-venv python3-pip libopenblas-dev libxsimd-dev g++ gfortran \
+					libasound2-dev gcc mpv libsdl2-dev libspeexdsp-dev libavcodec-dev libavformat-dev
+	
+elif [ "${_distro}" == "fedora" ]
+then
+	dnf -y install openblas-devel xsimd-devel gcc-c++ gcc-gfortran python3-devel alsa-lib-devel \
+	               gcc SDL-* SDL2-* mpv swig speexdsp-* python3-onnxruntime python3-requests \
+	               pkgconf-pkg-config ffmpeg-free-devel
+	# NOTE: Dropped the CUDA Toolkit installer chain for Fedora because your P70 is dedicated to clean CPU AVX2 execution graphs
+else
+	echo "not supported on this distro"
+	exit 1
+fi
+
+
+
+
+clear;
+set -e
+
+rm -rf /python/.venv
+$_python -m venv /python/.venv
+source /python/.venv/bin/activate
+python --version
+pip --version
+
+
+
+
+# 1. Base Boostrappers
+/python/.venv/bin/python -m pip install --no-cache-dir --upgrade pip
+/python/.venv/bin/python -m pip install --no-cache-dir --upgrade setuptools wheel
+/python/.venv/bin/python -m pip install --no-cache-dir --upgrade pyxnat pytokens
+/python/.venv/bin/python -m pip install --no-cache-dir --no-deps pandas
+/python/.venv/bin/python -m pip install --no-cache-dir --no-deps ggml
+
+clear;
+target_arc=;
+#if [ "${_is_cuda}" == "false" ]
+#then
+	# 2. CPU-ONLY TORCH INJECTION (Stops 2.5GB CUDA packages from hijacking your environment)
+	echo "[*] Injecting CPU-only Torch arrays optimized for Intel AVX2..."
+	target_arc="https://download.pytorch.org/whl/cpu"
+#else
+	#echo "[*] Injecting CUDA-only Torch arrays"
+	#target_arc="https://download.pytorch.org/whl/cu130"
+#fi
+sleep 5
+/python/.venv/bin/python -m pip install --no-cache-dir torch torchaudio torchvision --index-url "${target_arc}"
+
+
+# 3. Core Workspace Manifest File Load
+/python/.venv/bin/python -m pip install -r /python/bin/_new_venv_reqs
+clear;
+# 4. Supplemental Utilities Layout
+/python/.venv/bin/python -m pip install --no-cache-dir git+https://github.com/KoljaB/RealtimeSTT
+/python/.venv/bin/python -m pip install --no-cache-dir git+https://github.com/kyutai-labs/pocket-tts
+/python/.venv/bin/python -m pip install --no-cache-dir git+https://github.com/huggingface/transformers.git
+#/python/.venv/bin/python -m pip install --no-cache-dir git+https://github.com/dscripka/openWakeWord
+
+
+
+/python/.venv/bin/python -m pip install --no-cache-dir "RealtimeSTT[all]"
+
+clear;
+
+/python/.venv/bin/python -m pip install --no-cache-dir -U nipype gguf speechbrain speechrecognition pyqt6 pyro5 pytest peft opencv-python opencv_python_headless sounddevice numpy
+
+[ "${_distro}" == "fedora" ] && /python/.venv/bin/python -m pip install --no-cache-dir speexdsp
+[ "${_distro}" == "fedora" ] && /python/.venv/bin/python -m pip install --no-cache-dir --upgrade charset-normalizer html5lib python-debian mechanize
+
+# 5. Core Llama-cpp Python Extension
+/python/.venv/bin/python -m pip install --no-cache-dir --upgrade llama-cpp-python
+
+
+clear;
+# Ensure you have the huggingface-hub library installed
+
+if [[ ! -v _LLAMA_CPP_LIB ]]
+then
+	echo "environment variable _LLAMA_CPP_LIB is not set!"
+	exit 1
+fi
+
+rm -rf "${_LLAMA_CPP_LIB}"
+
+if [ ! -d "${_LLAMA_CPP_LIB}" ]
+then
+	clear
+	cd /python
+	rm -rf llama.cpp
+	git clone https://github.com/ggml-org/llama.cpp
+	cd llama.cpp
+	
+	/python/.venv/bin/python -m pip install -r requirements.txt
+	
+	#if [ "${_is_cuda}" == "false" ]
+	#then
+		# Build flags tuned for your P70 Skylake Architecture (-march=native)
+		cmake -B build \
+		  -DCMAKE_BUILD_TYPE=Release \
+		  -DBUILD_SHARED_LIBS=ON \
+		  -DLLAMA_BUILD_EXAMPLES=ON \
+		  -DLLAMA_BUILD_SERVER=ON \
+		  -DLLAMA_BUILD_TESTS=OFF \
+		  -DLLAMA_CURL=ON \
+		  -DLLAMA_LLAVA=ON \
+		  -DLLAMA_LOG_DISABLE=ON \
+		  -DGGML_LOG_DISABLE=ON \
+		  -DCMAKE_C_FLAGS="-O3 -march=native -mtune=native" \
+		  -DCMAKE_CXX_FLAGS="-O3 -march=native -mtune=native"
+
+		cmake --build build --config Release -j $(nproc 2>/dev/null || echo 4)
+	#else
+		#clear;
+		#echo "building llama_cpp for cuda..."
+		#sleep 60
+		#export PATH=/usr/local/cuda/bin:$PATH
+		#export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
+
+		## 2. Tell CMake and PyPI explicitly where the NVCC executable resides
+		#export CUDACXX=/usr/local/cuda/bin/nvcc
+		#export CUDA_HOME=/usr/local/cuda
+
+		## 3. Set your target architectural flags
+		#export FORCE_CMAKE=1
+		#export CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=90 -DGGML_CUDA_FORCE_MMQ=on"
+
+		#export GGML_CUDA=1
+		#export FORCE_CMAKE=1
+		#export CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=90 -DGGML_CUDA_FORCE_MMQ=on"
+		## Build flags tuned for your P70 Skylake Architecture (-march=native)
+		#cmake -B build \
+		  #-DCMAKE_BUILD_TYPE=Release \
+		  #-DBUILD_SHARED_LIBS=ON \
+		  #-DLLAMA_BUILD_EXAMPLES=ON \
+		  #-DLLAMA_BUILD_SERVER=ON \
+		  #-DLLAMA_BUILD_TESTS=OFF \
+		  #-DLLAMA_CURL=ON \
+		  #-DLLAMA_LLAVA=ON \
+		  #-DLLAMA_LOG_DISABLE=ON \
+		  #-DGGML_LOG_DISABLE=ON \
+		  #-DGGML_CUDA=ON \
+		  #-DCMAKE_CUDA_ARCHITECTURES=89 \
+		  #-DGGML_CUDA_FORCE_MMQ=ON \
+		  #-DCMAKE_C_FLAGS="-O3 -march=native -mtune=native" \
+		  #-DCMAKE_CXX_FLAGS="-O3 -march=native -mtune=native"
+
+		#cmake --build build --config Release -j $(nproc 2>/dev/null || echo 4)
+	
+	
+	
+	#fi
+
+	rm -rf /python/llama_cpp_libs
+	rsync -aAxXr ./build/* /python/llama_cpp_libs
+fi
+
+
+/python/.venv/bin/python -m pip install --upgrade diffusers litellm sentence-transformers instructor tensorflow
+/python/.venv/bin/python -m pip install --upgrade transformers torchvision
+
+
+# 1. Clean out the broken AMX wheel build entirely
+#pip uninstall llama-cpp-python -y
+
+# 2. Clear out the pip download cache to prevent it from auto-reusing the bad build
+/python/.venv/bin/python -m pip cache purge
+
+
+
+# 3. Recompile the framework from source, pointing it directly to your NVIDIA runtime paths
+#CUDACXX=/usr/local/cuda/bin/nvcc \
+#CMAKE_ARGS="-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=all-major" \
+#FORCE_CMAKE=1 \
+#/python/.venv/bin/python -m pip install llama-cpp-python --no-cache-dir --force-reinstall --verbose
+#/python/.venv/bin/python -m pip install opencv-python-headless
+
+
+# 2. Reinstall proper environment prerequisites
+/python/.venv/bin/python -m pip install "setuptools<81" wheel
+/python/.venv/bin/python -m pip install --no-cache-dir git+https://github.com/ageitgey/face_recognition_models
+/python/.venv/bin/python -m pip install face_recognition
+
+# 3. Reinstall face_recognition
+
+# 6. Secondary Model Utilities
+#cd /python
+#rm -rf Pocket-TTS-Spokenword
+#git clone https://github.com/danneauxs/Pocket-TTS-Spokenword
+#pip install --no-cache git+https://github.com/danneauxs/Pocket-TTS-Spokenword
+
+#sed -i '1i import typing' /python/_venv3.12/lib64/python3.12/site-packages/kernels/deps.py
+#sed -i 's/import_name: str | None/import_name: typing.Optional[str]/g' /python/_venv3.12/lib64/python3.12/site-packages/kernels/deps.py
+
+# 7. FINAL ENVIRONMENT ANCHORING (Enforces the exact match layout to stop OpenVINO ImportErrors)
+#echo "[*] Running final dependency lock..."
+#pip install --no-cache-dir --force-reinstall optimum-intel "kernels>=0.14.1,<0.15" "scipy==1.17.1" huggingface_hub --upgrade
+#pip install --upgrade protobuf
+#pip install --no-cache-dir "transformers==5.5.4"
+#pip install --no-cache-dir "huggingface_hub>=1.5.0,<2.0" --force-reinstall
+#pip install --upgrade diffusers litellm sentence-transformers instructor tensorflow
+#pip install --upgrade transformers 
+# 2. Force the C/C++ compiler to target your physical CPU feature flags exactly
+##export CFLAGS="-march=native -O3"
+#export CXXFLAGS="-march=native -O3"
+
+# 3. Reinstall directly from the repository source line
+#pip install git+https://github.com/femelo/py-qwen3-tts-cpp --no-cache-dir --no-binary :all:
+
+#pip install kokoro-onnx soundfile arrays
+
+#pip install -U torch
+
+# Clone the base community engine repository
+#git clone https://github.com/Ashish-Patnaik/kokoclone.git
+#cd kokoclone
+
+# Install core parsing dependencies (Torch/Audio handles vector extraction for Kanade)
+#pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+#pip install -r requirements.txt
+
+#pip install --no-cache-dir kokoro
+#pip install --no-cache-dir inno-kokoro
+systemctl daemon-reload
+echo "[+] Environment installation completed successfully with CPU vector targets."

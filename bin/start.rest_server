@@ -1,0 +1,9 @@
+#!/bin/bash
+
+set -e
+
+cd `dirname $0`
+pwd
+source /etc/profile.d/ajmobile_env.sh
+source /python/.venv/bin/activate
+python -m uvicorn rest_server:app --reload

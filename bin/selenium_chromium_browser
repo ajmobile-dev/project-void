@@ -1,0 +1,4 @@
+#!/bin/bash
+
+echo "${@}"
+chromium-browser --no-sandbox --disable-infobars =./root.ajmobile@gmail.com_chrome_cache "${@}"

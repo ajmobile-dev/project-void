@@ -1,0 +1,48 @@
+#!/usr/bin/env python
+import sys
+
+from _shell import *
+
+
+
+on_sound="/python/sound-effects/login.wav"
+off_sound="/python/sound-effects/logout.wav"
+
+wav_files:list[str]=list_files_sorted("/usr","wav")
+
+
+argumentParser.add_argument("-o", "--save_as", type=str, default=None , help="target output file to save as")
+argumentParser.add_argument("-d", "--duration", type=float, default=5.0, help="duration")
+
+try:
+    args = argumentParser.parse_args()
+    if args.save_as is not None and not args.save_as.endswith(".wav"):
+        args.save_as = f"{args.save_as}.wav"
+except Exception as e:
+    print(f"Error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+from microphone import*
+#from voice_service import VoiceService
+
+
+#with supress_messaging(): voice_id:VoiceService = VoiceService()
+clear_console()
+print("recording starting in", end=" ")
+countdown=3
+for i in range(countdown):
+    print(f"{countdown}", end=" " )
+    countdown-=1
+    time.sleep(1)
+
+print("...")
+
+print("speak.")
+play_wav_audio(on_sound)
+filepath = record_voice_id(duration=args.duration, save_as=args.save_as)
+play_wav_audio(off_sound)
+print(f"saved_as:{filepath}")
+play_wav_audio(filepath)
+
+
+sys.exit(0)

@@ -1,0 +1,7 @@
+#!/bin/bash
+
+
+[ -z ${@} ] && echo "usage:$(basename $0) package_name" && exit 1;
+pip install "${@}"
+[ "${?}" -eq 0 ] && echo "${@}" >> /python/bin/_new_venv_reqs
+sort -u -o /python/bin/_new_venv_reqs /python/bin/_new_venv_reqs

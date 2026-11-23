@@ -1,0 +1,16 @@
+{
+  "hidden_size": 1024,
+  "injection_layer": 5,
+  "emotions": [
+    "angry",
+    "disgust",
+    "fear",
+    "happy",
+    "neutral",
+    "sad"
+  ],
+  "model_base": "pocket-tts",
+  "training_data": "CREMA-D gender-balanced 100/gender/emotion",
+  "vector_norm": "unit normalized",
+  "train_device": "cuda"
+}

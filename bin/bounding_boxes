@@ -1,0 +1,53 @@
+#!/usr/bin/env python
+import cv2
+import face_recognition
+
+
+def label_faces_in_image(known_image_path, known_name, target_image_path, output_path):
+    # 1. Load the known baseline image and encode the face features
+    known_image = face_recognition.load_image_file(known_image_path)
+    # Get the 128-dimension face encoding for the reference person
+    known_encodings = face_recognition.face_encodings(known_image)
+
+    if not known_encodings:
+        print("No faces found in the reference image.")
+        return
+
+    reference_encoding = known_encodings[0]
+
+    # 2. Load the main digital image where you want to search
+    target_image = cv2.imread(target_image_path)
+    # Convert from BGR (OpenCV default) to RGB (face_recognition requirement)
+    rgb_target_image = cv2.cvtColor(target_image, cv2.COLOR_BGR2RGB)
+
+    # 3. Detect all face locations and calculate their encodings in the target image
+    face_locations = face_recognition.face_locations(rgb_target_image, model="hog")  # use "cnn" for GPU execution
+    face_encodings = face_recognition.face_encodings(rgb_target_image, face_locations)
+
+    # 4. Iterate through found faces and match with the reference profile
+    for (top, right, bottom, left), face_encoding in zip(face_locations, face_encodings):
+        # Compare target face against reference face (tolerance lower = stricter)
+        matches = face_recognition.compare_faces([reference_encoding], face_encoding, tolerance=0.6)
+        name = "Unknown"
+
+        if True in matches:
+            name = known_name
+
+        # 5. Draw the bounding box around the detected face
+        # Parameters: (image, top-left-coords, bottom-right-coords, color_BGR, thickness)
+        cv2.rectangle(target_image, (left, top), (right, bottom), (0, 255, 0), 3)
+
+        # Draw a solid background banner for the name text label
+        cv2.rectangle(target_image, (left, bottom - 35), (right, bottom), (0, 255, 0), cv2.FILLED)
+
+        # Render the text string label onto the visual frame
+        font = cv2.FONT_HERSHEY_DUPLEX
+        cv2.putText(target_image, name, (left + 6, bottom - 6), font, 0.8, (255, 255, 255), 1)
+
+    # Save the processed image to your machine
+    cv2.imwrite(output_path, target_image)
+    print(file_name_output := f"Labeled image saved successfully as {output_path}")
+
+# Example Usage execution
+label_faces_in_image("id.jpeg", "Bradley Cooper", "labeled_selfie.jpg","oscars_selfie.jpg")
+

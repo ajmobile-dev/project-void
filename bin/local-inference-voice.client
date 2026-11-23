@@ -1,0 +1,101 @@
+#!/usr/bin/env python
+
+import sys
+import _shell
+import voice_input
+from _audio import play_audio_soundcard
+from file_utils import *
+from timing_utils import *
+from text2speech import *
+from emotts import EmoTTS
+import torch
+from transformers import pipeline
+
+voice_mod_name_file="/python/documents/voice_mod_name.txt"
+mkdir(str(Path(voice_mod_name_file).parent.resolve()))
+print("cosette",file=open(voice_mod_name_file,"w"))
+
+voice = open(voice_mod_name_file,"r").read().strip()
+
+
+
+try: model_id = sys.argv[1]
+except: model_id = None
+
+
+
+
+
+
+
+debug:bool = 1==1
+
+def printTotalRuntime(start,_message=None):
+    end = time.time()
+    minutes, seconds = divmod((end - start), 60)
+    if _message: message = f"{_message} completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    else: message = f"completed in {int(minutes)} minutes, {int(seconds)} seconds"
+    print(message)
+
+
+generator = pipeline(
+    "text-generation",
+    model=model_id,
+    device_map="auto",
+    torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+)
+tts = EmoTTS( weights="/python/_custom_libs/SouraTTS.pt", meta="/python/_custom_libs/SouraTTS.json")
+
+_uri=sys.argv[1]
+print(_uri)
+
+memory:list[str] = []
+
+date_formats = ["%-I:%M %p on %B %d, %Y","%I:%M:%S %p"]
+
+date_format = date_formats[0]
+
+
+def getTime():
+    _time =  time.strftime(date_format, time.localtime(time.time()))
+    return re.sub(r"\b0", "", _time, count=1)
+
+
+def createMessage(question:str):
+    global memory
+    _logged_conversation:str = "\t"+ ("\n\t".join(memory))
+    _time_ = getTime()
+    system_instruction_content = open("/python/documents/instruction_template.txt","r").read()
+    system_instruction_content = system_instruction_content.replace("@_logged_conversation",_logged_conversation).replace("@_time",_time_)
+
+    return [
+        {"role": "system","content": system_instruction_content},
+        {"role": "user","content": question}
+    ]
+
+_shell.clear_console()
+
+
+try:
+    while True:
+        user_input = voice_input.get_user_input()
+
+        if "exit" in user_input.strip().lower():
+            break
+
+        message = createMessage(user_input)
+        voice = open(voice_mod_name_file,"r").read().strip()
+
+        response = generator(message,max_new_tokens=100,do_sample=True,temperature=0.05,top_p=0.9)[0]["generated_text"][-1]["content"]
+        _tensor, sample_rate = tts.to_speech(response,voice)
+        #_tensor = to_robotic_voice(_tensor, sample_rate)
+        play_audio_soundcard(_tensor, sample_rate)
+        memory.append(f'at {getTime()} user said:"{user_input}"')
+        memory.append(f'at {getTime()} you said:"{response}"')
+except Exception as e:
+    raise e
+
+
+
+
+sys.exit(0)

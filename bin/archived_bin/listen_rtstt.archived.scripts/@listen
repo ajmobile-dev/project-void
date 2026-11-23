@@ -1,0 +1,120 @@
+#!/usr/bin/env python
+
+import io
+import time
+from contextlib import contextmanager
+from scipy.io.wavfile import read
+from file_utils import *
+from core_functions import *
+from _audio import *
+from text2speech import *
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+is_cuda = torch.cuda.is_available()
+is_cpu = not is_cuda
+
+clear_console()
+yes_sir = "Yes, Sir?"
+chime_wav = "/python/generated_sounds/8_stereo_output_14.wav"
+sample_rate, sound_bytes = read(chime_wav)
+
+_wake_words:str = "jarvis, computer"
+models=["tiny.en","base.en","medium.en","large.en"]
+model = models[0]
+
+
+@contextmanager
+def ignore_stderr_2():
+    try:
+        yield
+    finally:
+        pass
+
+
+@contextmanager
+def ignore_stderr():
+
+    # Keep a duplicate of the original stderr
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    old_stderr = os.dup(sys.stderr.fileno())
+
+    # Redirect stderr to /dev/null
+    os.dup2(devnull, sys.stderr.fileno())
+    os.close(devnull)
+
+    try:
+        yield
+    finally:
+        # Restore original stderr
+        os.dup2(old_stderr, sys.stderr.fileno())
+        os.close(old_stderr)
+
+
+import os
+from RealtimeSTT import AudioToTextRecorder
+
+def main():
+    # 1. Define callbacks to handle text streaming
+    def on_realtime_update(text): print(f"\rReal-time: {text}", end="", flush=True)
+    print("initializing realtimestt engine...")
+    with ignore_stderr_2():
+        def custom_detection_start():
+            print("\nsystem>> listening ...")
+
+        def custom_detected():
+            print("\nsystem>> summoned !")
+            recorder.stop()
+            _tensor, sample_rate = to_speech("alba", yes_sir)
+            _tensor = librosa.effects.pitch_shift(_tensor, sr=tts_model.sample_rate, bins_per_octave=36, n_steps=-2)
+            time.sleep(0.25)
+            recorder.wakeup()
+            play_audio_soundcard(_tensor, sample_rate)
+
+
+        def custom_timeout():
+            print("\nsystem>> timeout reached. no speech detected after wake word.")
+
+        def custom_detection_end():
+            print("\nsystem>> stopped looking for wake words.")
+
+
+        recorder = AudioToTextRecorder(
+            #input_device_index=None,           # System default microphone
+            #enable_realtime_transcription=True, # Continuously stream partials
+            #realtime_processing_pause=0.1,     # Latency interval in seconds
+            #on_realtime_transcription_update=on_realtime_update,
+            wake_words=_wake_words,          # Activates recording only AFTER hearing this keyword
+            wake_words_sensitivity=0.6,   # Adjust keyword detection sensitivity
+            wakeword_backend="pvporcupine",        # or
+            #wake_word_timeout=6.0,                 # Wait time for voice after activation
+            on_wakeword_detection_start=custom_detection_start,
+            on_wakeword_detected=custom_detected,
+            #on_wakeword_timeout=custom_timeout,
+            on_wakeword_detection_end=custom_detection_end,
+            spinner=True,                      # Disable terminal loading spinner
+            #transcription_engine="faster_whisper",
+            model=model,
+            #device=device,            # Options: "cuda" or "cpu"
+            compute_type= "float32" if is_cpu else "float16",   # Use "int8" or "float32" if running on CPU
+            language="en",            # Hardlock the pipeline to English
+            use_microphone=True,
+            min_length_of_recording=1,       # Minimum seconds of audio required
+            post_speech_silence_duration=0.75,  # Seconds of silence to end recording
+            min_gap_between_recordings=3
+        )
+
+    print(f"{recorder.wake_words_sensitivity=}", "\n>>system ready.")
+    try:
+        while True:
+            final_text = recorder.text()
+            print(final_text)
+    except KeyboardInterrupt:
+        print("\nShutting down transcription environment...")
+    finally:
+        # Cleanly release microphone and audio threads
+        recorder.shutdown()
+
+if __name__ == "__main__":
+    # Optional: Suppress toxic token warnings from underlying Hugging Face transformers
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    main()
