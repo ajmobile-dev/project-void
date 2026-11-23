@@ -323,7 +323,7 @@ class Gemma4Server:
         "<end_of_turn>",
     ]
 
-    # Common abbreviations so sentence streaming never cuts Kokoro TTS mid-sentence
+    # Common abbreviations so sentence streaming never cuts TTS mid-sentence
     _ABBREVIATIONS = {
         "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.",
         "etc.", "e.g.", "i.e.", "fig.", "inc.", "ltd.", "co.", "corp.",
@@ -1078,7 +1078,7 @@ class Gemma4Server:
     ) -> Generator[str, None, None]:
         """
         Pyro5 streaming generator that wraps `stream_inference` in an abbreviation-aware
-        sentence boundary buffer for low-latency Kokoro TTS synthesis.
+        sentence boundary buffer for low-latency TTS synthesis.
         Yields complete sentences as soon as boundary punctuation is detected.
         """
         buffer = ""
@@ -1127,7 +1127,7 @@ class Gemma4Server:
         """
         Unified Pyro5 streaming generator that yields BOTH:
         - `{"type": "token", "text": delta}` immediately for the OpenGL UI console
-        - `{"type": "sentence", "text": sentence}` on sentence boundaries for Kokoro TTS
+        - `{"type": "sentence", "text": sentence}` on sentence boundaries for TTS
         """
         buffer = ""
         token_gen = self.stream_inference(

@@ -234,19 +234,6 @@ fi
 # 3. Reinstall directly from the repository source line
 #pip install git+https://github.com/femelo/py-qwen3-tts-cpp --no-cache-dir --no-binary :all:
 
-#pip install kokoro-onnx soundfile arrays
-
 #pip install -U torch
-
-# Clone the base community engine repository
-#git clone https://github.com/Ashish-Patnaik/kokoclone.git
-#cd kokoclone
-
-# Install core parsing dependencies (Torch/Audio handles vector extraction for Kanade)
-#pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-#pip install -r requirements.txt
-
-#pip install --no-cache-dir kokoro
-#pip install --no-cache-dir inno-kokoro
 systemctl daemon-reload
 echo "[+] Environment installation completed successfully with CPU vector targets."

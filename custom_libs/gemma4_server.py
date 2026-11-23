@@ -373,7 +373,7 @@ class Gemma4Server:
         "<end_of_turn>",
     ]
 
-    # Common abbreviations so sentence streaming never cuts Kokoro TTS mid-sentence
+    # Common abbreviations so sentence streaming never cuts TTS mid-sentence
     _ABBREVIATIONS = {
         "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.",
         "etc.", "e.g.", "i.e.", "fig.", "inc.", "ltd.", "co.", "corp.",

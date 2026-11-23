@@ -1092,7 +1092,7 @@ class Gemma4Server:
     ) -> Generator[str, None, None]:
         """
         Pyro5 streaming generator that wraps `stream_inference` in an abbreviation-aware
-        sentence boundary buffer for low-latency Kokoro TTS synthesis.
+        sentence boundary buffer for low-latency TTS synthesis.
         Yields complete sentences as soon as boundary punctuation is detected.
         """
         buffer = ""
@@ -1141,7 +1141,7 @@ class Gemma4Server:
         """
         Unified Pyro5 streaming generator that yields BOTH:
         - `{"type": "token", "text": delta}` immediately for the OpenGL UI console
-        - `{"type": "sentence", "text": sentence}` on sentence boundaries for Kokoro TTS
+        - `{"type": "sentence", "text": sentence}` on sentence boundaries for TTS
         """
         buffer = ""
         token_gen = self.stream_inference(
