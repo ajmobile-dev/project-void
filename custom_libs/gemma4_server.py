@@ -1881,7 +1881,7 @@ if __name__ == "__main__":
 
         _inference_time = time.time()
         for sentence in model.stream_sentence_inference(payload, args.max_new_tokens):
-            print(sentence, end="", flush=True)
+            print(sentence, end=" ", flush=True)
         print()
         print("inference completed in", getTotalRuntime(_inference_time))
 
