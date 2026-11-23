@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from delores_paths import document
 import sys
 
 from inference_utils import llm_session_payload_message, llm_session_payload
@@ -126,7 +127,7 @@ class IntelOptimizedModel:
 
 if __name__ == "__main__":
 
-    instruction_xml_path:str="/python/workspace/documents/system-instructions.xml"
+    instruction_xml_path:str=document("system-instructions.xml")
     from _shell import *
 
     try: __gguf_file:str=sys.argv[1]
@@ -154,11 +155,11 @@ if __name__ == "__main__":
     print(__gguf_file+"\n__________________________________________________________________________________________________________")
 
     payload: llm_session_payload = llm_session_payload()
-    for instruction in open("/python/documents/core_instructions.txt").read().splitlines():
+    for instruction in open(document("core_instructions.txt")).read().splitlines():
         payload.add_core_instruction(instruction)
     payload.add_core_instruction(f"Your name is {__ai_name}.")
 
-    for user_input in list(map(lambda s: re.sub(r"\.+$",".",s.replace("@_name",__ai_name))  .strip() ,open("/python/documents/disfluent_statements.txt","r").readlines())):
+    for user_input in list(map(lambda s: re.sub(r"\.+$",".",s.replace("@_name",__ai_name))  .strip() ,open(document("disfluent_statements.txt"),"r").readlines())):
         messages = IntelOptimizedModel.toChatCompletionMessage(user_input=user_input, instructions=system_instructions)
         start = time.time()
 

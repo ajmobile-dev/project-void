@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 import torch
 context_window_size:int=128_000
 
@@ -17,7 +18,7 @@ log_callback = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_vo
 llama_cpp.llama_log_set(log_callback, ctypes.c_void_p())
 #################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################
 
-classify_instructions_path="/python/workspace/documents/statement_type_classifier.instructions"
+classify_instructions_path=document("statement_type_classifier.instructions")
 
 
 

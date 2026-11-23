@@ -1,3 +1,4 @@
+from delores_paths import document
 import json
 import sys
 import time
@@ -14,9 +15,9 @@ from _llama_cpp_utils import *
 
 
 tasks:list=["text-generation","image-text-to-text"]
-default_instruction_path = "/python/documents/instruction_template.txt"
-datetime_information_template = "/python/documents/datetime_information_template.xml"
-default_personality_profile = "/python/documents/personality_profile_emotional.xml"
+default_instruction_path = document("instruction_template.txt")
+datetime_information_template = document("datetime_information_template.xml")
+default_personality_profile = document("personality_profile_emotional.xml")
 _system_memory_:list[str] = []
 
 import difflib
@@ -284,7 +285,7 @@ def store_in_system_memory(entry:str):
 
 def unfiltered_instruction(question: str, name: str, max_new_tokens: int = 125, _context="",
                                        _additional_information: str = ""):
-    system_instruction_content = open("/python/documents/unfiltered_v1.xml", "r").read()
+    system_instruction_content = open(document("unfiltered_v1.xml"), "r").read()
 
 
     timestamp_ms:str = str(time.time_ns() // 1_000_000)
@@ -302,7 +303,7 @@ def unfiltered_instruction(question: str, name: str, max_new_tokens: int = 125, 
 conversation_history:list[str]=[]
 def create_xmlcore_instruction_message(question: str, name:str, max_new_tokens:int=75,_context="", _additional_information:str=""):
 
-     system_instruction_content = open("/python/documents/instruction_templatev2.xml", "r").read()
+     system_instruction_content = open(document("instruction_templatev2.xml"), "r").read()
      _system_memory_.append(_context)
      _system_memory: str = ("\n".join(_system_memory_))
 

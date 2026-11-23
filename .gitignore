@@ -1,0 +1,14 @@
+# Local data kept out of the repo (instructions, personas, word lists, credentials).
+# Code reads these via custom_libs/delores_paths.py (DELORES_DOCUMENTS_DIR).
+documents/
+
+# Credentials
+*.key
+*.pem
+*auth*.json
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc

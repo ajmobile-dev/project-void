@@ -29,6 +29,7 @@ Code Submission: DO NOT RENDER YOUR SOLUTION TO THE PAGE. It's WAAAY to mych tex
 
 
 
+from delores_paths import document
 import sys
 from webcam_discovery import get_webcams
 from _webcam_utils import stream
@@ -102,7 +103,7 @@ def get_named_instructions_for(ai_name: str, instruction_path: str | Path) -> li
     return system_instruction(_s)
 
 filter_system = AudioEchoFilter(similarity_threshold=0.8)
-name_detector_instructions_path: str = "/python/documents/name_detector_consice.json"
+name_detector_instructions_path: str = document("name_detector_consice.json")
 name_detector_instructions = _load_instructions(name_detector_instructions_path)
 name_detector_instructions.setdefault("target_name", args.voice)
 name_detector_instructions = system_instruction(name_detector_instructions)

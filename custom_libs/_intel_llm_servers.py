@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 from inference_utils import *
 
 context_window_size: int = 128_000
-classify_instructions_path = "/python/workspace/documents/statement_type_classifier.instructions"
+classify_instructions_path = document("statement_type_classifier.instructions")
 
 
 #################--DISABLES-LLAMA.CPP.ANNOYING.LOGGING--###################################################################

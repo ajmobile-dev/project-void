@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 from string_utils import *
 from realtimestt_params import *
 from _shell import *
@@ -78,7 +79,7 @@ def notempty(text)->bool:
 
 def process(text):
     if notempty(text):
-        keyword: str = open("/python/documents/keywords.list").read().lower().strip()
+        keyword: str = open(document("keywords.list")).read().lower().strip()
         keword_index:int = find_index_of(keyword,text)
         if keword_index < 0:
             print(f"ignore: {text}")
@@ -94,7 +95,7 @@ def process_text(text):
         if remove_punctuations(text).lower().strip() == "exit":
             print("terminated session.")
             os._exit(0)
-        keyword: str = open("/python/documents/keywords.list").read().lower().strip()
+        keyword: str = open(document("keywords.list")).read().lower().strip()
         keword_index:int = find_index_of(keyword,text)
         if keword_index < 0:
             print(f"ignore: {text}")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 MAX_N_CTX_SIZE:int = 128_000
+from delores_paths import document
 from _shell import *
 import argparse, sys
 try:
@@ -157,7 +158,7 @@ class IntelOptimizedModel:
 
 if __name__ == "__main__":
 
-    instruction_xml_path:str="/python/documents/system-instructions.xml"
+    instruction_xml_path:str=document("system-instructions.xml")
     from _shell import *
 
     _model: IntelOptimizedModel = IntelOptimizedModel(gguf_path=args.gguf_file, use_amx=args.use_amx, use_idp=args.use_idp, n_ctx=args.n_ctx)
@@ -172,7 +173,7 @@ if __name__ == "__main__":
     loop_count:int=0
     temp:list[str]=[]
     print(args.gguf_file+"\n__________________________________________________________________________________________________________")
-    _statements:list[str] = open("/python/documents/disfluent_statements.txt","r").read().splitlines()
+    _statements:list[str] = open(document("disfluent_statements.txt"),"r").read().splitlines()
     for user_input in list(map(lambda s: s.replace("@_name",args.ai_name).strip() ,_statements)):
         loop_count+=1
         #print(len(_statements) - loop_count)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 import sys
 import _shell
 import voice_input
@@ -11,7 +12,7 @@ from emotts import EmoTTS
 import torch
 from transformers import pipeline
 
-voice_mod_name_file="/python/documents/voice_mod_name.txt"
+voice_mod_name_file=document("voice_mod_name.txt")
 mkdir(str(Path(voice_mod_name_file).parent.resolve()))
 print("cosette",file=open(voice_mod_name_file,"w"))
 
@@ -65,7 +66,7 @@ def createMessage(question:str):
     global memory
     _logged_conversation:str = "\t"+ ("\n\t".join(memory))
     _time_ = getTime()
-    system_instruction_content = open("/python/documents/instruction_template.txt","r").read()
+    system_instruction_content = open(document("instruction_template.txt"),"r").read()
     system_instruction_content = system_instruction_content.replace("@_logged_conversation",_logged_conversation).replace("@_time",_time_)
 
     return [
