@@ -253,3 +253,11 @@ Run `voice_runs/e4b` (QLoRA, lr 2e-4): early-stopped at step 175 (9.3 min), peak
 1. `build_voice_dataset.py --val-recordings` (added): validation from whole recordings, ideally another session. It prints a note when validation has to borrow from the training recordings.
 2. More sessions: record day 3 (about 5 minutes: quiet, TV, far). Then train on the day-1 recordings plus some of day 2, validate on another day-2 recording, and test on day 3.
 3. E4B retry with lr 1e-4 once 1 and 2 are in place.
+
+## Status at end of sprint (2026-11-24)
+
+- `voice_models/e2b-andy/` (commit `1be54a2`): the current voice-ID adapter, with the 600 negatives.
+- `bin/steve-voiceid-pipeline.sh`: the whole process in one run, with a quality gate. Not yet run for real; Andy tests the adapter locally first.
+- Lessons learned: [2026-11-24-lessons-learned.md](2026-11-24-lessons-learned.md).
+- Next: local test of the adapter, day-3 recordings, mic-recorded negatives, GGUF conversion and a llama-server check, the voice-ID service, then disk downsizing and an AMI of node-1 (Sam).
+
