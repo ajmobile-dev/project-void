@@ -21,7 +21,7 @@ Examples (run with the training venv, which has `datasets`):
   python bin/stream_voice_negatives.py --repo facebook/voxpopuli --config en --split train \
       --num-clips 400 --out voice_training/negatives/voxpopuli
   python bin/stream_voice_negatives.py --repo openslr/librispeech_asr --config clean --split train.100 \
-      --num-clips 200 --buffer-size 10000 --out voice_training/negatives/librispeech
+      --num-clips 200 --out voice_training/negatives/librispeech
 
 Then pass both folders to bin/build_voice_dataset.py --negatives. The builder splits
 negatives by speaker, so test speakers never appear in training. --exclude-speakers
@@ -154,8 +154,10 @@ def parse_args():
     ap.add_argument("--max-sec", type=float, default=15.0, help="Longer clips are fine: the builder windows them")
     ap.add_argument("--exclude-speakers", type=Path, default=None, help="speakers.txt from another run")
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--buffer-size", type=int, default=5000,
-                    help="Shuffle buffer. Datasets stored sorted by speaker (LibriSpeech) need a large one")
+    ap.add_argument("--buffer-size", type=int, default=300,
+                    help="Shuffle buffer in rows. It holds raw audio in one Arrow array, which fails past 2 GB "
+                         "('offset overflow'), so keep rows x row size well under that. Speaker variety comes "
+                         "mostly from the shuffled file order and --per-speaker, not from the buffer.")
     ap.add_argument("--max-inspect", type=int, default=200000, help="Give up after this many rows (0 = no limit)")
     ap.add_argument("--tag", default=None, help="Short name in file names and speaker IDs (default: from --repo)")
     args = ap.parse_args()
@@ -178,9 +180,19 @@ def main():
     print(json.dumps(stats, indent=2))
     if stats["saved"] < args.num_clips:
         print(f"[warn] saved {stats['saved']} of {args.num_clips}; see 'skipped' above")
-    sys.stdout.flush()
-    os._exit(0)  # avoid the streaming threads' crash at interpreter shutdown
 
 
 if __name__ == "__main__":
-    main()
+    # os._exit avoids a crash in the streaming threads at interpreter shutdown, also after an error.
+    code = 0
+    try:
+        main()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        code = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
