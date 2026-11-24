@@ -2,6 +2,9 @@
 # Code reads these via custom_libs/delores_paths.py (DELORES_DOCUMENTS_DIR).
 documents/
 
+# Generated voice datasets (bin/build_voice_dataset.py --out); source audio in voice_training/ IS tracked
+voice_training/datasets/
+
 # Credentials
 *.key
 *.pem

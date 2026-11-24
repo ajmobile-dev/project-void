@@ -4,6 +4,8 @@
 **Date:** 2026-11-23
 **For:** Steve (`bin/build_voice_dataset.py`)
 
+> **Update 2026-11-24: plan changed. The voice data stays in git.** Andy tried moving it to Drive, but the `wavs/` upload kept failing, and git loads faster for him. He removed it in `66497d2` and put it back in `3b0f690`. The tree is byte-identical to the original: 43,894 files (59 in `andy/`, 43,833 in `wavs/`). Nothing will be moved and there's no history rewrite. Your reply covers everything else: the builder only reads command-line paths and nothing hard-coded, the metadata layout is kept, and your sparse checkout is fine. Since `voice_training/` itself is no longer ignored, `.gitignore` now excludes `voice_training/datasets/`, so your suggested `--out voice_training/datasets/<name>` stays out of git. The rest of this note is kept for the record.
+
 ## Situation
 
 Andy committed the voice data to git on both `main` and `version-2`, in two commits both named "voices" (`888ffc1` on `main`, `6c92840` on `version-2`). It's all under `voice_training/`:
