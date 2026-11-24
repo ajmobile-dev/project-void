@@ -1,0 +1,23 @@
+{
+  "base_model": "google/gemma-4-e2b-it",
+  "qlora": false,
+  "fp32_compute": false,
+  "dataset": "voice_training/datasets/andy",
+  "train_rows": 1152,
+  "val_rows": 24,
+  "steps": 150,
+  "train_loss": 0.327800549656143,
+  "eval": {
+    "eval_loss": 3.480323721305467e-05,
+    "eval_runtime": 2.7501,
+    "eval_samples_per_second": 8.727,
+    "eval_steps_per_second": 1.091,
+    "epoch": 1.0416666666666667,
+    "peak_vram_gb": 10.47
+  },
+  "minutes": 4.8,
+  "peak_vram_gb": 10.47,
+  "lr": 0.0001,
+  "lora_r": 16,
+  "batch": 8
+}

@@ -1,0 +1,13 @@
+{
+  "repo": "openslr/librispeech_asr",
+  "config": "clean",
+  "split": "train.100",
+  "seed": 42,
+  "saved": 200,
+  "speakers": 67,
+  "inspected": 6506,
+  "skipped": {
+    "duration": 87,
+    "speaker_full": 6219
+  }
+}
