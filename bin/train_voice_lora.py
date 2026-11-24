@@ -31,12 +31,15 @@ peft, bitsandbytes (only for --qlora), soundfile, numpy.
 import argparse
 import json
 import math
+import os
 import sys
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
+# Less fragmentation on a nearly full 16 GB card; must be set before torch initializes CUDA.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_libs"))
 from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, VoiceCollator, load_rows, make_fp16_safe, resolve  # noqa: E402
 
@@ -115,6 +118,50 @@ def add_lora(model, args, torch):
     return model
 
 
+def answer_positions(labels):
+    """For each row, the positions whose logits predict an answer token, padded to the same count.
+
+    Returns (positions [B, K], targets [B, K]); padded slots repeat a valid position with target -100."""
+    import torch
+
+    predicts = labels[:, 1:] != -100  # position j predicts token j + 1
+    k = int(predicts.sum(dim=1).max())
+    positions = torch.zeros(labels.shape[0], k, dtype=torch.long, device=labels.device)
+    targets = torch.full((labels.shape[0], k), -100, dtype=labels.dtype, device=labels.device)
+    for b in range(labels.shape[0]):
+        pos = predicts[b].nonzero().squeeze(1)
+        if pos.numel() == 0:
+            raise ValueError(f"Row {b} has no answer tokens")
+        positions[b, : pos.numel()] = pos
+        positions[b, pos.numel():] = pos[-1]
+        targets[b, : pos.numel()] = labels[b, pos + 1]
+    return positions, targets
+
+
+def make_trainer_class():
+    import torch
+    from transformers import Trainer
+
+    class AnswerOnlyTrainer(Trainer):
+        """Computes vocabulary logits only where the answer is predicted (2-3 positions per clip) instead
+        of at all ~175 positions: 262k-vocabulary logits for a whole batch are about 1.4 GB in fp32,
+        which ran a T4 out of memory. The loss is identical: every other position is masked anyway."""
+
+        loss_is_scaled_for_ga = False  # per-batch mean; Trainer divides by gradient accumulation steps
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            inputs = dict(inputs)
+            labels = inputs.pop("labels")
+            positions, targets = answer_positions(labels)
+            outputs = model(**inputs, logits_to_keep=positions)
+            logits = outputs.logits.float()
+            loss = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=-100)
+            return (loss, outputs) if return_outputs else loss
+
+    return AnswerOnlyTrainer
+
+
 def make_callbacks(args, out: Path):
     from transformers import TrainerCallback
 
@@ -165,7 +212,7 @@ def make_callbacks(args, out: Path):
 def main():
     args = parse_args()
     import torch
-    from transformers import AutoProcessor, EarlyStoppingCallback, Trainer, TrainingArguments, set_seed
+    from transformers import AutoProcessor, EarlyStoppingCallback, TrainingArguments, set_seed
     from transformers.trainer_utils import get_last_checkpoint
 
     if not torch.cuda.is_available():
@@ -209,6 +256,7 @@ def main():
         metric_for_best_model="eval_loss",
         greater_is_better=False,
         remove_unused_columns=False,
+        prediction_loss_only=True,  # eval needs only the loss, not gathered logits
         dataloader_num_workers=4,
         report_to=[],
         seed=args.seed,
@@ -216,7 +264,7 @@ def main():
     callbacks = make_callbacks(args, out)
     if args.max_steps < 0:
         callbacks.append(EarlyStoppingCallback(early_stopping_patience=args.patience))
-    trainer = Trainer(
+    trainer = make_trainer_class()(
         model=model, args=targs, train_dataset=train_rows, eval_dataset=val_rows,
         data_collator=VoiceCollator(processor), callbacks=callbacks,
     )
