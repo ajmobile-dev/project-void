@@ -174,7 +174,7 @@ Use **scores, not just the generated text.** Compare the model's log-probability
 ## 9. What I need from Andy
 
 1. **HF token on node-1** with access to the gated Gemma 4 models (`hf auth login` or `HF_TOKEN` in the environment; not in the repo).
-2. **EBS at least 150 GB**, and interruption behavior *stop* (or checkpoints on a volume or S3 that survives termination).
+2. ~~EBS at least 150 GB, and interruption behavior *stop*.~~ **Done (2026-11-24):** interruption behavior is *stop* and delete-on-termination is off. Per Sam: about a 40 GB root (OS, driver, CUDA, llama.cpp) plus a **separate data volume of at least 150 GB** for the training venv, HF models, voice data and checkpoints. The scripts take all paths as arguments, defaulting to a `DATA_DIR` env var.
 3. **Decision:** E2B shakedown first, then E4B (my recommendation), or straight to E4B?
 4. **Run the dataset builder once on real data** and send the printed summary or `stats.json`, so the estimates in section 5 become real numbers.
 5. **Strongly recommended:** 3–5 more minutes of his voice, recorded on a different day through Delores's actual microphone, for the test set.
