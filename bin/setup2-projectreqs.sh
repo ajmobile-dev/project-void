@@ -155,6 +155,30 @@ export LLAMA_SERVER_URL="http://127.0.0.1:8080"
 EOF
 
 
+say "Installing the boot-time GPU check (delores-gpu-check.service)"
+install -m 0755 /python/bin/delores-gpu-check /usr/local/sbin/delores-gpu-check
+cat > /etc/systemd/system/delores-gpu-check.service <<'EOF'
+# Added by setup2-projectreqs.sh
+[Unit]
+Description=Delores: verify the NVIDIA driver and record GPU hardware
+Documentation=file:///python/bin/delores-gpu-check
+After=akmods.service systemd-modules-load.service network-online.target
+Wants=akmods.service network-online.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/delores-gpu-check
+# Rebuilding the module after a kernel change can take several minutes
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable delores-gpu-check.service
+
 say "Done"
 cat <<EOF
 Installed:

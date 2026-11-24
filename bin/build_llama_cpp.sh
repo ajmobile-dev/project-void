@@ -9,11 +9,11 @@
 #   LLAMA_DIR=/python/llama.cpp   where to clone and build
 #   LLAMA_REF=master              branch, tag or commit to build
 #   JOBS=$(nproc)                 parallel compile jobs
-#   CUDA_ARCH='75;89;120'         GPU architectures to build for, instead of
+#   CUDA_ARCH='75;86;89;120'      GPU architectures to build for, instead of
 #                                 reading this machine's GPU from nvidia-smi
 #                                 (so no GPU is needed). One build then runs on
-#                                 all of them: 75 = T4 (g4dn), 89 = L4/L40S
-#                                 (g6/g6e), 120 = Blackwell (g7/g7e)
+#                                 all of them: 75 = T4 (g4dn), 86 = A10G (g5),
+#                                 89 = L4/L40S (g6/g6e), 120 = Blackwell (g7/g7e)
 #   PORTABLE=1                    CPU code for every x86 variant, chosen at
 #                                 startup (default when CUDA_ARCH is set)
 #
@@ -58,7 +58,7 @@ case "$BACKEND" in
             echo "CUDA architectures (from CUDA_ARCH): $ARCH"
         else
             command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1 \
-                || die "no working nvidia-smi; set CUDA_ARCH, for example CUDA_ARCH='75;89;120'"
+                || die "no working nvidia-smi; set CUDA_ARCH, for example CUDA_ARCH='75;86;89;120'"
             ARCH="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d '.[:space:]')"
             [[ -n "$ARCH" ]] || die "could not read the GPU's compute capability from nvidia-smi"
             echo "GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1), CUDA architecture sm_$ARCH"

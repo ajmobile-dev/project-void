@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Boot-time GPU check for Delores images (run by delores-gpu-check.service).
+#
+# 1. Makes sure the NVIDIA driver works on this instance. If the module for the
+#    running kernel is missing or won't load (for example the image booted a
+#    newer kernel), it rebuilds it with akmods once and loads it again.
+# 2. Records this instance's hardware in /run/delores/hardware.env, so other
+#    services can size themselves (GPU name, architecture, VRAM, GPU count).
+#
+# Never blocks boot: on a machine without an NVIDIA GPU it records GPU_COUNT=0
+# and exits successfully. It exits with an error only when a GPU is present but
+# the driver can't be made to work, which shows up in `systemctl --failed`.
+set -uo pipefail
+
+OUT_DIR=/run/delores
+OUT="$OUT_DIR/hardware.env"
+KVER="$(uname -r)"
+mkdir -p "$OUT_DIR"
+log() { echo "delores-gpu-check: $*"; }
+
+driver_ok() { nvidia-smi -L >/dev/null 2>&1; }
+
+load_modules() {
+    modprobe nvidia 2>/dev/null && modprobe nvidia_uvm 2>/dev/null
+    modprobe nvidia_modeset 2>/dev/null || true
+}
+
+# Instance type from the EC2 metadata service (IMDSv2); empty outside EC2
+instance_type() {
+    local token
+    token="$(curl -fsS -m 1 -X PUT http://169.254.169.254/latest/api/token \
+        -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null)" || return 0
+    curl -fsS -m 1 -H "X-aws-ec2-metadata-token: $token" \
+        http://169.254.169.254/latest/meta-data/instance-type 2>/dev/null || true
+}
+
+GPU_PRESENT=0
+lspci -nn 2>/dev/null | grep -qi 'nvidia' && GPU_PRESENT=1
+STATUS=ok
+
+if [[ "$GPU_PRESENT" == 1 ]] && ! driver_ok; then
+    log "driver not working on kernel $KVER; loading modules"
+    load_modules
+    if ! driver_ok; then
+        log "rebuilding the NVIDIA module for $KVER with akmods"
+        akmods --force --kernels "$KVER" && load_modules
+    fi
+    driver_ok || STATUS=driver-failed
+fi
+
+{
+    echo "# Written by delores-gpu-check at boot ($(date -Is))"
+    echo "DELORES_GPU_STATUS=$([[ $GPU_PRESENT == 1 ]] && echo "$STATUS" || echo no-gpu)"
+    echo "INSTANCE_TYPE=$(instance_type)"
+    echo "KERNEL=$KVER"
+    echo "CPU_CORES=$(lscpu -p=CORE 2>/dev/null | grep -v '^#' | sort -u | wc -l)"
+    echo "CPU_THREADS=$(nproc)"
+    echo "RAM_MIB=$(free -m | awk '/^Mem:/ {print $2}')"
+    if [[ "$GPU_PRESENT" == 1 && "$STATUS" == ok ]]; then
+        q() { nvidia-smi --query-gpu="$1" --format=csv,noheader,nounits; }
+        echo "GPU_COUNT=$(q name | wc -l)"
+        echo "GPU_NAME=\"$(q name | head -1)\""
+        echo "GPU_ARCH=$(q compute_cap | head -1 | tr -d '.')"
+        echo "GPU_VRAM_MIB=$(q memory.total | head -1)"
+        echo "GPU_VRAM_TOTAL_MIB=$(q memory.total | awk '{s+=$1} END {print s}')"
+        echo "DRIVER_VERSION=$(q driver_version | head -1)"
+    else
+        echo "GPU_COUNT=0"
+    fi
+} > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+
+log "$(tr '\n' ' ' < "$OUT" | sed 's/# Written[^)]*) //')"
+[[ "$GPU_PRESENT" == 0 || "$STATUS" == ok ]]
