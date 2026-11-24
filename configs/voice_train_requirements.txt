@@ -8,6 +8,8 @@ transformers==5.24.0
 peft==0.22.0
 bitsandbytes==0.50.2
 accelerate
+# Gemma 4's processor always loads its image processor, even for audio only; Pillow is its light backend.
+pillow
 soundfile
 scipy
 numpy
