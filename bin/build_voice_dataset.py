@@ -266,6 +266,8 @@ def main():
     ap.add_argument("--test-recordings", nargs="*", default=[],
                     help="Positive recording names to hold out for test (e.g. andy-extended)")
     ap.add_argument("--val-frac", type=float, default=0.1)
+    ap.add_argument("--val-recordings", nargs="*", default=[],
+                    help="Positive recording names for validation (ideally a session not in training)")
     ap.add_argument("--test-frac", type=float, default=0.15, help="Used for negatives, and for positives if no --test-recordings")
     ap.add_argument("--neg-ratio", type=float, default=3.0, help="Negatives per positive in each split")
     ap.add_argument("--augment", type=int, default=3, help="Augmented copies per training clip (both classes)")
@@ -295,9 +297,11 @@ def main():
           + (f" matching {args.neg_where}" if filters else ""))
     if not pos_groups or not neg_groups:
         raise SystemExit(f"Found {len(pos_groups)} positive recordings and {len(neg_groups)} negative speakers; need both.")
-    missing = set(args.test_recordings) - set(pos_groups)
+    missing = (set(args.test_recordings) | set(args.val_recordings)) - set(pos_groups)
     if missing:
-        raise SystemExit(f"--test-recordings not found: {sorted(missing)}. Recordings: {sorted(pos_groups)}")
+        raise SystemExit(f"--test/--val-recordings not found: {sorted(missing)}. Recordings: {sorted(pos_groups)}")
+    if set(args.test_recordings) & set(args.val_recordings):
+        raise SystemExit(f"A recording can't be in both test and val: {sorted(set(args.test_recordings) & set(args.val_recordings))}")
 
     pos_split = split_groups(pos_groups, args.val_frac, args.test_frac, rng_py, set(args.test_recordings))
     neg_split = split_groups(neg_groups, args.val_frac, args.test_frac, rng_py)
@@ -306,8 +310,15 @@ def main():
         # positives. Keep every non-test recording in training; val borrows files below.
         pos_split["train"] += pos_split["val"]
         pos_split["val"] = []
+    if args.val_recordings:
+        # Whole recordings (ideally another session) for validation, so early stopping rewards
+        # generalizing to new recordings instead of memorizing the training session.
+        pos_split["train"] = [g for g in pos_split["train"] + pos_split["val"] if g not in args.val_recordings]
+        pos_split["val"] = list(args.val_recordings)
     pos_files = {s: [p for g in pos_split[s] for p in pos_groups[g]] for s in pos_split}
     if not pos_files["val"] and len(pos_files["train"]) > 1:
+        print("[note] Validation borrows files from the training recordings, so it can't detect a model that "
+              "memorizes the recording session. Prefer --val-recordings <a recording from another session>.")
         # Too few recordings for a recording-level val split: borrow whole files from train.
         rng_py.shuffle(pos_files["train"])
         k = max(1, round(len(pos_files["train"]) * args.val_frac))

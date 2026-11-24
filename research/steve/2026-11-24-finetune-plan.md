@@ -240,3 +240,16 @@ Run `voice_runs/e2b` on node-1: early-stopped at step 150 of 432 (4.8 min), best
 - Validation (6 positive clips) is too small to choose a threshold.
 
 Next: the mic check, GGUF export of the adapter and a llama-server check, then the voice-ID service. Improvements if needed: negatives recorded in home conditions, more validation data, E4B.
+
+## E4B result: overfit to the recording session (2026-11-24)
+
+Run `voice_runs/e4b` (QLoRA, lr 2e-4): early-stopped at step 175 (9.3 min), peak 9.88 GB, 34.9 M trainable parameters.
+- **Validation (same session as training): perfect**, 6/6 positives and 18/18 negatives, so the adapter loads and applies correctly.
+- **Test (day 2): failed.** All 58 day-2 clips rejected at threshold 0 (scores -27 to -19); equal-error rate 19% (E2B: 3.4%).
+- **Diagnosis:** E4B learned "the sound of the training session", not Andy's voice. All training positives come from one session, and validation borrowed files from that session, so early stopping rewarded memorizing it. Contributing: E4B's larger capacity and the higher QLoRA learning rate (2e-4).
+- The E4B run was deleted on node-1; it is not exported or committed. **E2B is the current voice-ID model.**
+
+**Fixes:**
+1. `build_voice_dataset.py --val-recordings` (added): validation from whole recordings, ideally another session. It prints a note when validation has to borrow from the training recordings.
+2. More sessions: record day 3 (about 5 minutes: quiet, TV, far). Then train on the day-1 recordings plus some of day 2, validate on another day-2 recording, and test on day 3.
+3. E4B retry with lr 1e-4 once 1 and 2 are in place.
