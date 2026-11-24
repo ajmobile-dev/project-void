@@ -18,6 +18,9 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 - Instruction templates, word lists and persona docs live outside the repo in the documents directory (`/python/documents` by default, or `$DELORES_DOCUMENTS_DIR`). Reach them with `from delores_paths import document` and `document("name")`, never hard-coded paths.
 - On the hosts, the code runs from `/python/` (for example `/python/bin` and `/python/custom_libs`, with a venv at `/python/.venv`).
 
+## Planned architecture
+- Three tiers (planned, see `docs/decisions/2026-11-24-three-tier-architecture.md`): GPU (EC2, llama-server), broker (`gemma4_server.py` with the database and chat handling), client (UIs). Keep `gemma4_server.py` free of GPU and model dependencies.
+
 ## Known pitfalls
 - Pyro5's serpent serializer turns `bytes` into `{"data": base64, "encoding": "base64"}`. Unwrap with `unwrap_pyro_bytes`.
 - Fedora KDE runs on Wayland: avoid GLFW and X11-only tools. Qt (PyQt6) is the UI toolkit.
