@@ -107,3 +107,22 @@ class VoiceCollator:
 
 def label_names(rows: list[dict]) -> list[str]:
     return sorted({r["label"] for r in rows})
+
+
+def make_fp16_safe(model) -> int:
+    """Gemma 4's audio encoder masks padded frames with attention_invalid_logits_value = -1e9, which
+    overflows fp16 ("value cannot be converted to type c10::Half"). Its attention logits are soft-capped
+    to +/- attention_logit_cap (50) first, so -1e4 still gives masked positions zero weight after softmax.
+    Returns the number of config objects changed."""
+    changed, seen = 0, set()
+    for module in model.modules():
+        cfg = getattr(module, "config", None)
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        for c in [cfg] + [getattr(cfg, k, None) for k in ("audio_config", "vision_config", "text_config")]:
+            v = getattr(c, "attention_invalid_logits_value", None) if c is not None else None
+            if v is not None and v < -6.0e4:
+                c.attention_invalid_logits_value = -1.0e4
+                changed += 1
+    return changed

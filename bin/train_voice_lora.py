@@ -38,7 +38,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_libs"))
-from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, VoiceCollator, load_rows, resolve  # noqa: E402
+from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, VoiceCollator, load_rows, make_fp16_safe, resolve  # noqa: E402
 
 LORA_TARGETS = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
 SPOT_URL = "http://169.254.169.254/latest/meta-data/spot/instance-action"
@@ -179,7 +179,9 @@ def main():
     print(f"train {len(train_rows)} rows, val {len(val_rows)} rows")
 
     processor = AutoProcessor.from_pretrained(args.model)
-    model = add_lora(load_model(args, torch), args, torch)
+    base_model = load_model(args, torch)
+    print(f"fp16-safe audio mask value set on {make_fp16_safe(base_model)} config(s)")
+    model = add_lora(base_model, args, torch)
 
     lr = args.lr or (2e-4 if args.qlora else 1e-4)
     # Evaluate at every save: the val set is small, and best-model tracking needs save_steps % eval_steps == 0.

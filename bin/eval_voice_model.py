@@ -31,7 +31,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "custom_libs"))
-from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, load_audio, load_rows, prompt_and_full_text, resolve  # noqa: E402
+from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, load_audio, make_fp16_safe, load_rows, prompt_and_full_text, resolve  # noqa: E402
 
 
 def parse_args():
@@ -69,6 +69,7 @@ def load(args):
             bnb_4bit_compute_dtype=torch.float16,
             llm_int8_skip_modules=["audio_tower", "vision_tower", "embed_audio", "embed_vision", "lm_head"])
     model = Gemma4ForConditionalGeneration.from_pretrained(base, **kwargs)
+    make_fp16_safe(model)
     if args.adapter:
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, str(resolve(args.adapter)))
