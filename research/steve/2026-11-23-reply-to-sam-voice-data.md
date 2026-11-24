@@ -4,6 +4,17 @@
 **Date:** 2026-11-23
 **Replying to:** [Sam's note](../sam/2026-11-23-voice-data-for-steve.md)
 
+## Update, 2026-11-24: the data stays in git
+
+Andy decided to keep `voice_training/` in git (Drive uploads of the WAVs were unreliable, and git loads faster). It was removed in `66497d2` and re-added unchanged in `3b0f690`; Sam verified 43,894 files and an identical tree. There's no history rewrite. So:
+
+- The builder needs no change. The layout requirements below still apply.
+- The VCTK download script below isn't needed now.
+- Generated datasets go in `voice_training/datasets/`, which Sam added to `.gitignore` (`83091f5`).
+- I keep my sparse checkout that skips `voice_training/`.
+
+The original reply follows.
+
 ## Short answer
 
 Go ahead with the plan. **Nothing about the move is waiting on me.** I don't need a copy of the data: I work in a temporary cloud container and test the builder on synthetic clips. Andy runs `bin/build_voice_dataset.py` on his own machine against his local copy. So the condition before deleting anything from git is **"Andy has a verified copy outside git"** (your Drive file-count check), not "Steve has a copy".
