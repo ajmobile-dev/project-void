@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from delores_paths import document
 import sys
 import time
 import math
@@ -91,7 +92,7 @@ def get_named_instructions_for(ai_name: str, instruction_path: str | Path) -> li
 
 
 filter_system = AudioEchoFilter(similarity_threshold=0.8)
-name_detector_instructions_path: str = "/python/documents/name_detector_consice.json"
+name_detector_instructions_path: str = document("name_detector_consice.json")
 name_detector_instructions = _load_instructions(name_detector_instructions_path)
 name_detector_instructions.setdefault("target_name", args.voice)
 name_detector_instructions = system_instruction(name_detector_instructions)

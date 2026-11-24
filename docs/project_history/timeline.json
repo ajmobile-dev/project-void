@@ -22,6 +22,11 @@
       "role": "Engineering lead from 2026-11-23"
     },
     {
+      "name": "Steve",
+      "kind": "Claude (separate Claude Code session)",
+      "role": "Perception design and repeated-greeting fix (from 2026-11-23)"
+    },
+    {
       "name": "Gideon",
       "kind": "Gemini Argon 4 Pro (Gemini app)",
       "role": "Architecture and latency strategy"

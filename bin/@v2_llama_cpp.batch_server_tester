@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 import sys
 import _shell
 
@@ -19,7 +20,7 @@ payload: llm_session_payload = llm_session_payload()
 
 payload.add_core_instruction(f"Your name is Veronica.")
 payload.add_core_instruction(f"Your creator is Andy Jacques.")
-for instruction in open("/python/documents/core_instructions.txt").read().splitlines():
+for instruction in open(document("core_instructions.txt")).read().splitlines():
     payload.add_core_instruction(instruction)
 
 
@@ -39,7 +40,7 @@ for gguf_file in gguf_files:
 
     print(f"inferencing:[{ in_cyan( basename(gguf_file,True) ) }]")
     _i = time.time()
-    for user_input in open("/python/documents/test_v2.txt","r").read().splitlines()[0:1]:
+    for user_input in open(document("test_v2.txt"),"r").read().splitlines()[0:1]:
         print(f'init_prompt:"{user_input}"')
         for word in model.stream(llm_session_payload_message(user_input,payload)): print(word, end="", flush=True)
         print()

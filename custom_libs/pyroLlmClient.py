@@ -9,5 +9,4 @@ import sounddevice as sd
 from _shell import silence_annoying_logging
 from pywhispercpp.model import Model
 from _shell import *
-from core import *
 

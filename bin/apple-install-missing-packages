@@ -68,8 +68,6 @@ $PIP_CMD \
     diffusers \
     peft \
     trl \
-    kokoro-onnx \
-    misaki \
     unidic \
     pywhispercpp \
     speechbrain \

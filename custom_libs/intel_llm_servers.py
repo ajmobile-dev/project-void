@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+from delores_paths import document
 import contextlib
 import sys
 import os
@@ -9,7 +10,7 @@ import ggml
 ___DEBUG_ENABLED__:bool=False
 
 context_window_size: int = 128_000
-classify_instructions_path = "/python/documents/statement_type_classifier.instructions"
+classify_instructions_path = document("statement_type_classifier.instructions")
 
 
 

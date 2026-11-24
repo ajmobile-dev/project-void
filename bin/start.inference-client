@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from delores_paths import document
 import gc
 import sys
 import os
@@ -15,7 +16,7 @@ import Pyro5.api
 
 import re
 _uri=sys.argv[1]
-system_instruction_content = open("/python/documents/instruction_template.txt","r").read()
+system_instruction_content = open(document("instruction_template.txt"),"r").read()
 
 context = ""
 memory = []
@@ -35,7 +36,7 @@ def createMessage(question:str, context:str=""):
 
     if len(_logged_conversation.strip()) > 0 : print(_logged_conversation)
     _time_ = getTime()
-    system_instruction_content = open("/python/documents/instruction_template.txt","r").read()
+    system_instruction_content = open(document("instruction_template.txt"),"r").read()
     system_instruction_content = system_instruction_content.replace("@_logged_conversation",_logged_conversation)\
                                 .replace("@_time",_time_).replace("@_context",context)
     system_instruction_content = f"{system_instruction_content}\nQuestion:\n\t{question}"

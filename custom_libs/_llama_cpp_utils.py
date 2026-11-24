@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from delores_paths import document
 import os
 import sys
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from llama_cpp import *
 import ctypes
 
 
-all_emotions:list[str]= open("/python/documents/emotions.lst","r").read().splitlines()
+all_emotions:list[str]= open(document("emotions.lst"),"r").read().splitlines()
 
 
 # 1. Define your desired output structure using Pydantic

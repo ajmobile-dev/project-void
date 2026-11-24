@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from delores_paths import document
 import argparse
 import io
 from io import BytesIO
@@ -185,7 +186,7 @@ def get_named_instructions_for(
 
 filter_system = AudioEchoFilter(similarity_threshold=0.8)
 name_detector_instructions_path: str = (
-    "/python/documents/name_detector_consice.json"
+    document("name_detector_consice.json")
 )
 name_detector_instructions = _load_instructions(name_detector_instructions_path)
 name_detector_instructions.setdefault("target_name", args.voice)

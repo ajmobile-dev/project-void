@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from delores_paths import document
 import json
 import argparse, sys
 from typing import Generator
@@ -277,7 +278,7 @@ def get_instructions(instruction_path: str | Path
 
 filter_system = AudioEchoFilter(similarity_threshold=0.8)
 """
-name_detector_instructions_path: str = ("/python/documents/name_detector_consice.json")
+name_detector_instructions_path: str = (document("name_detector_consice.json"))
 name_detector_instructions = _load_instructions(name_detector_instructions_path)
 name_detector_instructions.setdefault("target_name", args.voice)
 name_detector_instructions = system_instruction(name_detector_instructions)

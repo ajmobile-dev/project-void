@@ -2,6 +2,7 @@
 
 _is_live_:bool=False
 
+from delores_paths import document
 import argparse, sys
 import ctypes
 argumentParser = argparse.ArgumentParser()
@@ -36,7 +37,7 @@ from intel_llm_servers import *
 
 payload: llm_session_payload = llm_session_payload()
 
-for instruction in open("/python/documents/core_instructions.txt").read().splitlines():
+for instruction in open(document("core_instructions.txt")).read().splitlines():
     payload.add_core_instruction(instruction)
 payload.add_core_instruction(f"You name is {args.instance_name}.")
 
