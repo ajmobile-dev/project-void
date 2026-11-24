@@ -439,9 +439,11 @@ class Gemma4Server:
         self.inference_lock = threading.RLock()
         self._model_closed = False
 
+        # Precedence: -url on the command line, then the config file / constructor
+        # argument, then $LLAMA_SERVER_URL, then the default.
         self.server_url = (
-            server_url
-            or args.server_url
+            args.server_url
+            or server_url
             or os.environ.get("LLAMA_SERVER_URL")
             or DEFAULT_LLAMA_SERVER_URL
         )
