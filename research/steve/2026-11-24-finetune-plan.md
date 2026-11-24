@@ -192,3 +192,18 @@ Nothing in the node-1 setup blocks me. I'll write `bin/train_voice_lora.py` and 
 | Training | E2B 15–30 min; E4B 30–90 min (2–3 h if the fp32-compute fallback is needed) | same |
 | Eval + export + llama-server check | 30–60 min | 20–40 min |
 | **Total** | **about 2–4 h** (E2B then E4B: about 3–5 h) | **about 1–2 h** |
+
+## Decisions and status (updated 2026-11-24, later)
+
+**Scope (Andy): E2B and E4B only.** The result is a voice-ID service small enough to run beside the main model on a larger server. Not pursued:
+- **12B:** a different model type (`gemma4_unified`: no audio encoder, audio frames go through a ~35M linear embedder into the decoder). The pipeline would need small changes and, realistically, a g7e (bf16) to train.
+- **26B-A4B and 31B:** no audio input.
+
+**Status on node-1 (T4):**
+- Install script: torch 2.15.0+cu132 has sm_75; transformers 5.24.0, peft 0.22.0. Also needed: torchvision 0.29.2 and Pillow (Gemma 4's processor loads its image and video parts even for audio), and `datasets` for streaming negatives.
+- Negatives: the committed VCTK `voice_training/wavs/` turned out to be 43,832 copies of one clip. Replaced by 600 streamed clips from 291 speakers (VoxPopuli + LibriSpeech; `bin/stream_voice_negatives.py`).
+- Baseline (untrained E2B, day-2 test set, 58 positive / 174 negative): best threshold about 30% false accepts and 30% false rejects.
+- Fixes needed to train E2B in fp16 on the T4: eager attention for the audio encoder, an fp16-safe audio mask value (-1e4 instead of -1e9), and logits only at answer positions (the full 262k-vocabulary logits ran out of memory).
+- Smoke test: 20 steps, no NaN, peak 10.46 GB, 2.05 s per step (batch 8). Full E2B run in progress.
+
+**Next:** E2B evaluation on the day-2 test set, then GGUF export of the adapter and a check through llama-server, then the voice-ID service. E4B with `--qlora` if E2B isn't accurate enough.
