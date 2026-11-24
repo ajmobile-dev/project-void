@@ -15,3 +15,10 @@ voice_training/datasets/
 # Python
 __pycache__/
 *.pyc
+
+# Python virtual environment
+.venv/
+# Negatives streamed from Hugging Face (bin/stream_voice_negatives.py); regenerate rather than commit
+voice_training/negatives/
+# Training runs (checkpoints hold optimizer state, hundreds of MB); export adapters with bin/export_voice_adapter.py
+voice_runs/
