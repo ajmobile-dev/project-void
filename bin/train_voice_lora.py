@@ -38,7 +38,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_libs"))
-from voice_finetune import DEFAULT_BASE_MODEL, VoiceCollator, load_rows, resolve  # noqa: E402
+from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, VoiceCollator, load_rows, resolve  # noqa: E402
 
 LORA_TARGETS = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
 SPOT_URL = "http://169.254.169.254/latest/meta-data/spot/instance-action"
@@ -71,7 +71,7 @@ def load_model(args, torch):
     from transformers import Gemma4ForConditionalGeneration
 
     compute_dtype = torch.float32 if args.fp32_compute else torch.float16
-    kwargs = {"attn_implementation": "sdpa", "device_map": {"": 0}}
+    kwargs = {"attn_implementation": ATTN_IMPLEMENTATION, "device_map": {"": 0}}
     if args.qlora:
         from transformers import BitsAndBytesConfig
 

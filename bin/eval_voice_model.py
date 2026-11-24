@@ -31,7 +31,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "custom_libs"))
-from voice_finetune import DEFAULT_BASE_MODEL, load_audio, load_rows, prompt_and_full_text, resolve  # noqa: E402
+from voice_finetune import ATTN_IMPLEMENTATION, DEFAULT_BASE_MODEL, load_audio, load_rows, prompt_and_full_text, resolve  # noqa: E402
 
 
 def parse_args():
@@ -60,7 +60,7 @@ def load(args):
         cfg = json.loads((resolve(args.adapter) / "adapter_config.json").read_text())
         base = cfg.get("base_model_name_or_path")
     base = base or DEFAULT_BASE_MODEL
-    kwargs = {"attn_implementation": "sdpa", "device_map": {"": 0} if torch.cuda.is_available() else None,
+    kwargs = {"attn_implementation": ATTN_IMPLEMENTATION, "device_map": {"": 0} if torch.cuda.is_available() else None,
               "dtype": torch.float16 if torch.cuda.is_available() else torch.float32}
     if args.qlora:
         from transformers import BitsAndBytesConfig

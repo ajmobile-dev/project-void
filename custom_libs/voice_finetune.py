@@ -19,6 +19,8 @@ import soundfile as sf
 
 DEFAULT_BASE_MODEL = "google/gemma-4-e2b-it"
 SR = 16000
+# The audio encoder (Gemma4AudioModel) doesn't support SDPA; the text decoder does. Vision is unused, so eager.
+ATTN_IMPLEMENTATION = {"": "sdpa", "text_config": "sdpa", "audio_config": "eager", "vision_config": "eager"}
 # Keys Gemma4ForConditionalGeneration.forward accepts that the processor produces.
 MODEL_INPUT_KEYS = ("input_ids", "attention_mask", "input_features", "input_features_mask", "mm_token_type_ids")
 

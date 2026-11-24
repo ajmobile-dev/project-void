@@ -281,6 +281,11 @@ def main():
 
     pos_split = split_groups(pos_groups, args.val_frac, args.test_frac, rng_py, set(args.test_recordings))
     neg_split = split_groups(neg_groups, args.val_frac, args.test_frac, rng_py)
+    if len(pos_split["train"]) + len(pos_split["val"]) < 4:
+        # Too few recordings to give validation a whole one: training would lose most of its
+        # positives. Keep every non-test recording in training; val borrows files below.
+        pos_split["train"] += pos_split["val"]
+        pos_split["val"] = []
     pos_files = {s: [p for g in pos_split[s] for p in pos_groups[g]] for s in pos_split}
     if not pos_files["val"] and len(pos_files["train"]) > 1:
         # Too few recordings for a recording-level val split: borrow whole files from train.
