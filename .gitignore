@@ -22,3 +22,8 @@ __pycache__/
 voice_training/negatives/
 # Training runs (checkpoints hold optimizer state, hundreds of MB); export adapters with bin/export_voice_adapter.py
 voice_runs/
+# Local tooling on the hosts (node-1 keeps these inside /python)
+.venv/
+.venv-train/
+core_models/
+llama.cpp/
