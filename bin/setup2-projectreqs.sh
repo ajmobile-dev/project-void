@@ -8,7 +8,8 @@
 #   - CUDA toolkit: from the newest NVIDIA repository that actually has it, with
 #     its driver packages excluded so they can't conflict with RPM Fusion's;
 #     nvcc set up to accept Fedora's GCC 16
-#   - Python 3.12 venv in /python/.venv with gemma4_server.py's packages
+#   - Python 3.12 venv in /python/.venv with gemma4_server.py's packages and
+#     the Hugging Face download tools (huggingface_hub, hf_transfer)
 #   - /etc/profile.d/ajmobile_env.sh (PYTHONPATH, PATH, DELORES_DOCUMENTS_DIR,
 #     LLAMA_SERVER_URL)
 #
@@ -142,7 +143,7 @@ fi
 say "Creating the Python 3.12 venv in /python/.venv"
 [[ -x /python/.venv/bin/python ]] || python3.12 -m venv /python/.venv
 /python/.venv/bin/python -m pip install -q --upgrade pip
-/python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama
+/python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama huggingface_hub hf_transfer
 grep -qxF 'source /python/.venv/bin/activate' /etc/bashrc || echo 'source /python/.venv/bin/activate' >> /etc/bashrc
 
 cat > /etc/profile.d/ajmobile_env.sh <<'EOF'
@@ -152,6 +153,7 @@ export PYTHON_BIN="/python/bin"
 export PATH="/python/bin:${PATH}"
 export DELORES_DOCUMENTS_DIR="/python/documents"
 export LLAMA_SERVER_URL="http://127.0.0.1:8080"
+export HF_HUB_ENABLE_HF_TRANSFER=1
 EOF
 
 
