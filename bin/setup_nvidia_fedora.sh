@@ -99,16 +99,26 @@ dracut -f --kver "$RUNNING"
 
 say "Adding NVIDIA's CUDA repository"
 CUDA_REPO_FILE=/etc/yum.repos.d/cuda-nvidia.repo
+# The driver comes from RPM Fusion; never take driver packages from NVIDIA's repository
+EXCLUDES="nvidia-driver* nvidia-kmod* kmod-nvidia* akmod-nvidia* dkms-nvidia* xorg-x11-drv-nvidia* libnvidia* nvidia-settings* nvidia-persistenced* nvidia-modprobe* nvidia-xconfig* nvidia-libXNVCtrl* cuda-drivers*"
+# Use the newest NVIDIA repository that actually contains $CUDA_PACKAGE (a new
+# Fedora's repository can exist before it is fully populated)
 FOUND=""
 for v in $(seq "$FEDORA" -1 $((FEDORA - 4))); do
     url="https://developer.download.nvidia.com/compute/cuda/repos/fedora${v}/${ARCH}/cuda-fedora${v}.repo"
-    if curl -fsSL "$url" -o "$CUDA_REPO_FILE"; then FOUND="$v"; break; fi
+    curl -fsSL "$url" -o "$CUDA_REPO_FILE" || continue
+    sed -i "/^\[/a excludepkgs=${EXCLUDES}" "$CUDA_REPO_FILE"
+    repo_id="$(sed -n 's/^\[\(.*\)\]$/\1/p' "$CUDA_REPO_FILE" | head -1)"
+    if dnf -q -y --refresh repoquery --repo "$repo_id" "$CUDA_PACKAGE" 2>/dev/null | grep -q .; then
+        FOUND="$v"; break
+    fi
+    echo "NVIDIA's Fedora $v repository has no $CUDA_PACKAGE; trying an older one"
 done
-[[ -n "$FOUND" ]] || die "no NVIDIA CUDA repository found for Fedora $FEDORA or the 4 releases before it"
-[[ "$FOUND" == "$FEDORA" ]] || echo "NOTE: using NVIDIA's Fedora $FOUND repository (none published for $FEDORA yet)"
-# The driver comes from RPM Fusion; never take driver packages from NVIDIA's repository
-EXCLUDES="nvidia-driver* nvidia-kmod* kmod-nvidia* akmod-nvidia* dkms-nvidia* xorg-x11-drv-nvidia* libnvidia* nvidia-settings* nvidia-persistenced* nvidia-modprobe* nvidia-xconfig* nvidia-libXNVCtrl* cuda-drivers*"
-sed -i "/^\[/a excludepkgs=${EXCLUDES}" "$CUDA_REPO_FILE"
+if [[ -z "$FOUND" ]]; then
+    rm -f "$CUDA_REPO_FILE"
+    die "no NVIDIA CUDA repository for Fedora $FEDORA or the 4 releases before it has $CUDA_PACKAGE"
+fi
+[[ "$FOUND" == "$FEDORA" ]] || echo "NOTE: using NVIDIA's Fedora $FOUND repository"
 
 say "Installing $CUDA_PACKAGE"
 dnf -y install "$CUDA_PACKAGE"
