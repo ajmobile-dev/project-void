@@ -74,7 +74,11 @@ def load(args):
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, str(resolve(args.adapter)))
     model.eval()
-    processor = AutoProcessor.from_pretrained(str(resolve(args.adapter)) if args.adapter else base)
+    # Exported adapters (bin/export_voice_adapter.py) don't carry processor files; use the base model's then.
+    proc_src = base
+    if args.adapter and (resolve(args.adapter) / "processor_config.json").exists():
+        proc_src = str(resolve(args.adapter))
+    processor = AutoProcessor.from_pretrained(proc_src)
     processor.tokenizer.padding_side = "right"
     return model, processor, base
 
