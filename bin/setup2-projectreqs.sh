@@ -144,17 +144,7 @@ say "Creating the Python 3.12 venv in /python/.venv"
 [[ -x /python/.venv/bin/python ]] || python3.12 -m venv /python/.venv
 /python/.venv/bin/python -m pip install -q --upgrade pip
 /python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama huggingface_hub hf_transfer
-grep -qxF 'source /python/.venv/bin/activate' /etc/bashrc || echo 'source /python/.venv/bin/activate' >> /etc/bashrc
-
-cat > /etc/profile.d/ajmobile_env.sh <<'EOF'
-# Added by setup2-projectreqs.sh
-export PYTHONPATH="/python/custom_libs"
-export PYTHON_BIN="/python/bin"
-export PATH="/python/bin:${PATH}"
-export DELORES_DOCUMENTS_DIR="/python/documents"
-export LLAMA_SERVER_URL="http://127.0.0.1:8080"
-export HF_HUB_ENABLE_HF_TRANSFER=1
-EOF
+bash /python/bin/write_ajmobile_env.sh
 
 
 say "Installing the boot-time GPU check (delores-gpu-check.service)"
