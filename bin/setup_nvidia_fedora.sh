@@ -23,6 +23,10 @@
 #   CUDA_PACKAGE=name     CUDA package to install (default: cuda-toolkit)
 #   REPO_URL, REPO_BRANCH  repo to check out in /python (default: ai-python, version-2)
 #   VOICE_DATA=1          also check out voice_training/ (about 4.8 GB)
+#   GITHUB_TOKEN=...      read-only fine-grained token for a private repo (used
+#                         in memory only; unset it afterwards)
+#   GITHUB_TOKEN_SSM=name SSM Parameter Store SecureString holding that token,
+#                         read with the instance's IAM role (for unattended runs)
 set -euo pipefail
 
 LOG=/var/log/delores-nvidia-setup.log
@@ -55,6 +59,25 @@ dnf -y install python3-pip python3.12 python3.12-devel git
 
 REPO_URL="${REPO_URL:-https://github.com/ajmobile-dev/ai-python.git}"
 REPO_BRANCH="${REPO_BRANCH:-version-2}"
+
+# GitHub access for a private repo. The token is passed to git through
+# environment variables only for these commands: never written to a git
+# config, never on a command line (so not visible in `ps`).
+if [[ -z "${GITHUB_TOKEN:-}" && -n "${GITHUB_TOKEN_SSM:-}" ]]; then
+    say "Reading the GitHub token from SSM parameter $GITHUB_TOKEN_SSM"
+    command -v aws >/dev/null || dnf -y install awscli2
+    GITHUB_TOKEN="$(aws ssm get-parameter --name "$GITHUB_TOKEN_SSM" --with-decryption \
+        --query Parameter.Value --output text)" || die "could not read $GITHUB_TOKEN_SSM (check the instance role)"
+fi
+git_auth() {
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            git "$@"
+    else
+        git "$@"
+    fi
+}
 say "Checking out $REPO_URL ($REPO_BRANCH) into /python (voice_training/ skipped unless VOICE_DATA=1)"
 mkdir -p /python
 if [[ ! -d /python/.git ]]; then
@@ -69,8 +92,9 @@ if [[ "${VOICE_DATA:-0}" == 1 ]]; then
 else
     git -C /python sparse-checkout set --no-cone '/*' '!/voice_training/'
 fi
-git -C /python fetch --depth 1 --filter=blob:none origin "$REPO_BRANCH"
-git -C /python checkout -q -B "$REPO_BRANCH" FETCH_HEAD
+git_auth -C /python fetch --depth 1 --filter=blob:none origin "$REPO_BRANCH" \
+    || die "could not fetch $REPO_URL; for a private repo set GITHUB_TOKEN or GITHUB_TOKEN_SSM"
+git_auth -C /python checkout -q -B "$REPO_BRANCH" FETCH_HEAD
 git -C /python branch -q --set-upstream-to="origin/$REPO_BRANCH" 2>/dev/null || true
 mkdir -p /python/documents /python/core_models
 
