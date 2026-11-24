@@ -22,7 +22,26 @@ export DELORES_DOCUMENTS_DIR="/python/documents"
 export LLAMA_SERVER_URL="http://127.0.0.1:8080"
 # Faster Hugging Face downloads (bin/hf_download_to_core_models)
 export HF_HUB_ENABLE_HF_TRANSFER=1
+# Hugging Face cache (models downloaded by transformers/training). Point it at a
+# data volume if one is mounted. Log in with `hf auth login`; never put the
+# token in this file.
+export HF_HOME="/python/hf_repo"
+export HF_HUB_DISABLE_XET=1
+# Quieter logs from Python ML libraries; output not buffered (better in journald)
+export PYTHONUNBUFFERED=1
+export HF_HUB_VERBOSITY=error
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
+export HF_HUB_DISABLE_EXPERIMENTAL_WARNING=1
+export TRANSFORMERS_VERBOSITY=error
+export TRANSFORMERS_NO_ADVISORY_WARNINGS=1
+export DATASETS_VERBOSITY=error
+export TF_CPP_MIN_LOG_LEVEL=2
+export LLAMA_ARG_LOG_VERBOSE=false
+export PS1="\[\e[1;37m\][\u@\h \W]\$ \[\e[0m\]"
 ## FEEL FREE TO ADD ANY ENVIRONMENT VARIABLES YOU DEEM NECESSARY ####
+# Secrets (AWS, Gemini, Hugging Face, GitHub) do NOT belong here: use the
+# instance's IAM role for AWS, `hf auth login` for Hugging Face, and SSM
+# Parameter Store for API keys.
 EOF
 chmod 0644 "$ENV_FILE"
 
