@@ -53,11 +53,11 @@ echo "Installing $REQS (torch with CUDA libraries is several GB; this takes a fe
 say "Checking the training venv"
 "$TRAIN_VENV/bin/python" - <<'EOF'
 import importlib, sys
-for name in ("torch", "transformers", "peft", "bitsandbytes", "PIL", "soundfile", "scipy", "numpy"):
+for name in ("torch", "torchvision", "transformers", "peft", "bitsandbytes", "PIL", "soundfile", "scipy", "numpy"):
     mod = importlib.import_module(name)
     print(f"{name:13s} {getattr(mod, '__version__', '?')}")
 from transformers import Gemma4ForConditionalGeneration  # noqa: F401  (needs transformers >= 5.5.0)
-from transformers.models.gemma4 import Gemma4ImageProcessorPil  # noqa: F401  (the processor needs it, even for audio)
+from transformers.models.gemma4 import Gemma4ImageProcessorPil  # noqa: F401  (loaded by the processor even for audio)
 import torch
 if not torch.cuda.is_available():
     print("WARNING: torch sees no CUDA GPU. Check nvidia-smi; training needs the GPU.")

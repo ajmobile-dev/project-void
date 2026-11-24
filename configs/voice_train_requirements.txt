@@ -8,7 +8,10 @@ transformers==5.24.0
 peft==0.22.0
 bitsandbytes==0.50.2
 accelerate
-# Gemma 4's processor always loads its image processor, even for audio only; Pillow is its light backend.
+# Gemma 4's processor always loads its image and video processors, even for audio only.
+# The video processor needs torchvision; 0.29.2 requires torch>=2.14.0 (a single py3-none wheel), so it
+# installs alongside torch 2.15.0 without changing it. Pillow is the image processor's backend.
+torchvision==0.29.2
 pillow
 soundfile
 scipy
