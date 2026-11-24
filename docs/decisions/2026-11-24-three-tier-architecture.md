@@ -14,6 +14,19 @@
 
 The GPU tier can then be stopped, swapped (g4dn ↔ g7e) or interrupted (spot) without losing conversations or memory, since that state lives on the broker.
 
+## The broker host (chosen 2026-11-24)
+
+A physical machine dedicated to the broker, database, chat handling and tools: the "agents box".
+
+| | |
+|---|---|
+| Board | ASUS PRIME Z370-A |
+| CPU | Intel Core i5-8600K, 6 cores / 6 threads, 3.6 GHz |
+| RAM | 40 GB DDR4-2133 (4 + 4 + 16 + 16 GB; mismatched sticks, max 64 GB); about 37 GiB usable |
+| Storage, OS | to record |
+
+Open question: Gideon's notes describe **zeus** (the Samsung TV kiosk, RX 560) as an ASUS Z370 board. If this is zeus, it also runs the kiosk UI (tier 3) unless the kiosk moves.
+
 ## Things to settle when building it
 
 - **Broker → GPU link:** `LLAMA_SERVER_URL` points at the EC2 instead of `127.0.0.1`. llama-server has no auth by default, so use `--api-key` (the broker already supports it: `llama_server_api_key` in its config, or `LLAMA_SERVER_API_KEY`) and keep the port closed to the internet (security group limited to the broker, a VPN, or an SSH tunnel).
