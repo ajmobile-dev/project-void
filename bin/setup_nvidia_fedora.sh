@@ -2,6 +2,9 @@
 # Set up the NVIDIA driver and the CUDA toolkit on a Fedora server (written for
 # Fedora 45 on AWS GPU instances, such as the T4 on g4dn and Blackwell on g7/g7e).
 #
+#   - Delores base: SELinux disabled (policy files kept), Python 3.12, the repo
+#     checked out in /python (voice_training/ skipped unless VOICE_DATA=1), a venv
+#     in /python/.venv, and /etc/profile.d/ajmobile_env.sh.
 #   - Driver: RPM Fusion akmod-nvidia, open kernel modules by default
 #     (required for Blackwell, supported on Turing and newer; set NVIDIA_OPEN=0
 #     for older GPUs).
@@ -18,6 +21,8 @@
 # Options (environment variables):
 #   NVIDIA_OPEN=0         use the proprietary kernel module (Maxwell/Pascal/Volta)
 #   CUDA_PACKAGE=name     CUDA package to install (default: cuda-toolkit)
+#   REPO_URL, REPO_BRANCH  repo to check out in /python (default: ai-python, version-2)
+#   VOICE_DATA=1          also check out voice_training/ (about 4.8 GB)
 set -euo pipefail
 
 LOG=/var/log/delores-nvidia-setup.log
@@ -34,6 +39,55 @@ source /etc/os-release
 FEDORA="$VERSION_ID"
 ARCH="$(uname -m)"
 say "Fedora $FEDORA ($ARCH), log: $LOG"
+
+# 0. Delores base setup: SELinux off, Python 3.12, the repo in /python, venv, environment
+say "SELinux: disabled (keeping the targeted policy files, which rpmbuild still needs)"
+if command -v getenforce >/dev/null && [[ "$(getenforce)" != Disabled ]]; then
+    setenforce 0 || true
+fi
+if [[ -f /etc/selinux/config ]]; then
+    sed -i -e 's/^SELINUX=.*/SELINUX=disabled/' -e 's/^SELINUXTYPE=.*/SELINUXTYPE=targeted/' /etc/selinux/config
+fi
+grubby --update-kernel=ALL --args="selinux=0"
+
+say "Installing Python 3.12 and git"
+dnf -y install python3-pip python3.12 python3.12-devel git
+
+REPO_URL="${REPO_URL:-https://github.com/ajmobile-dev/ai-python.git}"
+REPO_BRANCH="${REPO_BRANCH:-version-2}"
+say "Checking out $REPO_URL ($REPO_BRANCH) into /python (voice_training/ skipped unless VOICE_DATA=1)"
+mkdir -p /python
+if [[ ! -d /python/.git ]]; then
+    git -C /python init -q
+    git -C /python remote add origin "$REPO_URL"
+fi
+# Partial clone: file contents are downloaded only for files actually checked out
+git -C /python config remote.origin.promisor true
+git -C /python config remote.origin.partialclonefilter blob:none
+if [[ "${VOICE_DATA:-0}" == 1 ]]; then
+    git -C /python sparse-checkout disable 2>/dev/null || true
+else
+    git -C /python sparse-checkout set --no-cone '/*' '!/voice_training/'
+fi
+git -C /python fetch --depth 1 --filter=blob:none origin "$REPO_BRANCH"
+git -C /python checkout -q -B "$REPO_BRANCH" FETCH_HEAD
+git -C /python branch -q --set-upstream-to="origin/$REPO_BRANCH" 2>/dev/null || true
+mkdir -p /python/documents /python/core_models
+
+say "Creating the Python 3.12 venv in /python/.venv"
+[[ -x /python/.venv/bin/python ]] || python3.12 -m venv /python/.venv
+/python/.venv/bin/python -m pip install -q --upgrade pip
+/python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama
+grep -qxF 'source /python/.venv/bin/activate' /etc/bashrc || echo 'source /python/.venv/bin/activate' >> /etc/bashrc
+
+cat > /etc/profile.d/ajmobile_env.sh <<'EOF'
+# Added by setup_nvidia_fedora.sh
+export PYTHONPATH="/python/custom_libs"
+export PYTHON_BIN="/python/bin"
+export PATH="/python/bin:${PATH}"
+export DELORES_DOCUMENTS_DIR="/python/documents"
+export LLAMA_SERVER_URL="http://127.0.0.1:8080"
+EOF
 
 # 1. Make sure we are running the newest installed kernel (the module is built for it)
 RUNNING="$(uname -r)"

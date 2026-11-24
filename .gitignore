@@ -15,3 +15,6 @@ voice_training/datasets/
 # Python
 __pycache__/
 *.pyc
+
+# Python virtual environment
+.venv/
