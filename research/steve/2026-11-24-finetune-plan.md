@@ -207,3 +207,19 @@ Nothing in the node-1 setup blocks me. I'll write `bin/train_voice_lora.py` and 
 - Smoke test: 20 steps, no NaN, peak 10.46 GB, 2.05 s per step (batch 8). Full E2B run in progress.
 
 **Next:** E2B evaluation on the day-2 test set, then GGUF export of the adapter and a check through llama-server, then the voice-ID service. E4B with `--qlora` if E2B isn't accurate enough.
+
+## Open question (Andy): E2B/E4B as the 26B-A4B's "mini projector"
+
+26B-A4B has no audio input. How do we give it ears, using E2B or E4B in front of it? Three levels, from simplest to most involved:
+
+1. **Text bridge (works now).** E2B/E4B listens and emits text the 26B reads in its conversation: who is speaking (the voice-ID adapter), what they said (E2B's own transcription), and optionally tone or non-speech sounds. This is the perception-service design (`research/claude-steve-and-andy-11232026.doc`, section 1.5): events like `[perception 14:03:40] Andy said: "dim the lights" (voice 0.91)`. Works with any model, needs no training beyond the voice-ID adapter, and llama-server already runs both models. Loses whatever text can't express (exact prosody, overlapping speakers).
+
+2. **Rich structured bridge.** Same as 1, but E2B/E4B is prompted or fine-tuned to produce a fuller structured description per utterance (speaker, transcript, emotion, emphasis, background sounds) as JSON. Still text, still model-agnostic; most of the benefit of 3 for a fraction of the work.
+
+3. **Embedding bridge: a real audio projector for the 26B.** Take E2B's frozen audio encoder (about 305M parameters; outputs 1536-dim vectors at 25 per second) and train a small projector (an MLP) mapping them into the 26B's embedding space, inserted as soft tokens the way an mmproj does for images. Only the projector trains; the encoder and the 26B stay frozen. Training data: audio with transcripts (LibriSpeech, which `bin/stream_voice_negatives.py` already streams, plus VoxPopuli), loss on the transcript tokens.
+   - **Hardware:** the 26B has to be in memory for the forward/backward pass: a g7e (96 GB, bf16), not node-1.
+   - **Deployment:** llama.cpp has no mmproj type for "Gemma 4 audio encoder into the 26B", so it would run under transformers or need llama.cpp work. This is the real cost.
+   - **Payoff:** the 26B hears audio directly, including things text drops. Speaker identity would still come from the voice-ID adapter (or a speaker embedding added to the projector input).
+   - Similar in spirit to how Andy's existing face module projects labeled faces into the model.
+
+**Suggestion:** build 1 as part of the voice-ID service (it's needed anyway), try 2 next, and treat 3 as a research project on a g7e once 1 and 2 show what's missing. Needs Andy's decision.
