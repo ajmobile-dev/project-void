@@ -14,5 +14,7 @@ accelerate
 torchvision==0.29.2
 pillow
 soundfile
+# bin/stream_voice_negatives.py (audio decoded with soundfile, so no torchcodec/FFmpeg needed)
+datasets
 scipy
 numpy

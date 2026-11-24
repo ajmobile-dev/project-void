@@ -18,3 +18,5 @@ __pycache__/
 
 # Python virtual environment
 .venv/
+# Negatives streamed from Hugging Face (bin/stream_voice_negatives.py); regenerate rather than commit
+voice_training/negatives/
