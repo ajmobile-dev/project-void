@@ -51,6 +51,18 @@ if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -qi 'e
     die "Secure Boot is enabled. Disable it, or set up akmods module signing first."
 fi
 
+say "Checking SELinux policy files (rpmbuild needs them even when SELinux is off)"
+SELINUXTYPE="$(sed -n 's/^SELINUXTYPE=//p' /etc/selinux/config 2>/dev/null || true)"
+SELINUXTYPE="${SELINUXTYPE:-targeted}"
+if [[ ! -e "/etc/selinux/${SELINUXTYPE}/contexts/files/file_contexts" ]]; then
+    echo "Missing /etc/selinux/${SELINUXTYPE}/contexts/files/file_contexts; reinstalling the policy"
+    dnf -y install "selinux-policy-${SELINUXTYPE}" || true
+    [[ -e "/etc/selinux/${SELINUXTYPE}/contexts/files/file_contexts" ]] || \
+        dnf -y reinstall selinux-policy "selinux-policy-${SELINUXTYPE}"
+    [[ -e "/etc/selinux/${SELINUXTYPE}/contexts/files/file_contexts" ]] || \
+        die "SELinux policy files still missing; akmods cannot build the driver without them"
+fi
+
 say "Installing build tools and kernel headers"
 dnf -y install kernel-devel-"$RUNNING" kernel-headers gcc gcc-c++ make cmake git ccache \
     dkms akmods mokutil curl
