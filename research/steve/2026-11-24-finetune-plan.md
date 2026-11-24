@@ -223,3 +223,20 @@ Nothing in the node-1 setup blocks me. I'll write `bin/train_voice_lora.py` and 
    - Similar in spirit to how Andy's existing face module projects labeled faces into the model.
 
 **Suggestion:** build 1 as part of the voice-ID service (it's needed anyway), try 2 next, and treat 3 as a research project on a g7e once 1 and 2 show what's missing. Needs Andy's decision.
+
+## First E2B result (2026-11-24)
+
+Run `voice_runs/e2b` on node-1: early-stopped at step 150 of 432 (4.8 min), best checkpoint at step 75, peak 10.47 GB. Test = day-2 recordings (new day, mic setting, room conditions), 58 positive / 174 negative windows.
+
+| | Untrained E2B | Fine-tuned E2B | Fine-tuned, test audio with reverb + noise |
+|---|---|---|---|
+| Threshold ~0: false accepts | (all "unknown") | 1 / 174 (0.6%) | 8 / 174 (4.6%) |
+| Threshold ~0: false rejects | 58 / 58 | 6 / 58 (10.3%) | 1 / 58 (1.7%) |
+| Equal-error rate | ~30% | **3.4%** | ~5% |
+
+- Rejections are spread over the recordings (quiet 3/20, TV 1/26, far 2/12), so no single condition is the weak spot.
+- The one false accept is a LibriSpeech clip (score 3.44).
+- Added reverb and noise push strangers **toward** "andy". That fits a partial "sounds like a home recording" shortcut: the negatives are studio/parliament audio, Andy's clips are from his room. The decisive check is still other voices recorded through Andy's microphone.
+- Validation (6 positive clips) is too small to choose a threshold.
+
+Next: the mic check, GGUF export of the adapter and a llama-server check, then the voice-ID service. Improvements if needed: negatives recorded in home conditions, more validation data, E4B.
