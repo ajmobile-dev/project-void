@@ -94,7 +94,7 @@ def add_lora(model, args, torch):
 
     for p in model.parameters():
         p.requires_grad = False
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.activation_checkpointing_enable({"use_reentrant": False})
     model.enable_input_require_grads()
     model.config.use_cache = False
     cfg = LoraConfig(
@@ -193,7 +193,7 @@ def main():
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=lr,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
+        warmup_steps=0.05,  # transformers 5: a float < 1 is a fraction of total steps
         weight_decay=0.0,
         max_grad_norm=1.0,
         fp16=not args.fp32_compute,
