@@ -44,6 +44,7 @@ Requirements: pip install numpy scipy soundfile
 
 import argparse
 import csv
+import hashlib
 import json
 import random
 import re
@@ -216,6 +217,23 @@ def collect_negatives(dirs: list[Path], max_per_speaker: int, filters: list[tupl
     return groups
 
 
+def check_duplicates(paths: list[Path], what: str, max_frac: float = 0.02) -> None:
+    """Stop if many input files have identical contents (a broken conversion copies one clip everywhere)."""
+    seen, dupes = {}, []
+    for p in paths:
+        digest = hashlib.md5(p.read_bytes()).hexdigest()
+        if digest in seen:
+            dupes.append((p, seen[digest]))
+        else:
+            seen[digest] = p
+    if paths and len(dupes) / len(paths) > max_frac:
+        examples = "\n".join(f"  {a.name} == {b.name}" for a, b in dupes[:5])
+        raise SystemExit(f"{what}: {len(dupes)} of {len(paths)} files are byte-for-byte copies of another file "
+                         f"({len(seen)} distinct). The source audio is broken; regenerate it.\n{examples}")
+    if dupes:
+        print(f"[warn] {what}: {len(dupes)} duplicate file(s), e.g. {dupes[0][0].name} == {dupes[0][1].name}")
+
+
 def process(paths, args):
     clips = []
     for p in paths:
@@ -271,6 +289,8 @@ def main():
     if any(len(f) != 2 for f in filters):
         raise SystemExit("--neg-where takes FIELD=VALUE pairs, e.g. gender=M")
     neg_groups = collect_negatives(args.negatives, args.max_per_speaker, filters, rng_py)
+    check_duplicates([p for ps in pos_groups.values() for p in ps], "Positives")
+    check_duplicates([p for ps in neg_groups.values() for p in ps], "Negatives")
     print(f"Negatives: {len(neg_groups)} speakers, {sum(map(len, neg_groups.values()))} clips"
           + (f" matching {args.neg_where}" if filters else ""))
     if not pos_groups or not neg_groups:
