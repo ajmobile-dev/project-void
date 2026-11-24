@@ -14,7 +14,9 @@
 
 The GPU tier can then be stopped, swapped (g4dn ↔ g7e) or interrupted (spot) without losing conversations or memory, since that state lives on the broker.
 
-## The broker host (chosen 2026-11-24)
+## The broker host
+
+**Update 2026-11-24: the ASUS Z370 below is no longer the plan; Andy has a replacement machine in the works.** Kept for reference.
 
 A physical machine dedicated to the broker, database, chat handling and tools: the "agents box".
 
