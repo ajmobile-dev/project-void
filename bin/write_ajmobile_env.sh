@@ -26,7 +26,9 @@ export HF_HUB_ENABLE_HF_TRANSFER=1
 # data volume if one is mounted. Log in with `hf auth login`; never put the
 # token in this file.
 export HF_HOME="/python/hf_repo"
-export HF_HUB_DISABLE_XET=1
+# Xet downloads are ON (Andy, 2026-11-25): newer huggingface_hub no longer uses
+# hf_transfer, so disabling Xet would leave the slow plain-HTTP path.
+# To turn it off for one command: HF_HUB_DISABLE_XET=1 hf download ...
 # Quieter logs from Python ML libraries; output not buffered (better in journald)
 export PYTHONUNBUFFERED=1
 export HF_HUB_VERBOSITY=error
