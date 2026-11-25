@@ -1,0 +1,14 @@
+# Inference only: bin/steve_voice_id.py (speaker name + transcript from a WAV file). Python 3.12.
+# Same pins as configs/voice_train_requirements.txt so one venv can do both; versions checked on PyPI 2026-11-24/25.
+#   python3.12 -m venv .venv-voiceid && .venv-voiceid/bin/pip install -r configs/voice_id_requirements.txt
+# torch from PyPI brings CUDA 13 libraries (~3 GB) and needs an sm_75+ GPU for CUDA; on a CPU-only machine
+# install the CPU build of the same versions first (PyTorch's CPU index), then this file.
+torch==2.15.0
+torchvision==0.29.2      # Gemma 4's processor loads its video part even for audio
+transformers==5.24.0     # >= 5.5.0 for Gemma 4 audio; any-to-any pipeline
+peft==0.22.0             # loads the LoRA adapter (voice_models/e2b-andy)
+accelerate==1.16.0
+pillow                   # Gemma 4's processor loads its image part even for audio
+soundfile==0.14.0        # WAV decoding without torchcodec/FFmpeg
+soxr==1.1.0              # resampling when a clip isn't 16 kHz
+numpy

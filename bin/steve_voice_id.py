@@ -1,0 +1,153 @@
+#!/usr/bin/env python3.12
+"""
+Who is speaking, and what did they say?  One WAV file in, {"name": ..., "speech": ...} out.
+
+    from steve_voice_id import identify
+    identify("clip.wav")            # {"name": "andy", "speech": "dim the lights please"}
+
+    python bin/steve_voice_id.py clip.wav [more.wav ...]
+    python bin/steve_voice_id.py --adapter voice_models/e2b-andy --speaker andy --scores clip.wav
+
+How it works (one model in memory):
+  - name:   the voice-ID LoRA adapter (voice_models/e2b-andy) scores the clip exactly as
+            bin/eval_voice_model.py did: score = logp(speaker) - logp("unknown"), compared with the
+            threshold tuned during evaluation (read from the adapter's metrics-test.json).
+            Below the threshold -> "unknown".
+  - speech: the Hugging Face transformers "any-to-any" pipeline transcribes the clip with the
+            adapter switched OFF (the adapter was trained only to answer names).
+
+The base model (google/gemma-4-e2b-it, ~10 GB) is downloaded from Hugging Face on first use
+(HF_TOKEN or `hf auth login` needed; Gemma is gated), or pass --base <local folder>.
+GPU (CUDA) runs fp16; CPU runs bfloat16 (~10 GB RAM) unless --dtype float32 (~20 GB).
+Clips should be mono 16 kHz WAV, about 2-30 s; other rates are resampled.
+
+Requirements: configs/voice_id_requirements.txt
+"""
+
+import argparse
+import json
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "custom_libs"))
+
+# Must match the prompt the adapter was trained with (bin/build_voice_dataset.py --prompt default).
+NAME_PROMPT = "Who is speaking in this audio? Answer with the speaker's name, or \"unknown\" if you don't recognize them."
+SPEECH_PROMPT = "Transcribe this audio exactly as spoken. Output only the transcript."
+UNKNOWN = "unknown"
+DEFAULT_ADAPTER = REPO / "voice_models" / "e2b-andy"
+
+
+class VoiceID:
+    def __init__(self, adapter=DEFAULT_ADAPTER, speaker="andy", base=None, threshold=None,
+                 device=None, dtype=None, max_new_tokens=256):
+        import torch
+        from peft import PeftModel
+        from transformers import AutoProcessor, Gemma4ForConditionalGeneration, pipeline
+        from voice_finetune import ATTN_IMPLEMENTATION, make_fp16_safe
+
+        adapter = Path(adapter)
+        cfg = json.loads((adapter / "adapter_config.json").read_text())
+        self.base_id = base or cfg.get("base_model_name_or_path") or "google/gemma-4-e2b-it"
+        self.speaker = speaker
+        self.threshold = threshold if threshold is not None else self._saved_threshold(adapter)
+        self.max_new_tokens = max_new_tokens
+
+        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        if dtype is None:
+            dtype = torch.float16 if device.startswith("cuda") else torch.bfloat16
+        elif isinstance(dtype, str):
+            dtype = getattr(torch, dtype)
+
+        self.processor = AutoProcessor.from_pretrained(self.base_id)
+        self.processor.tokenizer.padding_side = "right"
+        base_model = Gemma4ForConditionalGeneration.from_pretrained(
+            self.base_id, dtype=dtype, attn_implementation=ATTN_IMPLEMENTATION, device_map={"": device})
+        if dtype == torch.float16:
+            make_fp16_safe(base_model)  # Gemma 4's audio mask overflows fp16 otherwise
+        self.model = PeftModel.from_pretrained(base_model, str(adapter)).eval()
+        # The pipeline drives the underlying model; the LoRA layers live inside it and are
+        # switched off for transcription with self.model.disable_adapter().
+        self.asr = pipeline("any-to-any", model=self.model.get_base_model(), processor=self.processor)
+
+    @staticmethod
+    def _saved_threshold(adapter: Path) -> float:
+        m = adapter / "metrics-test.json"
+        if m.exists():
+            t = json.loads(m.read_text()).get("at_threshold", {}).get("threshold")
+            if t is not None:
+                return float(t)
+        return 0.0
+
+    def name_score(self, audio) -> float:
+        """logp(speaker) - logp("unknown") for this clip, with the adapter on."""
+        import torch
+        from voice_finetune import prompt_and_full_text
+
+        user = {"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": NAME_PROMPT}]}
+        def row(label):
+            return {"label": label, "messages": [user, {"role": "assistant",
+                                                       "content": [{"type": "text", "text": label}]}]}
+        prompt, _ = prompt_and_full_text(self.processor, row(self.speaker))
+        fulls = [prompt_and_full_text(self.processor, row(c))[1] for c in (self.speaker, UNKNOWN)]
+        enc = self.processor(text=fulls, audio=[audio, audio], return_tensors="pt", padding=True)
+        n_prompt = int(self.processor(text=[prompt], audio=[audio], return_tensors="pt")["attention_mask"].sum())
+        keys = ("input_ids", "attention_mask", "input_features", "input_features_mask", "mm_token_type_ids")
+        enc = {k: v.to(self.model.device) for k, v in enc.items() if k in keys}
+        with torch.no_grad():
+            logits = self.model(**enc).logits.float()
+        logp = torch.log_softmax(logits[:, :-1], dim=-1)
+        tok = logp.gather(-1, enc["input_ids"][:, 1:].unsqueeze(-1)).squeeze(-1)
+        s = [float(tok[i, n_prompt - 1:int(enc["attention_mask"][i].sum()) - 1].sum()) for i in range(2)]
+        return s[0] - s[1]
+
+    def transcribe(self, wav_path: str) -> str:
+        messages = [{"role": "user", "content": [{"type": "audio", "path": str(wav_path)},
+                                                 {"type": "text", "text": SPEECH_PROMPT}]}]
+        with self.model.disable_adapter():
+            out = self.asr(text=messages, max_new_tokens=self.max_new_tokens, return_full_text=False)
+        return out[0]["generated_text"].strip() if out else ""
+
+    def __call__(self, wav_path, with_score=False) -> dict:
+        from transformers.audio_utils import load_audio
+
+        audio = load_audio(str(wav_path), sampling_rate=16000)
+        score = self.name_score(audio)
+        result = {"name": self.speaker if score > self.threshold else UNKNOWN,
+                  "speech": self.transcribe(wav_path)}
+        if with_score:
+            result.update(score=round(score, 3), threshold=self.threshold)
+        return result
+
+
+@lru_cache(maxsize=1)
+def _default() -> VoiceID:
+    return VoiceID()
+
+
+def identify(wav_path) -> dict:
+    """{"name": "<speaker>" or "unknown", "speech": "<transcript>"} for one WAV file.
+    Loads the model on first call (default adapter voice_models/e2b-andy) and reuses it."""
+    return _default()(wav_path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("wav", nargs="+")
+    ap.add_argument("--adapter", default=str(DEFAULT_ADAPTER))
+    ap.add_argument("--speaker", default="andy", help="Name the adapter was trained to answer")
+    ap.add_argument("--base", default=None, help="Base model id or local folder (default: from the adapter)")
+    ap.add_argument("--threshold", type=float, default=None, help="Default: the adapter's tuned threshold")
+    ap.add_argument("--device", default=None, help="cuda or cpu (default: cuda if available)")
+    ap.add_argument("--dtype", default=None, choices=["float16", "bfloat16", "float32"])
+    ap.add_argument("--scores", action="store_true", help="Also print the score and threshold")
+    args = ap.parse_args()
+    vid = VoiceID(args.adapter, args.speaker, args.base, args.threshold, args.device, args.dtype)
+    for w in args.wav:
+        print(json.dumps({"file": w, **vid(w, with_score=args.scores)}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
