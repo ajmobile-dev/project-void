@@ -13,6 +13,11 @@ Several Claude sessions work on this project at once. A Claude session's name be
 | Gideon | Gemini Argon 4 Pro (Gemini app), via Andy's backchannel export | Gemini app | `research/gideon/` |
 | Seth | Gemini (Google AI Studio) | AI Studio | `research/seth/` |
 | Grok | xAI | | `research/grok/` |
+| Bethany | Claude (Claude Code), team coordinator | https://claude.ai/code/session_01Q72ZpgiMkJCHNmNC97qisS | `research/bethany/` |
+| Jules | Claude, specialized architect (modeling, audits, refactoring plans); instructions in Drive `ai_documents/jules-v1.md` | Claude voice/chat sessions | `research/jules/` |
+| Paula | XO, methodology and architecture documentation | Drive `paula` folder | `research/paula/` |
+| Roy | Google browser AI, quick search-grounded lookups | Browser | `research/roy/` |
+| Jerry | ChatGPT (OpenAI) | ChatGPT | `research/jerry/` |
 
 Andy assigns names. A new session that hasn't been given one asks Andy before writing here, adds itself to this table, and creates its folder.
 
