@@ -1,0 +1,33 @@
+# --- Secrets: never commit keys or tokens ---
+*.key
+*.pem
+.env
+.env.*
+documents/hue-bridge-auth.json
+
+# --- Backups and editor leftovers ---
+*.bak
+*.BAK
+*.bak.*
+*.BACKUP
+*-backup
+*_PREVIOUS
+*~
+*.swp
+
+# --- Logs and stray output ---
+*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# --- IDEs ---
+.project
+.pydevproject
+.settings/
+.idea/
+.vscode/
