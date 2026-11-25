@@ -53,7 +53,7 @@ echo "Installing $REQS (torch with CUDA libraries is several GB; this takes a fe
 say "Checking the training venv"
 "$TRAIN_VENV/bin/python" - <<'EOF'
 import importlib, sys
-for name in ("torch", "torchvision", "transformers", "peft", "bitsandbytes", "PIL", "soundfile", "scipy", "numpy"):
+for name in ("torch", "torchvision", "transformers", "peft", "accelerate", "bitsandbytes", "PIL", "soundfile", "soxr", "scipy", "numpy", "datasets"):
     mod = importlib.import_module(name)
     print(f"{name:13s} {getattr(mod, '__version__', '?')}")
 from transformers import Gemma4ForConditionalGeneration  # noqa: F401  (needs transformers >= 5.5.0)

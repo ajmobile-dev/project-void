@@ -1,6 +1,8 @@
-# Inference only: bin/steve_voice_id.py (speaker name + transcript from a WAV file). Python 3.12.
-# Same pins as configs/voice_train_requirements.txt so one venv can do both; versions checked on PyPI 2026-11-24/25.
-#   python3.12 -m venv .venv-voiceid && .venv-voiceid/bin/pip install -r configs/voice_id_requirements.txt
+# Base requirements for voice ID (bin/steve_voice_id.py: speaker name + transcript from a WAV file). Python 3.12.
+# configs/voice_train_requirements.txt includes this file and adds the training-only packages, so one venv
+# (/python/.venv-train on the GPU tier) does both. Versions checked on PyPI 2026-11-24/25.
+#   On the hosts: bash bin/steve-install-pip-requirements.sh (installs the training file, which includes this one)
+#   Inference only, e.g. locally: python3.12 -m venv <venv> && <venv>/bin/pip install -r configs/voice_id_requirements.txt
 # torch from PyPI brings CUDA 13 libraries (~3 GB) and needs an sm_75+ GPU for CUDA; on a CPU-only machine
 # install the CPU build of the same versions first (PyTorch's CPU index), then this file.
 torch==2.15.0

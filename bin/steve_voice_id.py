@@ -16,8 +16,10 @@ How it works (one model in memory):
   - speech: the Hugging Face transformers "any-to-any" pipeline transcribes the clip with the
             adapter switched OFF (the adapter was trained only to answer names).
 
-The base model (google/gemma-4-e2b-it, ~10 GB) is downloaded from Hugging Face on first use
-(HF_TOKEN or `hf auth login` needed; Gemma is gated), or pass --base <local folder>.
+The base model (google/gemma-4-e2b-it, ~10 GB) is downloaded from Hugging Face on first use (Gemma is
+gated: log in once with `hf auth login`; on the hosts never export a token in a profile), or pass
+--base <local folder>. On the hosts it comes from the HF cache on the /python volume (HF_HOME=/python/hf_repo).
+Venv: /python/.venv-train on the GPU tier (shared with training), never /python/.venv.
 GPU (CUDA) runs fp16; CPU runs bfloat16 (~10 GB RAM) unless --dtype float32 (~20 GB).
 Clips should be mono 16 kHz WAV, about 2-30 s; other rates are resampled.
 
