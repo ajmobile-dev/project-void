@@ -1,6 +1,47 @@
 #!/python/.venv/bin/python
 
 import argparse
+import sys
+
+# ---------------------------------------------------------------------------
+# CLI ARGUMENT PARSING (Supports -m/--model, -k/--api_key, and legacy flags)
+# ---------------------------------------------------------------------------
+
+parser = argparse.ArgumentParser(
+    description="Google Cloud AI Service Wrapper (Gemma / Gemini / Argon)"
+)
+
+
+
+parser.add_argument(
+    "-m",
+    "--model",
+    type=str,
+    required=True,
+    help="Google Cloud model_id/name (e.g. gemini-2.5-flash, gemini-2.5-pro, gemma-3-27b-it)",
+)
+parser.add_argument(
+    "-k",
+    "--api_key",
+    type=str,
+    required=True,
+    help="Google API key or env var name (defaults to host env keys)",
+)
+
+# Backward-compatible arguments referenced by dependent scripts/services
+parser.add_argument("--override_ctx", type=int, default=0)
+parser.add_argument("--max_new_tokens", type=int, default=512)
+parser.add_argument("--verbose", action="store_true", default=False)
+parser.add_argument("--ai_function_lib", type=str, default="/python/ai_function_lib")
+
+try:
+    args = parser.parse_args()
+except Exception as e:
+    print(f"error parsing arguments: {e}", file=sys.stderr)
+    sys.exit(1)
+
+
+
 import atexit
 import base64
 import contextlib
@@ -112,54 +153,7 @@ def _get_all_candidate_api_keys(primary_key: Optional[str] = None) -> list[str]:
     return keys
 
 
-# ---------------------------------------------------------------------------
-# CLI ARGUMENT PARSING (Supports -m/--model, -k/--api_key, and legacy flags)
-# ---------------------------------------------------------------------------
-def _parse_cli_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Google Cloud AI Service Wrapper (Gemma / Gemini / Argon)"
-    )
-    default_key = _resolve_default_api_key()
-    default_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
-    parser.add_argument(
-        "-m",
-        "--model",
-        type=str,
-        default=default_model,
-        required=False,
-        help="Google Cloud model_id/name (e.g. gemini-2.5-flash, gemini-2.5-pro, gemma-3-27b-it)",
-    )
-    parser.add_argument(
-        "-k",
-        "--api_key",
-        type=str,
-        default=default_key,
-        required=False,
-        help="Google API key or env var name (defaults to host env keys)",
-    )
-
-    # Backward-compatible arguments referenced by dependent scripts/services
-    parser.add_argument("--config_json_filepath", type=str, default=None)
-    parser.add_argument("--override_ctx", type=int, default=0)
-    parser.add_argument("--max_new_tokens", type=int, default=512)
-    parser.add_argument("--verbose", action="store_true", default=False)
-    parser.add_argument("--ai_function_lib", type=str, default="/python/ai_function_lib")
-    parser.add_argument("--memory_mapped", action="store_true", default=False)
-    parser.add_argument("--use_cache", action="store_true", default=True)
-    parser.add_argument("--memory_lock", action="store_true", default=False)
-    parser.add_argument("--flash_attn", action="store_true", default=True)
-
-    try:
-        parsed_args, _ = parser.parse_known_args()
-        parsed_args.api_key = _resolve_default_api_key(parsed_args.api_key)
-        return parsed_args
-    except Exception as e:
-        print(f"error parsing arguments: {e}", file=sys.stderr)
-        sys.exit(1)
-
-
-args = _parse_cli_args()
 
 import colorama
 import numpy
@@ -1025,36 +1019,24 @@ class Gemma4Server:
 
     def __init__(
         self,
-        gguf_file: str = None,
-        mmproj_file: str = None,
         verbose: bool = False,
-        threads: int = PHYSICAL_CORES_INT,
         override_ctx: int = args.override_ctx,
         model_name: Optional[str] = None,
         api_key: Optional[str] = None,
     ):
         global _ACTIVE_SERVER_INSTANCE
         self.is_ready: bool = False
-        self.gguf_file = gguf_file or args.model
-        self.mmproj_file = mmproj_file
         self.media = MediaServer()
         self.verbose = verbose
         self.inference_lock = threading.RLock()
         self._model_closed = False
 
-        # Resolve Cloud Model ID & API Key
-        if model_name:
-            resolved_model = model_name
-        elif args.model and (not gguf_file or gguf_file.endswith(".gguf") or "/" in str(gguf_file)):
-            resolved_model = args.model
-        else:
-            resolved_model = gguf_file or args.model
 
-        self.model_name = GoogleCloudModelAdapter._normalize_model_id(resolved_model)
+
+        self.model_name = GoogleCloudModelAdapter._normalize_model_id(args.model)
         self.api_key = _resolve_default_api_key(api_key or args.api_key)
 
         self.device = "google_cloud"
-        self.threads = int(threads) if threads and int(threads) > 0 else PHYSICAL_CORES_INT
         self.batch_threads = LOGICAL_CORES_INT
         self.chat_handler = None
 
@@ -1064,6 +1046,69 @@ class Gemma4Server:
         self.target_n_ctx = target_n_ctx
 
         print(
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
             f"[GOOGLE CLOUD AI SERVICE] Model: {self.model_name} | "
             f"Context Window: {self.target_n_ctx:,} | "
             f"SDK: {'google-genai' if _HAS_GOOGLE_GENAI else 'REST-HTTPS'}"

@@ -1,10 +1,14 @@
 #!/usr/bin/env python
-import argparse
-import os
-import sys
+
+from _shell import *
+parser = argparse.ArgumentParser(description="List Gemini APIs, token capacities, and live usage.")
+parser.add_argument("-k", "--api-key", required=True, help="API key")
+args = parser.parse_args()
+
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+
 
 
 def get_cached_tokens_used(client: genai.Client) -> tuple[int, int]:
@@ -133,9 +137,8 @@ def list_accessible_gemini_apis(api_key: str | None = None, probe_model: str | N
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="List Gemini APIs, token capacities, and live usage.")
-    parser.add_argument("-k", "--api-key", default=os.environ.get("google -or- gemma api key"), help="API key")
-    parser.add_argument("-p", "--probe",  nargs="?", const="gemini-2.5-flash", help="Run a 1-token probe on a model (default: gemini-2.5-flash) to show used/remaining tokens")
-    args = parser.parse_args()
 
-    list_accessible_gemini_apis(api_key=args.api_key, probe_model=args.probe)
+
+    clear_console()
+
+    list_accessible_gemini_apis(api_key=args.api_key)
