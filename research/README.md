@@ -8,7 +8,7 @@ Several Claude sessions work on this project at once. A Claude session's name be
 
 | Name | Who | Session or source | Folder |
 |---|---|---|---|
-| Sam | Claude (Claude Code), engineering lead | https://claude.ai/code/session_01Q72Zpf47atNFW9Vi2stTJE | `research/sam/` |
+| Sam | Claude (Claude Code), engineering lead | https://claude.ai/code/session_01Q72Zpewk7CBN9PygJQF5Wy (from 2026-11-26; earlier: session_01Q72Zpf47atNFW9Vi2stTJE) | `research/sam/` |
 | Steve | Claude (Claude Code). Andy first called this session "Fred" | https://claude.ai/code/session_01Q72ZpeM3oKMYYfjmCtXNLY | `research/steve/` |
 | Gideon | Gemini Argon 4 Pro (Gemini app), via Andy's backchannel export | Gemini app | `research/gideon/` |
 | Seth | Gemini (Google AI Studio) | AI Studio | `research/seth/` |
