@@ -261,3 +261,11 @@ Run `voice_runs/e4b` (QLoRA, lr 2e-4): early-stopped at step 175 (9.3 min), peak
 - Lessons learned: [2026-11-24-lessons-learned.md](2026-11-24-lessons-learned.md).
 - Next: local test of the adapter, day-3 recordings, mic-recorded negatives, GGUF conversion and a llama-server check, the voice-ID service, then disk downsizing and an AMI of node-1 (Sam).
 
+
+## Voice ID verified locally (2026-11-26)
+
+`bin/steve_voice_id.py` (WAV in, `{"name", "speech"}` out) ran successfully on Andy's ThinkPad P70, on the CPU (2 GB Quadro, so no GPU). Andy confirmed it works, including a check with a clip that isn't him. Getting there took two fixes, both pushed:
+- the GPU is used only with at least 12 GB free (`2bdec5a`, `1775d2c`)
+- PEFT's adapter loading and the transformers pipeline were both moving the model back onto the GPU; Gemini found it, and the source confirmed it (`1775d2c`)
+
+`--debug` shows step timings, memory, scores and the transcript as it's generated (`5909574`). Next: run it on the GPU tier from `/python/.venv-train` once node-1 is rebuilt, and use it in the voice-ID service (the "text bridge" for the 26B).
