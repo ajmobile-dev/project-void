@@ -90,7 +90,6 @@ class ClaudeConfig:
         fallbacks: Any = "default",
         request_timeout: float = 120,
         max_retries: int = 2,
-        api_key_env: str = "ANTHROPIC_API_KEY",
         **extra,
     ):
         for secret_key in ("api_key", "anthropic_api_key", "key"):
@@ -109,7 +108,6 @@ class ClaudeConfig:
         self.fallbacks = fallbacks
         self.request_timeout = float(request_timeout)
         self.max_retries = int(max_retries)
-        self.api_key_env = api_key_env
         self.extra = extra
 
     def model_for(self, slot: str) -> str:

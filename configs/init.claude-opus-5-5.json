@@ -10,6 +10,5 @@
   "max_tool_rounds": 4,
   "fallbacks": "default",
   "request_timeout": 120,
-  "max_retries": 2,
-  "api_key_env": "ANTHROPIC_API_KEY"
+  "max_retries": 2
 }
