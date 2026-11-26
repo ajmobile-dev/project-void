@@ -13,7 +13,8 @@ Several Claude sessions work on this project at once. A Claude session's name be
 | Gideon | Gemini Argon 4 Pro (Gemini app), via Andy's backchannel export | Gemini app | `research/gideon/` |
 | Seth | Gemini (Google AI Studio) | AI Studio | `research/seth/` |
 | Grok | xAI | | `research/grok/` |
-| Bethany | Claude (Claude Code), team coordinator | https://claude.ai/code/session_01Q72ZpgiMkJCHNmNC97qisS | `research/bethany/` |
+| Simon | Claude, project coordinator: relays messages between Andy, the project threads and the team | https://claude.ai/code/session_01Q72ZphGaF1feUMf46AsKnU | none |
+| Bethany | Claude (Claude Code), team coordinator (routes work, tracks status, keeps the roster); reports to Andy through Simon | https://claude.ai/code/session_01Q72ZpgiMkJCHNmNC97qisS | `research/bethany/` |
 | Jules | Claude, specialized architect (modeling, audits, refactoring plans); instructions in Drive `ai_documents/jules-v1.md` | https://claude.ai/code/session_01Q72ZpfhjXQjteipEd545HM | `research/jules/` |
 | Paula | XO, methodology and architecture documentation | Drive `paula` folder | `research/paula/` |
 | Roy | Google browser AI, quick search-grounded lookups | Browser | `research/roy/` |
