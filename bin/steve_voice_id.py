@@ -20,7 +20,7 @@ The base model (google/gemma-4-e2b-it, ~10 GB) is downloaded from Hugging Face o
 gated: log in once with `hf auth login`; on the hosts never export a token in a profile), or pass
 --base <local folder>. On the hosts it comes from the HF cache on the /python volume (HF_HOME=/python/hf_repo).
 Venv: /python/.venv-train on the GPU tier (shared with training), never /python/.venv.
-GPU (CUDA) runs fp16; CPU runs bfloat16 (~10 GB RAM) unless --dtype float32 (~20 GB).
+A CUDA GPU with >= 12 GB runs fp16; otherwise CPU in bfloat16 (~10 GB RAM, slower), or --dtype float32 (~20 GB).
 Clips should be mono 16 kHz WAV, about 2-30 s; other rates are resampled.
 
 Requirements: configs/voice_id_requirements.txt
@@ -57,7 +57,7 @@ class VoiceID:
         self.threshold = threshold if threshold is not None else self._saved_threshold(adapter)
         self.max_new_tokens = max_new_tokens
 
-        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        device = device or self._pick_device(torch)
         if dtype is None:
             dtype = torch.float16 if device.startswith("cuda") else torch.bfloat16
         elif isinstance(dtype, str):
@@ -73,6 +73,17 @@ class VoiceID:
         # The pipeline drives the underlying model; the LoRA layers live inside it and are
         # switched off for transcription with self.model.disable_adapter().
         self.asr = pipeline("any-to-any", model=self.model.get_base_model(), processor=self.processor)
+
+    MIN_GPU_GB = 12  # E2B in fp16 is ~10.5 GB; smaller GPUs (e.g. a 2 GB laptop Quadro) fall back to CPU
+
+    @classmethod
+    def _pick_device(cls, torch) -> str:
+        if torch.cuda.is_available():
+            gb = torch.cuda.get_device_properties(0).total_memory / 2**30
+            if gb >= cls.MIN_GPU_GB:
+                return "cuda"
+            print(f"[voice-id] GPU has {gb:.1f} GB (< {cls.MIN_GPU_GB} GB needed); using CPU", file=sys.stderr)
+        return "cpu"
 
     @staticmethod
     def _saved_threshold(adapter: Path) -> float:
@@ -142,7 +153,7 @@ def main():
     ap.add_argument("--speaker", default="andy", help="Name the adapter was trained to answer")
     ap.add_argument("--base", default=None, help="Base model id or local folder (default: from the adapter)")
     ap.add_argument("--threshold", type=float, default=None, help="Default: the adapter's tuned threshold")
-    ap.add_argument("--device", default=None, help="cuda or cpu (default: cuda if available)")
+    ap.add_argument("--device", default=None, help="cuda or cpu (default: cuda if it has >= 12 GB, else cpu)")
     ap.add_argument("--dtype", default=None, choices=["float16", "bfloat16", "float32"])
     ap.add_argument("--scores", action="store_true", help="Also print the score and threshold")
     args = ap.parse_args()
