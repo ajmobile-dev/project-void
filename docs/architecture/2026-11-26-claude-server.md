@@ -176,7 +176,7 @@ Pyro5 is thread-pooled. One `anthropic.Anthropic` client is created at start-up 
 | `system_instruction`, `user_message`, `basic_message`, `get_text_content` (static) | KEEP | Unchanged | `get_text_content` works because responses keep the chat-completion shape (§4.3). |
 | `close()` | KEEP | `client.close()` | |
 
-**Pyro5 name (R1):** the object is registered as `claude` (config `server_name`), on its own port. Method names and signatures match `Gemma4Server`, so a client swaps by URI: `PYRO:claude@<broker>:3081` in place of `PYRO:void@<broker>:3080`.
+**Pyro5 name (R1):** the object is registered as `claude` (config `server_name`), on its own port. Method names and signatures match `Gemma4Server`, so a client swaps by URI: `PYRO:claude@<broker>:3082` in place of `PYRO:void@<broker>:3080`.
 
 **Return shape (R1):** every method that returns a "response object" today returns an OpenAI chat-completion dict, and the v5/v6 clients read `choices[0].message.content`. `ClaudeServer` returns the same shape (§4.3), so client code doesn't change.
 
@@ -399,7 +399,7 @@ sequenceDiagram
 {
   "instruction_path": "/python/configs/instructions.txt",
   "server_name": "claude",
-  "port": 3081,
+  "port": 3082,
   "model": "claude-opus-5-5",
   "model_map":  {"chat": null, "vision": null, "emote": null, "router": null},
   "effort_map": {"chat": "low", "vision": "low", "emote": "low", "router": "medium"},
@@ -505,4 +505,4 @@ C1–C4 (Sam) and C5–C7 (Steve) can run side by side once C2 and C3's `_call`/
 | Q2 | Video is dropped, as you suggested, so the v6 camera stays on Gemma. Do you want a Claude camera flow later (sampled frames as images, about 4 per call)? | No; revisit after phase 1. |
 | Q3 | Spending ceiling: what monthly limit should the API key have in the Console? | None set by us; Andy sets it when creating the key. |
 | Q4 | Where does the key live on the broker? | `/etc/void/claude.env`, mode 600, loaded by the launcher; never in chat or the repo. |
-| Q5 | Should Claude get its own port and launcher (phase 1), or share the Gemma daemon now? | Own launcher and port (3081) in phase 1. |
+| Q5 | Should Claude get its own port and launcher (phase 1), or share the Gemma daemon now? | Own launcher and port (3082; 3081 is taken by the gemma-4-12b config) in phase 1. |
