@@ -20,7 +20,8 @@ The base model (google/gemma-4-e2b-it, ~10 GB) is downloaded from Hugging Face o
 gated: log in once with `hf auth login`; on the hosts never export a token in a profile), or pass
 --base <local folder>. On the hosts it comes from the HF cache on the /python volume (HF_HOME=/python/hf_repo).
 Venv: /python/.venv-train on the GPU tier (shared with training), never /python/.venv.
-A CUDA GPU with >= 12 GB runs fp16; otherwise CPU in bfloat16 (~10 GB RAM, slower), or --dtype float32 (~20 GB).
+A CUDA GPU with >= 12 GB free runs fp16; otherwise CPU in bfloat16 (~10 GB RAM, slower), or --dtype
+float32 (~20 GB). --device cpu hides the GPU completely; --device cuda fails clearly if it doesn't fit.
 Clips should be mono 16 kHz WAV, about 2-30 s; other rates are resampled.
 
 Requirements: configs/voice_id_requirements.txt
@@ -28,6 +29,7 @@ Requirements: configs/voice_id_requirements.txt
 
 import argparse
 import json
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -45,6 +47,9 @@ DEFAULT_ADAPTER = REPO / "voice_models" / "e2b-andy"
 class VoiceID:
     def __init__(self, adapter=DEFAULT_ADAPTER, speaker="andy", base=None, threshold=None,
                  device=None, dtype=None, max_new_tokens=256):
+        if device == "cpu" and "torch" not in sys.modules:
+            # Hide the GPU before torch starts, so no library can move layers onto it.
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
         import torch
         from peft import PeftModel
         from transformers import AutoProcessor, Gemma4ForConditionalGeneration, pipeline
@@ -57,7 +62,7 @@ class VoiceID:
         self.threshold = threshold if threshold is not None else self._saved_threshold(adapter)
         self.max_new_tokens = max_new_tokens
 
-        device = device or self._pick_device(torch)
+        device = self._pick_device(torch, device)
         if dtype is None:
             dtype = torch.float16 if device.startswith("cuda") else torch.bfloat16
         elif isinstance(dtype, str):
@@ -65,24 +70,52 @@ class VoiceID:
 
         self.processor = AutoProcessor.from_pretrained(self.base_id)
         self.processor.tokenizer.padding_side = "right"
+        # On CPU, load without a device_map: PEFT's load_adapter treats a device_map containing "cpu" as
+        # an offloaded model and re-dispatches it with device_map="auto", i.e. onto any GPU it can find
+        # (peft 0.22.0 peft_model.py ~L1708). Without a device_map, from_pretrained loads on CPU.
+        load_kwargs = {"device_map": {"": device}} if device.startswith("cuda") else {}
         base_model = Gemma4ForConditionalGeneration.from_pretrained(
-            self.base_id, dtype=dtype, attn_implementation=ATTN_IMPLEMENTATION, device_map={"": device})
+            self.base_id, dtype=dtype, attn_implementation=ATTN_IMPLEMENTATION, **load_kwargs)
         if dtype == torch.float16:
             make_fp16_safe(base_model)  # Gemma 4's audio mask overflows fp16 otherwise
-        self.model = PeftModel.from_pretrained(base_model, str(adapter)).eval()
+        self.model = PeftModel.from_pretrained(base_model, str(adapter), torch_device=device).eval()
         # The pipeline drives the underlying model; the LoRA layers live inside it and are
-        # switched off for transcription with self.model.disable_adapter().
-        self.asr = pipeline("any-to-any", model=self.model.get_base_model(), processor=self.processor)
+        # switched off for transcription with self.model.disable_adapter(). Without an hf_device_map,
+        # pipeline() defaults to device 0 = cuda:0 (transformers 5.24 pipelines/base.py ~L835), so pass it.
+        asr_model = self.model.get_base_model()
+        asr_kwargs = {} if getattr(asr_model, "hf_device_map", None) else {"device": device}
+        self.asr = pipeline("any-to-any", model=asr_model, processor=self.processor, **asr_kwargs)
+
+        wanted = torch.device(device).type
+        found = {p.device.type for p in self.model.parameters()}
+        if found != {wanted}:
+            raise RuntimeError(f"Weights ended up on {sorted(found)}, expected only {wanted}. "
+                               f"Rerun with --device cpu to keep everything off the GPU.")
+        print(f"[voice-id] {self.base_id} + {adapter.name} on {device} ({str(dtype).replace('torch.', '')})",
+              file=sys.stderr)
 
     MIN_GPU_GB = 12  # E2B in fp16 is ~10.5 GB; smaller GPUs (e.g. a 2 GB laptop Quadro) fall back to CPU
 
     @classmethod
-    def _pick_device(cls, torch) -> str:
+    def _pick_device(cls, torch, requested=None) -> str:
+        """An explicit request is honored (or refused with a clear error); otherwise use the GPU only if it
+        has MIN_GPU_GB free right now (other programs may be using it), else the CPU."""
+        if requested is not None:
+            req = torch.device(requested)
+            if req.type == "cuda":
+                if not torch.cuda.is_available():
+                    raise SystemExit("--device cuda requested, but torch sees no CUDA GPU")
+                free, total = torch.cuda.mem_get_info(req.index or 0)
+                if free / 2**30 < cls.MIN_GPU_GB:
+                    raise SystemExit(f"--device cuda requested, but the GPU has {free / 2**30:.1f} GB free of "
+                                     f"{total / 2**30:.1f} GB; {cls.MIN_GPU_GB} GB needed. Use --device cpu.")
+            return str(req)
         if torch.cuda.is_available():
-            gb = torch.cuda.get_device_properties(0).total_memory / 2**30
-            if gb >= cls.MIN_GPU_GB:
+            free, total = torch.cuda.mem_get_info(0)
+            if free / 2**30 >= cls.MIN_GPU_GB:
                 return "cuda"
-            print(f"[voice-id] GPU has {gb:.1f} GB (< {cls.MIN_GPU_GB} GB needed); using CPU", file=sys.stderr)
+            print(f"[voice-id] GPU has {free / 2**30:.1f} GB free of {total / 2**30:.1f} GB "
+                  f"(< {cls.MIN_GPU_GB} GB needed); using CPU", file=sys.stderr)
         return "cpu"
 
     @staticmethod
@@ -153,7 +186,7 @@ def main():
     ap.add_argument("--speaker", default="andy", help="Name the adapter was trained to answer")
     ap.add_argument("--base", default=None, help="Base model id or local folder (default: from the adapter)")
     ap.add_argument("--threshold", type=float, default=None, help="Default: the adapter's tuned threshold")
-    ap.add_argument("--device", default=None, help="cuda or cpu (default: cuda if it has >= 12 GB, else cpu)")
+    ap.add_argument("--device", default=None, help="cuda or cpu (default: cuda if it has >= 12 GB free, else cpu)")
     ap.add_argument("--dtype", default=None, choices=["float16", "bfloat16", "float32"])
     ap.add_argument("--scores", action="store_true", help="Also print the score and threshold")
     args = ap.parse_args()
