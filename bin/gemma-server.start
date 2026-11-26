@@ -1,4 +1,8 @@
 #!/python/.venv/bin/python
+# Broker launcher: starts gemma4_server.py as a Pyro5 service.
+# Arguments are gemma4_server.py's own (-c config, -mxt, -ctx, -url, -afl, -d).
+# The conversation service (docs/contracts/backend-contract.md) will be
+# registered in this same daemon.
 import socket
 
 from gemma4_server import *
@@ -6,18 +10,10 @@ from gemma4_server import *
 start_time = time.time()
 _config: InitConfig = InitConfig.build(args.config_json_filepath)
 
-
-if args.override_ctx > 0:
-    print(f"context_window_size = {args.override_ctx}")
-
-
-
-model = Gemma4Server(
-    _config.gguf_file,
-    _config.mmproj_file,
-    verbose=args.verbose,
-    threads=_config.threads,
-)
+# make_server() applies the whole config: llama_server_url, llama_server_api_key
+# (or $LLAMA_SERVER_API_KEY), slot_map, developer_role, chat_template_kwargs and
+# the timeouts. -ctx is applied inside Gemma4Server.
+model = _config.make_server(verbose=args.verbose)
 print("[SUCCESS] Core LLM Engine Context loaded and stabilized.")
 
 with open(_config.instruction_path, "r") as f:
@@ -25,34 +21,25 @@ with open(_config.instruction_path, "r") as f:
         f.read().strip().replace("@_max_new_tokens", str(args.max_new_tokens))
     )
 
+# Warm-up: plain chat, no tool routing. A failure is logged, never fatal:
+# the server still registers so clients can connect.
 init_prompts: list[str] = ["State Your full designation, the time and date please."]
 for init_prompt in init_prompts:
     payload = Gemma4Server.basic_message(system_instructions, init_prompt)
     print("user:", f'"{init_prompt}"')
-
-
     _inference_time = time.time()
-    #for word in model.stream_inference(payload, args.max_new_tokens):
-    #    print(word, end="", flush=True)
-
-    response = model.multi_inference(messages=payload)
-    print(response)
-    print("inference completed in", getTotalRuntime(_inference_time))
+    try:
+        for sentence in model.stream_sentence_inference(payload, args.max_new_tokens):
+            print(sentence, end=" ", flush=True)
+        print()
+        print("inference completed in", getTotalRuntime(_inference_time))
+    except Exception as e:
+        print(f"\n[WARN] warm-up failed, starting anyway: {type(e).__name__}: {e}", file=sys.stderr)
 
 daemon = Pyro5.api.Daemon(host="0.0.0.0", port=_config.port)
-daemon_uri = (
-    str(daemon.register(obj_or_class=model, objectId=_config.server_name))
-    .lower()
-    .replace("0.0.0.0", socket.gethostname())
-)
-print(f"startup complete: {daemon_uri}")
-daemon.requestLoop()
-
-
-
-
-
-
-
+daemon.register(obj_or_class=model, objectId=_config.server_name)
+# Pyro object names are case-sensitive: lowercase only the host name.
+print(f"startup complete: PYRO:{_config.server_name}@{socket.gethostname().lower()}:{_config.port}")
 printTotalRuntime(start_time)
 print(f"kill -9 {os.getpid()}")
+daemon.requestLoop()
