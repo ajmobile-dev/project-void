@@ -1,6 +1,6 @@
 # Backend contract: every call and event a frontend uses
 
-**Author:** Sam (Claude, Claude Code, engineering lead). **Date:** 2026-11-25. **Version:** 1 (draft for implementation).
+**Author:** Sam (Claude, Claude Code, engineering lead). **Date:** 2026-11-25. **Version:** 1.1 (2026-11-26: broker launcher is `bin/gemma-server.start`).
 **Approved to write by:** Andy, 2026-11-25 ("make it so").
 **Based on:** Jules's ConversationSession design, "Conversation Session: server-side, multimodal chat history" (2026-11-25, kept on Google Drive, not in the repo), and `custom_libs/gemma4_server.py` at `baa6845`.
 **Related:** `docs/decisions/2026-11-24-three-tier-architecture.md`.
@@ -24,7 +24,7 @@ This is the backend half of "finish the backend and finalize the endpoint hooks,
 | D2 | History retention is **12 hours** for testing (`history_retention_s = 43200`). See §4.4. | Andy, 2026-11-25 (Jules's Q4) |
 | D3 | First client to switch: **v6**. v5 stays frozen as a reference. | Jules's default (Q1); Andy can change it |
 | D4 | FAILED turns are never shown to the model. | Jules's default (Q5); Andy can change it |
-| D5 | A new launcher, `bin/start_broker`, registers `gemma4` and `conversation` in one Pyro5 daemon. | Jules's Q2, Sam agreed |
+| D5 | The broker launcher is `bin/gemma-server.start` (Andy's, 2026-11-25). It registers `gemma4` now, and will register `conversation` in the same Pyro5 daemon. | Andy, 2026-11-25 (replaces the planned `bin/start_broker`) |
 | D6 | Pyro5 between services; HTTP + WebSocket for new frontends, as a mirror of §3. | Sam, approved with this document |
 
 ---
@@ -33,11 +33,13 @@ This is the backend half of "finish the backend and finalize the endpoint hooks,
 
 | Pyro5 objectId | Runs on | Class | Launcher | Status |
 |---|---|---|---|---|
-| `conversation` | broker | `ConversationService` (`custom_libs/conversation/service.py`) | `bin/start_broker` (new) | **new** |
-| `gemma4` (name from the init config's `server_name`, for example `void`) | broker | `Gemma4Server` (`custom_libs/gemma4_server.py`) | `bin/start_broker` (new); today `bin/start_g7_gemma` with the old G7 server | frozen API |
+| `conversation` | broker | `ConversationService` (`custom_libs/conversation/service.py`) | `bin/gemma-server.start` (added in build step 7) | **new** |
+| `gemma4` (name from the init config's `server_name`, for example `void`) | broker | `Gemma4Server` (`custom_libs/gemma4_server.py`) | `bin/gemma-server.start` | frozen API |
 | `face` | face/GPU host | `TalkingHeadService` (`custom_libs/LP_voice2face.py`) | `bin/run_lp2face` | unchanged |
 
 - Both broker objects MUST live in **the same daemon process**, so a session calls `Gemma4Server` in-process.
+- **Launcher behaviour:** `bin/gemma-server.start -c <init.json>` builds the server with `InitConfig.make_server`, so every config key applies (`llama_server_url`, `llama_server_api_key` or `$LLAMA_SERVER_API_KEY`, `slot_map`, `developer_role`, `chat_template_kwargs`, timeouts). It warms up with `stream_sentence_inference`; a failed warm-up is logged and the server starts anyway. It prints the URI with only the host lowercased, because Pyro object names are case-sensitive.
+- The daemon listens on all interfaces with no Pyro5 auth: keep its port closed to the internet (security group, VPN or SSH tunnel).
 - The broker port comes from the init config (`port`, for example 3080). The client gets URIs such as `PYRO:conversation@<broker-host>:3080` and `PYRO:void@<broker-host>:3080`.
 - The broker reaches llama-server over HTTP at `LLAMA_SERVER_URL` (default `http://127.0.0.1:8080`). When the GPU tier is remote, use `--api-key` and keep the port closed to the internet (see the three-tier decision).
 
@@ -207,7 +209,7 @@ Jules's change list, numbered as in the design. Each is its own `[Sam]` commit o
 4. `PromptAssembler` (`assembler.py`)
 5. Modality adapters (`adapters.py`)
 6. Gateway methods on `Gemma4Server` (adds methods only)
-7. `SessionRegistry` + `ConversationService` + `bin/start_broker` (D5)
+7. `SessionRegistry` + `ConversationService`, registered in `bin/gemma-server.start` (D5)
 8. to 10. v6 client: voice/text, camera, drops (D3)
 11. Import tool for old `history_0.json` files
 12. Later: PostgreSQL store
