@@ -422,7 +422,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["Andy creates a key<br/>in the Claude Console"] --> F["/etc/delores/claude.env<br/>ANTHROPIC_API_KEY=...<br/>owner python, mode 600"]
+    A["Andy creates a key<br/>in the Claude Console"] --> F["/etc/void/claude.env<br/>ANTHROPIC_API_KEY=...<br/>owner python, mode 600"]
     F --> L["bin/claude-server.start<br/>(systemd EnvironmentFile=,<br/>or: set -a; . claude.env)"]
     L --> E["os.environ[api_key_env]"]
     E --> S["anthropic.Anthropic()<br/>reads the env var itself"]
@@ -504,5 +504,5 @@ C1–C4 (Sam) and C5–C7 (Steve) can run side by side once C2 and C3's `_call`/
 | Q1 | Model per slot: Claude Opus 5.5 everywhere, or a cheaper model (Claude Sonnet 5.5 or Claude Haiku 5.5) for some slots, such as `emote` or images? | Claude Opus 5.5 everywhere; it's a config change later. |
 | Q2 | Video is dropped, as you suggested, so the v6 camera stays on Gemma. Do you want a Claude camera flow later (sampled frames as images, about 4 per call)? | No; revisit after phase 1. |
 | Q3 | Spending ceiling: what monthly limit should the API key have in the Console? | None set by us; Andy sets it when creating the key. |
-| Q4 | Where does the key live on the broker? | `/etc/delores/claude.env`, mode 600, loaded by the launcher; never in chat or the repo. |
+| Q4 | Where does the key live on the broker? | `/etc/void/claude.env`, mode 600, loaded by the launcher; never in chat or the repo. |
 | Q5 | Should Claude get its own port and launcher (phase 1), or share the Gemma daemon now? | Own launcher and port (3081) in phase 1. |
