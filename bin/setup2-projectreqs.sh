@@ -143,7 +143,7 @@ fi
 say "Creating the Python 3.12 venv in /python/.venv"
 [[ -x /python/.venv/bin/python ]] || python3.12 -m venv /python/.venv
 /python/.venv/bin/python -m pip install -q --upgrade pip
-/python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama huggingface_hub hf_transfer
+/python/.venv/bin/python -m pip install -q Pyro5 requests numpy colorama huggingface_hub hf_transfer "anthropic>=1,<2"
 # Steve's voice pipeline: builder packages only (numpy, scipy, soundfile). The
 # ~8 GB training venv (/python/.venv-train) is left out of images; the voice
 # pipeline builds it on first run.
