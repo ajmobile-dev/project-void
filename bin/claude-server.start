@@ -1,0 +1,61 @@
+#!/python/.venv/bin/python
+# Claude launcher: starts custom_libs/claude_server.py as a Pyro5 service.
+# Usage: bin/claude-server.start -c /python/configs/init.claude-opus-5-5.json [-d] [-mxt 200]
+# The API key comes from the environment only (ANTHROPIC_API_KEY, or an
+# `ant auth login` profile), for example: set -a; . /etc/void/claude.env; set +a
+# Design: docs/architecture/2026-11-26-claude-server.md, section 7.3.
+import argparse
+import socket
+import sys
+import time
+
+import Pyro5.api
+
+from claude_server import ClaudeConfig, ClaudeServer, credential_source
+
+parser = argparse.ArgumentParser(description="Claude Pyro5 server (Anthropic API backend)")
+parser.add_argument("-c", "--config_json_filepath", type=str, required=True, help="/path/to/init.claude-*.json")
+parser.add_argument("-d", "--verbose", action="store_true")
+parser.add_argument("-mxt", "--max_new_tokens", type=int, default=200, help="max_new_tokens for the warm-up (default 200)")
+args = parser.parse_args()
+
+start_time = time.time()
+
+# Credential check: report only where a credential was found, never any part of it.
+source = credential_source()
+if not source:
+    sys.exit(
+        "[AuthFailed] No Anthropic credential found. Set ANTHROPIC_API_KEY in the environment "
+        "(for example from /etc/void/claude.env, mode 600) or run `ant auth login`."
+    )
+print(f"[SUCCESS] Anthropic credential found ({source}).")
+
+_config: ClaudeConfig = ClaudeConfig.build(args.config_json_filepath)
+model = _config.make_server(verbose=args.verbose)
+print(f"[SUCCESS] Claude client ready. Model: {_config.model} | Effort (chat): {_config.effort_for('chat')}")
+
+system_instructions = "You are a helpful assistant."
+if _config.instruction_path:
+    with open(_config.instruction_path, "r") as f:
+        system_instructions = f.read().strip().replace("@_max_new_tokens", str(args.max_new_tokens))
+
+# Warm-up: one streamed answer. A failure is logged, never fatal.
+init_prompt = "State Your full designation, the time and date please."
+print("user:", f'"{init_prompt}"')
+_t = time.time()
+try:
+    for sentence in model.stream_sentence_inference(
+        ClaudeServer.basic_message(system_instructions, init_prompt), args.max_new_tokens
+    ):
+        print(sentence, end=" ", flush=True)
+    print()
+    print(f"inference completed in {time.time() - _t:.2f} s | {model.get_last_usage()}")
+except Exception as e:
+    print(f"\n[WARN] warm-up failed, starting anyway: {type(e).__name__}: {e}", file=sys.stderr)
+
+# No Pyro5 auth: keep this port closed to the internet (anyone who reaches it spends API money).
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=_config.port)
+daemon.register(obj_or_class=model, objectId=_config.server_name)
+print(f"startup complete: PYRO:{_config.server_name}@{socket.gethostname().lower()}:{_config.port}")
+print(f"started in {time.time() - start_time:.2f} s")
+daemon.requestLoop()

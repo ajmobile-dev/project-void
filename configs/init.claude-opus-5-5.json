@@ -1,0 +1,15 @@
+{
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "claude",
+  "port": 3082,
+  "model": "claude-opus-5-5",
+  "model_map": {"chat": null, "vision": null, "emote": null, "router": null},
+  "effort_map": {"chat": "low", "vision": "low", "emote": "low", "router": "medium"},
+  "thinking_headroom_tokens": 2048,
+  "max_input_tokens": 200000,
+  "max_tool_rounds": 4,
+  "fallbacks": "default",
+  "request_timeout": 120,
+  "max_retries": 2,
+  "api_key_env": "ANTHROPIC_API_KEY"
+}
