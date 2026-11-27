@@ -30,11 +30,12 @@ Scripts assume the repository is checked out at **`/python`**.
 | `voice_training/`, `voice_models/` | Voice-ID training audio and adapters (Steve). |
 | `docs/` | Project history, architecture, the backend contract, decisions, requirements. |
 | `docs/ai-development/` | Beck's `BECK_REPORT.pdf` and `MANIFEST.csv` from the ai-development consolidation. |
+| `documents/` | Instruction templates, personas, word lists, model lists, prompt templates (no credentials). |
 | `handoff/` | Team handoffs and `STATUS.md`. |
 | `research/` | Each AI's notes (`research/<name>/`) and the roster (`research/README.md`). |
 
-Instruction templates, personas and word lists stay **outside git** in the documents directory
-(`/python/documents` by default, or `$DELORES_DOCUMENTS_DIR`), read through `delores_paths.document()`.
+Instruction templates, personas and word lists are in `documents/` (`/python/documents` on the hosts, or
+`$DELORES_DOCUMENTS_DIR`), read through `delores_paths.document()`. Credentials never go there.
 
 ## Pegasus quick start
 

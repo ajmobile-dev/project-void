@@ -16,7 +16,7 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 - `custom_libs/`: shared libraries. Includes the Gemma servers: hardware-specific `*_gemma4_server.py`, the llama-server client `gemma4_server.py`, and `LP_voice2face.py` (LivePortrait/Ditto).
 - `configs/`: model init JSON, personas, avatars.
 - `pegasus/`: Pyro5 utility services merged from ai-development (launcher, model building, RAG, LLM tools and MCP server). Guide: `pegasus/README.md`. It reads `PEGASUS_*` settings and keeps its data under `PEGASUS_DATA_ROOT`; it does not change `ai_function_lib` (tool calling stays frozen).
-- Instruction templates, word lists and persona docs live outside the repo in the documents directory (`/python/documents` by default, or `$DELORES_DOCUMENTS_DIR`). Reach them with `from delores_paths import document` and `document("name")`, never hard-coded paths.
+- Instruction templates, word lists and persona docs live in `documents/` (tracked in project-void since 2026-11-27; `/python/documents` on the hosts, or `$DELORES_DOCUMENTS_DIR`). Reach them with `from delores_paths import document` and `document("name")`, never hard-coded paths.
 - On the hosts, the code runs from `/python/` (for example `/python/bin` and `/python/custom_libs`, with a venv at `/python/.venv`).
 
 ## Planned architecture
@@ -25,4 +25,4 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 ## Known pitfalls
 - Pyro5's serpent serializer turns `bytes` into `{"data": base64, "encoding": "base64"}`. Unwrap with `unwrap_pyro_bytes`.
 - Fedora KDE runs on Wayland: avoid GLFW and X11-only tools. Qt (PyQt6) is the UI toolkit.
-- Never commit secrets or the documents directory (`.gitignore` covers both). Credentials removed from the repo on 2026-11-23 are still in old commits, so they must be rotated.
+- Never commit secrets (`.gitignore` covers `*.key`, `*auth*.json` and `.env` files, also inside `documents/`, which is tracked). `configs/gemini.key` and `documents/hue-bridge-auth.json` were purged from history on 2026-11-27; rotate any credential that was ever committed.

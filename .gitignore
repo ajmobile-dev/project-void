@@ -1,6 +1,5 @@
-# Local data kept out of the repo (instructions, personas, word lists, credentials).
-# Code reads these via custom_libs/delores_paths.py (DELORES_DOCUMENTS_DIR).
-documents/
+# documents/ (instructions, personas, word lists) is tracked in project-void since 2026-11-27 (Andy).
+# Credentials never go in it: the rules below (*.key, *auth*.json, .env) still apply inside documents/.
 
 # Generated voice datasets (bin/build_voice_dataset.py --out); source audio in voice_training/ IS tracked
 voice_training/datasets/

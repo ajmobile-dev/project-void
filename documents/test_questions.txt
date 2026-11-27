@@ -1,0 +1,22 @@
+What is your maximum allowed number of tokens that you can generate?
+How do you feel?
+What is the physical mechanism behind the formation of a double rainbow?
+Explain the difference between a process and a thread in modern operating systems.
+Can you provide a step-by-step recipe for making sourdough bread from scratch?
+Summarize the main themes of Shakespeare's 'The Tempest' in three sentences.
+Write a short, suspenseful story about a lighthouse keeper who hears a knock on the door.
+What are the primary differences between SQL and NoSQL databases, and when should I use each?
+Translate the phrase 'The early bird catches the worm' into idiomatic French and Japanese.
+How does the concept of time dilation work according to Einstein's theory of special relativity?
+Give me five distinct ideas for a low-budget, outdoor team-building activity.
+What is the historical significance of the Magna Carta signed in 1215?
+Help me debug this Python error: 'TypeError: 'NoneType' object is not iterable'. What usually causes it?
+Compare and contrast the economic theories of John Maynard Keynes and Friedrich Hayek.
+Draft a polite email to a client explaining that their project deadline needs to be pushed back by one week.
+What are the major environmental factors that contribute to coral bleaching?
+Can you explain the mathematical proof or intuition behind the Pythagorean theorem?
+Write a poem about the transition from autumn to winter using vivid imagery.
+What are the pros and cons of implementing a four-day workweek for a software development company?
+How does a neural network backpropagation algorithm work in simple terms?
+Provide a checklist of essential items to pack for a three-day wilderness backpacking trip.
+What is the difference between a stock and a bond, and how do they fit into a diversified portfolio?

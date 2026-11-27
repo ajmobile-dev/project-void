@@ -1,0 +1,10 @@
+sentence-transformers/all-MiniLM-L12-v2
+sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+sentence-transformers/embeddinggemma-300m-medical
+sentence-transformers/paraphrase-multilingual-mpnet-base-v2
+sentence-transformers/stsb-mpnet-base-v2
+sentence-transformers/paraphrase-mpnet-base-v2
+sentence-transformers/nli-mpnet-base-v2
+sentence-transformers/multi-qa-mpnet-base-dot-v1
+sentence-transformers/multi-qa-mpnet-base-cos-v1
+sentence-transformers/all-mpnet-base-v1
