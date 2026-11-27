@@ -1,0 +1,39 @@
+# Audio, speech, video, images, UI. Every platform (Linux-only audio control is in prereqs-linux.txt).
+pillow                   # PIL
+pillow-avif-plugin       # pillow_avif
+av
+imageio[ffmpeg]
+opencv-python            # cv2 (with GUI support; the servers install the GL libraries it needs)
+cv2-enumerate-cameras
+PyTurboJPEG              # turbojpeg (needs the libturbojpeg system library)
+trimesh
+scikit-image
+PyOpenGL                 # OpenGL
+PyOpenGL-accelerate
+glfw
+imgui-bundle             # imgui_bundle
+PyQt6
+PySide6
+pygame
+pynput
+sounddevice
+soundfile
+soundcard
+soxr
+pydub
+noisereduce
+librosa
+webrtcvad-wheels         # webrtcvad
+pywhispercpp
+sherpa-onnx              # sherpa_onnx (speaker ID)
+RealtimeSTT>=1.2         # needs Python < 3.13; without the floor the Mac resolver falls back to 0.1.7
+pocket-tts               # pocket_tts
+coqui-tts                # TTS (XTTS v2)
+# LivePortrait / Ditto / FasterLivePortrait helpers
+tyro
+pykalman
+omegaconf
+einops
+mediapipe
+cython
+colored

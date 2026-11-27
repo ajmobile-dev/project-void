@@ -1,0 +1,16 @@
+# Machine learning on top of torch (installed with torch held at prereqs-torch.txt).
+transformers==5.24.1     # >= 5.5 for Gemma 4; Luther verified 5.24.1 (Steve's voice venv pins 5.24.0 separately)
+tokenizers
+safetensors
+accelerate==1.16.0
+peft==0.22.0
+trl==1.19.0
+datasets==5.2.0
+diffusers
+sentence-transformers    # sentence_transformers
+speechbrain
+pyannote.audio           # pyannote
+insightface
+onnx
+gguf
+matplotlib

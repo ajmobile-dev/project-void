@@ -1,0 +1,2 @@
+# Linux x86-64 without a GPU.
+onnxruntime

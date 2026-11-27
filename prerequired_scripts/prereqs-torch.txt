@@ -1,0 +1,9 @@
+# PyTorch, installed first and then used as a constraint for every other layer, so no later package can swap
+# the CUDA / CPU / Apple build for another one. Versions match Steve's voice-ID stack (configs/voice_id_requirements.txt)
+# and the stack Luther verified on 2026-11-27 (transformers 5.24, peft 0.22, trl 1.19).
+#   NVIDIA (Linux x86-64): PyPI wheels (CUDA 13 libraries; Turing sm_75 through Blackwell sm_120)
+#   CPU (Linux x86-64):    https://download.pytorch.org/whl/cpu
+#   Apple silicon:         PyPI wheels (Metal / MPS)
+torch==2.15.0
+torchvision==0.29.2
+torchaudio==2.11.1      # torchaudio no longer releases in step with torch; 2.11.1 requires torch>=2.11

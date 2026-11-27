@@ -1,0 +1,49 @@
+#### These were all of the setup scripts that were run over the course of the project, in theory, every package the new master will need will likely be in any of these
+#### scripts to _venv_requirements.txt.
+#### Now Sam, designed the image on the ec2 to install ALL cuda packages and let the os and our systemd script, check to see if a valid cuda device
+#### was found, if so, load the CORRECT driver, if not, then CPU or Apple drivers or libraries.
+#### 1 solid preq installation script would be ideal, else 1 solid script per architecture.. [ There should still be ONLY one for all EC2 G series servers (G4dn and higher ] (see **4)
+#### **4: Sam created a single script to do this for the ec2's already, check inside in  ajmobile-dev/ai-python[version-2]/bin
+#### Using your discression and judgement, I task you with createing the requisite setup scripts for each environment type that this code
+#### will be run in and save them to this folder AND in /python/bin/. Then check it in once you're ready.
+
+
+###################### scripts containing various iterations of setups used througout this project ##########################################
+bin/2_setup_ditto.sh
+bin/apple-install-missing-packages
+bin/chatterbox_inference
+bin/check_dependencies
+bin/create_img
+bin/fix_ort_trt_cudnn.sh
+bin/g54xlarge
+bin/g6e.xlarge
+bin/g7.4xlarge
+bin/improved_intel_model_wrapper
+bin/install-faster.live-portrait
+bin/install-llama.cpp-libs
+bin/install.pip3.14.packages
+bin/install.pip.functions
+bin/install.pip.packages
+bin/install.pip.packages_PREVIOUS
+bin/install.pocket-tts-spokenword
+bin/install.qwen3-tts
+bin/install.stable-audio-3
+bin/install.starvector
+bin/install.xtts
+bin/intel_llm.server
+bin/intel_llm_server.prompt
+bin/@pip-install
+bin/@pip.install-pfann.git
+bin/setup2-projectreqs.sh
+bin/setup_a2f_v3.sh
+bin/setup_ditto_trt_ec2.sh
+bin/setup_ditto_trt_ec2_trt11.sh
+bin/setup_g5_delores_wizard_fixed
+bin/setup-g7e.2xlarge.sh
+bin/setup_g7x
+bin/setup_talking_head.sh
+bin/steve-install-pip-requirements.sh
+bin/update.pip.packages
+
+############# pip install -r bin/[[_venv.requirements(txt)]]
+where [[[_venv.requirements(txt)]] were _venv_requirements.txt and previously _venv.requirements.txt_PREVIOUS, neither are no longer used but are kept just incase they are needed]

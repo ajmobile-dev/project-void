@@ -1,0 +1,2 @@
+# Installed from git (not on PyPI, or the PyPI release is too old).
+git+https://github.com/ageitgey/face_recognition_models   # face_recognition's model files

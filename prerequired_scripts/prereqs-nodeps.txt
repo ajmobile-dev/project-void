@@ -1,0 +1,3 @@
+# Installed with --no-deps, as bin/install.pip.packages did: their declared dependencies are stale and would
+# break the rest of the environment.
+ggml                     # custom_libs/intel_llm_servers.py imports it; PyPI's ggml 0.0.3 pins pandas==0.24.2

@@ -1,0 +1,4 @@
+# Linux only (PulseAudio/PipeWire, ALSA, GStreamer bindings). Built against the system -devel packages.
+pulsectl
+pyalsaaudio              # alsaaudio
+PyGObject                # gi (bin/c922_secure_record.py, bin/gst_fedora_devices.py)
