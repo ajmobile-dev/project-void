@@ -80,6 +80,13 @@
     "split": "train"
    },
    "rows": 8013769
+  },
+  "tinystories": {
+   "load": {
+    "path": "roneneldan/TinyStories",
+    "split": "train"
+   },
+   "note": "Gideon's suggested first scratch-pretraining corpus"
   }
  }
 }

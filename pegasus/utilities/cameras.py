@@ -71,6 +71,7 @@ def list_v4l_devices(root: str = SYSFS) -> list[dict]:
 @expose
 class CameraService(BeckService):
     object_id = "pegasus.cameras"
+    tier = "media"
 
     def _source(self, camera: str | int):
         """A V4L index, a device name keyword, or a configured network camera name."""

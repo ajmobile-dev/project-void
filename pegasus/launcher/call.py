@@ -43,8 +43,11 @@ def main(argv: list[str] | None = None) -> int:
         with Pyro5.api.Proxy(f"PYRO:{cls.object_id}@{args.remote}") as proxy:
             result = getattr(proxy, args.method)(**kwargs)
     else:
-        if args.method.startswith("_"):
-            parser.error("private methods cannot be called")
+        from pegasus.common.pyro_service import service_methods
+
+        if args.method not in service_methods(cls):
+            parser.error(f"{args.service} has no service method {args.method!r}; "
+                         f"choose from {', '.join(sorted(service_methods(cls)))}")
         result = getattr(cls(), args.method)(**kwargs)
     json.dump(result, sys.stdout, indent=2, default=str)
     print()

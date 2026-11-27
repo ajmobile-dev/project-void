@@ -16,6 +16,12 @@ Fixed on the way:
 * _test_ft_strctrd_output wrote Llama 3 chat tokens by hand; the tokenizer's
   chat template is used instead.
 
+* (Luther, 2026-11-27) ``full_finetune`` used DataCollatorForLanguageModeling
+  with pad_token == eos_token, which masks every EOS label, so fine-tuned
+  models never learned to stop; it now uses collate_causal like pretraining.
+  The real-time counterpart (warm base model, hot-swapped adapters) is
+  SpotFineTuneService in spot_finetune.py.
+
 Datasets are JSON/JSONL files under the data root with either a ``text``
 field or a ``messages`` list (see configs/example_chat_dataset.json, the old
 fine-tuning_llama-3.2-1B/data/dataset.json).
@@ -29,6 +35,8 @@ import time
 
 from pegasus.common import BeckService, expose, paths, service_method
 
+from .collate import collate_causal
+
 LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
 
@@ -41,18 +49,14 @@ def _load_json_dataset(path: str):
 @expose
 class FineTuningService(BeckService):
     object_id = "pegasus.fine_tuning"
+    tier = "gpu"
+    requirements = ("torch", "transformers", "datasets", "peft", "trl")
 
-    @service_method
+    @service_method(risk="write")
     def full_finetune(self, model: str, dataset_path: str, output_dir: str, max_steps: int = 30,
                       learning_rate: float = 5e-5, batch_size: int = 4, max_length: int = 128) -> dict:
         """Full-weight causal-LM fine-tune on a 'text' dataset (fine-tuning_gpt)."""
-        from transformers import (
-            AutoModelForCausalLM,
-            AutoTokenizer,
-            DataCollatorForLanguageModeling,
-            Trainer,
-            TrainingArguments,
-        )
+        from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments
 
         ref = paths.model_ref(model)
         tok = AutoTokenizer.from_pretrained(ref)
@@ -61,16 +65,19 @@ class FineTuningService(BeckService):
         ds = _load_json_dataset(dataset_path)
         if "text" not in ds.column_names:
             raise ValueError("[bad_dataset] full_finetune needs a 'text' field")
-        ds = ds.map(lambda b: tok(b["text"], truncation=True, max_length=max_length), batched=True,
-                    remove_columns=ds.column_names)
+        eos = tok.eos_token or ""
+        ds = ds.map(lambda b: tok([t if t.endswith(eos) else t + eos for t in b["text"]], truncation=True,
+                                  max_length=max_length, return_token_type_ids=False),
+                    batched=True, remove_columns=ds.column_names)
         out = str(paths.ensure_dir(output_dir))
         trainer = Trainer(
             model=AutoModelForCausalLM.from_pretrained(ref),
             args=TrainingArguments(output_dir=out, max_steps=max_steps, learning_rate=learning_rate,
                                    per_device_train_batch_size=batch_size, logging_steps=max(1, max_steps // 10),
-                                   save_strategy="no", report_to="none"),
+                                   warmup_steps=max(1, round(0.03 * max_steps)), save_strategy="no",
+                                   remove_unused_columns=False, report_to="none"),
             train_dataset=ds,
-            data_collator=DataCollatorForLanguageModeling(tok, mlm=False),
+            data_collator=lambda feats: collate_causal(feats, tok.pad_token_id),
             processing_class=tok,
         )
         t0 = time.time()
@@ -79,7 +86,7 @@ class FineTuningService(BeckService):
         tok.save_pretrained(out)
         return {"output_dir": out, "metrics": dict(metrics), "seconds": round(time.time() - t0, 1)}
 
-    @service_method
+    @service_method(risk="write")
     def lora_sft(self, model: str, dataset_path: str, output_dir: str, quantize_4bit: bool = True,
                  max_steps: int = 100, learning_rate: float = 2e-4, batch_size: int = 2,
                  gradient_accumulation_steps: int = 4, max_seq_length: int = 1024, lora_r: int = 16,
@@ -135,7 +142,7 @@ class FineTuningService(BeckService):
         return {"adapter_dir": out, "base_model": model, "quantized": quantize_4bit, "metrics": dict(metrics),
                 "seconds": round(time.time() - t0, 1)}
 
-    @service_method
+    @service_method(risk="write")
     def merge_adapter(self, base_model: str, adapter_dir: str, output_dir: str) -> dict:
         """Merge a LoRA adapter into full-precision base weights (fine-tuning2.py)."""
         import torch

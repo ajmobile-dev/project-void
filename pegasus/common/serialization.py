@@ -79,12 +79,33 @@ def to_jsonable(value: Any) -> Any:
     raise TypeError(f"value of type {type(value).__name__} is not JSON/serpent serializable")
 
 
-def service_method(func: Callable) -> Callable:
-    """Decorator for exposed methods: guarantees a serializable return value."""
+RISKS = ("read", "write", "destructive")
 
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        return to_jsonable(func(*args, **kwargs))
 
-    wrapper.__beck_service_method__ = True
-    return wrapper
+def service_method(func: Callable | None = None, *, risk: str | None = None, open_world: bool | None = None,
+                   idempotent: bool | None = None) -> Callable:
+    """Decorator for exposed methods: guarantees a serializable return value.
+
+    Usable bare (``@service_method``) or with tool metadata for the LLM tool
+    exporter (``@service_method(risk="destructive", open_world=True)``):
+
+    * ``risk``: "read" (no side effects), "write" (creates or changes data)
+      or "destructive" (deletes data, spends money, controls devices). When
+      omitted the exporter infers it from the method name and the policy
+      table in ``pegasus.tooling.policy``.
+    * ``open_world``: the method talks to systems outside this host.
+    * ``idempotent``: repeating the call has no extra effect.
+    """
+    if risk is not None and risk not in RISKS:
+        raise ValueError(f"[bad_argument] risk must be one of {RISKS}")
+
+    def decorate(f: Callable) -> Callable:
+        @functools.wraps(f)
+        def wrapper(*args, **kwargs):
+            return to_jsonable(f(*args, **kwargs))
+
+        wrapper.__beck_service_method__ = True
+        wrapper.__pegasus_tool__ = {"risk": risk, "open_world": open_world, "idempotent": idempotent}
+        return wrapper
+
+    return decorate(func) if func is not None else decorate

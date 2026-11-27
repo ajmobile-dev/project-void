@@ -16,6 +16,7 @@ from pegasus.common import BeckService, expose, paths, service_method, wrap_byte
 @expose
 class VideoUtils(BeckService):
     object_id = "pegasus.video"
+    tier = "media"
 
     @service_method
     def probe(self, path: str) -> dict:

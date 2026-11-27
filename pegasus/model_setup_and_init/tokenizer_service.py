@@ -26,7 +26,8 @@ Fixed on the way:
   (2 or 3), not the number of tokens.
 * The DEFAULT_TOKENIZER symlink is only replaced when asked (``link_as``).
 
-Author: Beck (Claude, Claude Code), 2026-11-26.
+Author: Beck (Claude, Claude Code), 2026-11-26. Vocabulary alignment, OEM staging and the
+chars-per-token (fertility) figure added from Gideon's tokenizer factory by Luther, 2026-11-27.
 """
 
 from __future__ import annotations
@@ -36,6 +37,18 @@ import threading
 from typing import Iterator
 
 from pegasus.common import BeckService, expose, paths, service_method
+
+#: Gideon's OEM tokenizer shortcuts (stage_oem_tokenizer); any Hub id or local path also works.
+OEM_TOKENIZERS = {"llama-3.2": "meta-llama/Llama-3.2-1B", "gpt2": "openai-community/gpt2",
+                  "bloom": "bigscience/bloom-1b7", "gemma": "google/gemma-2-2b"}
+
+
+def align_vocab(vocab_size: int, multiple: int = 64) -> int:
+    """Round a vocabulary size up to a multiple (64 keeps embedding matmuls Tensor-Core friendly; Gideon)."""
+    if multiple <= 1:
+        return int(vocab_size)
+    return ((int(vocab_size) + multiple - 1) // multiple) * multiple
+
 
 LEGACY_SPECIAL_TOKENS = {"unk_token": "_u.", "cls_token": "_c.", "sep_token": "_s.", "bos_token": "_b.",
                          "eos_token": "_e.", "pad_token": "_p.", "mask_token": "_m."}
@@ -69,6 +82,7 @@ def _corpus_files(corpus: list[str] | str, pattern: str = "*.txt") -> list[pathl
 @expose
 class TokenizerService(BeckService):
     object_id = "pegasus.tokenizer"
+    requirements = ("tokenizers", "transformers")
     legacy_object_ids = ("standalone-tokenizer",)
 
     def __init__(self, default_tokenizer: str = "gpt2") -> None:
@@ -112,6 +126,7 @@ class TokenizerService(BeckService):
             "sample": sample,
             "sample_ids": ids,
             "sample_token_count": len(ids),
+            "chars_per_token": round(len(sample) / max(len(ids), 1), 3),
             "round_trip": tok.decode(ids),
         }
 
@@ -119,7 +134,8 @@ class TokenizerService(BeckService):
     @service_method
     def train_bpe(self, corpus: list[str] | str, output_dir: str, vocab_size: int = 32_000,
                   base_tokenizer: str | None = None, lowercase: bool = False, strip_accents: bool = False,
-                  max_lines: int = 0, min_frequency: int = 2, link_as: str | None = None) -> dict:
+                  max_lines: int = 0, min_frequency: int = 2, link_as: str | None = None,
+                  vocab_multiple: int = 64) -> dict:
         """Train a new byte-level BPE tokenizer from text files and save it.
 
         Special tokens and the chat template come from ``base_tokenizer`` when
@@ -146,7 +162,8 @@ class TokenizerService(BeckService):
         tok.normalizer = normalizers.Sequence(norm)
         tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
         tok.decoder = decoders.ByteLevel()
-        trainer = trainers.BpeTrainer(vocab_size=vocab_size, min_frequency=min_frequency, special_tokens=specials,
+        trainer = trainers.BpeTrainer(vocab_size=align_vocab(vocab_size, vocab_multiple), min_frequency=min_frequency,
+                                      special_tokens=specials,
                                       initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
         tok.train_from_iterator(iter_corpus(files, max_lines), trainer=trainer)
 
@@ -208,6 +225,23 @@ class TokenizerService(BeckService):
         if link_as:
             result["link"] = self._link(out, link_as)
         return result
+
+    @service_method(risk="write")
+    def stage_oem_tokenizer(self, name: str, output_dir: str) -> dict:
+        """Copy an existing model's tokenizer (llama-3.2, gpt2, bloom, gemma or any Hub id) into the data root.
+
+        Sets pad_token to eos_token when the tokenizer has none (Gideon's stage_oem_tokenizer).
+        """
+        from transformers import AutoTokenizer
+
+        ref = OEM_TOKENIZERS.get(name, name)
+        tok = AutoTokenizer.from_pretrained(paths.model_ref(ref))
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        out = paths.ensure_dir(output_dir)
+        tok.save_pretrained(str(out))
+        return {"source": ref, "output_dir": str(out), "vocab_size": len(tok), "pad_token_id": tok.pad_token_id,
+                "bos_token_id": tok.bos_token_id, "eos_token_id": tok.eos_token_id}
 
     @staticmethod
     def _link(target: pathlib.Path, link_as: str) -> str:

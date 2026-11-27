@@ -27,6 +27,16 @@ Andy's size catalog: configs/llm_configs.json is Andy's sweep of 1,920
 parameter counts, generated with PostgreSQL. ``find_configs`` is the old
 ``is_target`` filter over it.
 
+Merged with Gideon's model factory (Luther, 2026-11-27):
+
+* Gideon's modern Llama starter presets (RMSNorm, RoPE, SwiGLU, GQA) are
+  kept, renamed to their real sizes at a 32k vocabulary. His names (nano-30M,
+  tiny-65M, small-135M, medium-360M) overstated them; the counts below are
+  exact and the old names still resolve as aliases.
+* ``create`` takes ``preset=`` and ``intermediate_size=``, and warns when the
+  embedding matrix dominates the model or the vocabulary is outside Andy's
+  guide for that size (Gideon's "vocabulary ate the model" lesson).
+
 Author: Beck (Claude, Claude Code), 2026-11-26.
 """
 
@@ -39,17 +49,42 @@ from pegasus.common import BeckService, expose, format_large_number, paths, serv
 ARCHITECTURES = {"llama": "LlamaConfig", "gpt2": "GPT2Config", "bloom": "BloomConfig"}
 
 
+#: Gideon's Llama presets, named by their parameter count at a 32,000-token vocabulary (tied embeddings).
+PRESETS = {
+    "llama-26m": {"hidden_size": 384, "intermediate_size": 1024, "num_layers": 8, "num_heads": 6, "kv_heads": 6,
+                  "max_positions": 1024, "gideon_name": "nano-30M", "use": "smoke tests, overfit checks"},
+    "llama-54m": {"hidden_size": 512, "intermediate_size": 1536, "num_layers": 12, "num_heads": 8, "kv_heads": 4,
+                  "max_positions": 2048, "gideon_name": "tiny-65M",
+                  "use": "first complete scratch pretrain (~1B tokens)"},
+    "llama-113m": {"hidden_size": 768, "intermediate_size": 2048, "num_layers": 14, "num_heads": 12, "kv_heads": 4,
+                   "max_positions": 2048, "gideon_name": "small-135M", "use": "GPT-2-small scale, ~2.3B tokens"},
+    "llama-303m": {"hidden_size": 1024, "intermediate_size": 2816, "num_layers": 24, "num_heads": 16, "kv_heads": 4,
+                   "max_positions": 4096, "gideon_name": "medium-360M", "use": "single 96 GB GPU, ~6B tokens"},
+}
+PRESET_ALIASES = {v["gideon_name"]: k for k, v in PRESETS.items()}
+
+
+def get_preset(name: str) -> dict:
+    key = PRESET_ALIASES.get(name, name)
+    if key not in PRESETS:
+        raise ValueError(f"[bad_argument] unknown preset {name!r}; choose from {sorted(PRESETS)}")
+    return {k: v for k, v in PRESETS[key].items() if k not in ("gideon_name", "use")}
+
+
 def config_kwargs(arch: str, hidden_size: int, num_layers: int, num_heads: int, vocab_size: int,
-                  max_positions: int = 4096, intermediate_ratio: float = 2.75, kv_heads: int | None = None) -> dict:
+                  max_positions: int = 4096, intermediate_ratio: float = 2.75, kv_heads: int | None = None,
+                  intermediate_size: int | None = None) -> dict:
     """Architecture-specific config keys for the same four size knobs."""
     if hidden_size % num_heads:
         raise ValueError("[bad_argument] hidden_size must be divisible by num_heads")
     if vocab_size <= 0:
         raise ValueError("[bad_argument] vocab_size must be > 0")
+    if kv_heads and num_heads % kv_heads:
+        raise ValueError("[bad_argument] num_heads must be a multiple of kv_heads")
     if arch == "llama":
         return {"hidden_size": hidden_size, "num_hidden_layers": num_layers, "num_attention_heads": num_heads,
                 "num_key_value_heads": kv_heads or num_heads,
-                "intermediate_size": int(hidden_size * intermediate_ratio),
+                "intermediate_size": intermediate_size or int(hidden_size * intermediate_ratio),
                 "vocab_size": vocab_size, "max_position_embeddings": max_positions, "hidden_act": "silu",
                 "rms_norm_eps": 1e-5, "initializer_range": 0.02, "tie_word_embeddings": True}
     if arch == "gpt2":
@@ -143,9 +178,51 @@ def find_configs(min_params: int, max_params: int, min_hidden_size: int = 0,
     return sorted(out, key=lambda r: r["total_parameters"])
 
 
+def load_vocab_guide() -> list[dict]:
+    import json
+
+    with open(CATALOG_FILE.with_name("vocab_guide.json"), encoding="utf-8") as fh:
+        return json.load(fh)["guide"]
+
+
+def vocab_warnings(num_parameters: int, vocab_size: int, hidden_size: int) -> list[str]:
+    """Warnings when the embedding matrix dominates or the vocabulary is outside Andy's guide."""
+    warnings = []
+    embed = vocab_size * hidden_size
+    share = embed / max(num_parameters, 1)
+    if share > 0.5:
+        warnings.append(f"embedding_heavy: the {vocab_size}-token embedding is {share:.0%} of the parameters; "
+                        "a smaller vocabulary (16k-32k for sub-1B models) leaves more capacity for the layers")
+    guide = load_vocab_guide()
+    row = min(guide, key=lambda g: abs(g["parameters"] - num_parameters))
+    if not row["vocab_min"] <= vocab_size <= row["vocab_max"] and abs(row["parameters"] - num_parameters) <= \
+            0.5 * num_parameters:
+        warnings.append(f"vocab_outside_guide: Andy's guide suggests {row['vocab_min']}-{row['vocab_max']} tokens "
+                        f"for ~{row['model_size']} parameters")
+    return warnings
+
+
 @expose
 class ModelFactory(BeckService):
     object_id = "pegasus.model_factory"
+    tier = "gpu"
+    requirements = ("torch", "transformers")
+
+    @service_method(risk="read")
+    def list_presets(self, vocab_size: int = 32_000) -> list[dict]:
+        """Llama starter presets with exact parameter counts, Chinchilla token budgets and training memory."""
+        from pegasus.common.preflight import estimate_gb
+
+        rows = []
+        for name, cfg in PRESETS.items():
+            n = estimate_parameters("llama", cfg["hidden_size"], cfg["num_layers"], vocab_size,
+                                    num_heads=cfg["num_heads"], kv_heads=cfg["kv_heads"],
+                                    intermediate_size=cfg["intermediate_size"])
+            rows.append({"preset": name, "formerly": cfg["gideon_name"], "use": cfg["use"], "parameters": n,
+                         "parameters_human": format_large_number(n), "chinchilla_tokens": 20 * n,
+                         "full_train_memory_gb": estimate_gb(n, "full_train"),
+                         "config": {k: v for k, v in cfg.items() if k not in ("gideon_name", "use")}})
+        return rows
 
     @service_method
     def size_grid(self, arch: str = "llama", vocab_size: int = 32_000, hidden_sizes: list[int] | None = None,
@@ -161,12 +238,16 @@ class ModelFactory(BeckService):
                              "parameters": p, "parameters_human": format_large_number(p)})
         return sorted(rows, key=lambda r: r["parameters"])
 
-    @service_method
+    @service_method(risk="write")
     def create(self, output_dir: str, tokenizer: str, arch: str = "llama", hidden_size: int = 512,
                num_layers: int = 8, num_heads: int = 16, max_positions: int = 4096,
                base_config: str | None = None, dtype: str = "bfloat16", kv_heads: int | None = None,
-               intermediate_ratio: float = 2.75) -> dict:
+               intermediate_ratio: float = 2.75, preset: str | None = None,
+               intermediate_size: int | None = None) -> dict:
         """Create a freshly initialised model sized for a tokenizer and save it with that tokenizer.
+
+        ``preset`` (see list_presets) sets the llama sizes in one word and
+        overrides the size arguments.
 
         ``base_config`` copies a Hub model's config first (mk_model used
         repos()[0], a Llama 3 config) and then applies the size overrides.
@@ -177,10 +258,16 @@ class ModelFactory(BeckService):
         import torch
         from transformers import AutoConfig, AutoTokenizer, BloomConfig, GPT2Config, LlamaConfig
 
+        if preset:
+            arch = "llama"
+            sizes = get_preset(preset)
+            hidden_size, num_layers, num_heads = sizes["hidden_size"], sizes["num_layers"], sizes["num_heads"]
+            kv_heads, intermediate_size = sizes["kv_heads"], sizes["intermediate_size"]
+            max_positions = sizes["max_positions"]
         tok = AutoTokenizer.from_pretrained(paths.model_ref(tokenizer))
         vocab = len(tok)
         overrides = config_kwargs(arch, hidden_size, num_layers, num_heads, vocab, max_positions,
-                                   intermediate_ratio, kv_heads)
+                                   intermediate_ratio, kv_heads, intermediate_size)
         if base_config:
             config = AutoConfig.from_pretrained(base_config)
             for k, v in overrides.items():
@@ -203,16 +290,14 @@ class ModelFactory(BeckService):
         model.save_pretrained(str(out))
         tok.save_pretrained(str(out))
         n = model.num_parameters()
-        return {"output_dir": str(out), "arch": arch, "parameters": n, "parameters_human": format_large_number(n),
-                "vocab_size": vocab, "init_check": check, "config": config.to_dict()}
+        return {"output_dir": str(out), "arch": arch, "preset": preset, "parameters": n,
+                "parameters_human": format_large_number(n), "vocab_size": vocab, "init_check": check,
+                "warnings": vocab_warnings(n, vocab, hidden_size), "config": config.to_dict()}
 
     @service_method
     def recommend_vocab(self, num_parameters: int) -> dict:
         """Andy's vocabulary-size guide (configs/vocab_guide.json): the range for the nearest model size."""
-        import json
-
-        with open(CATALOG_FILE.with_name("vocab_guide.json"), encoding="utf-8") as fh:
-            guide = json.load(fh)["guide"]
+        guide = load_vocab_guide()
         row = min(guide, key=lambda g: abs(g["parameters"] - num_parameters))
         return {"num_parameters": num_parameters, "nearest_model_size": row["model_size"],
                 "vocab_min": row["vocab_min"], "vocab_max": row["vocab_max"]}

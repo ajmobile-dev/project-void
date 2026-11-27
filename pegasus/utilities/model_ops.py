@@ -51,6 +51,7 @@ def _check(cmd: list[str]) -> str:
 @expose
 class ModelOpsService(BeckService):
     object_id = "pegasus.model_ops"
+    tier = "gpu"
 
     def __init__(self) -> None:
         super().__init__()

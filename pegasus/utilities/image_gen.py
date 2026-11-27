@@ -27,6 +27,7 @@ DEFAULT_MODEL = "CompVis/stable-diffusion-v1-4"
 @expose
 class ImageGenService(BeckService):
     object_id = "pegasus.image_gen"
+    tier = "gpu"
 
     def __init__(self) -> None:
         super().__init__()

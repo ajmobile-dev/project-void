@@ -64,6 +64,7 @@ def robotic(samples, sample_rate: int, carrier_hz: float = 50.0, mix: float = 0.
 @expose
 class SpeechOutService(BeckService):
     object_id = "pegasus.speech_out"
+    tier = "media"
 
     def __init__(self) -> None:
         super().__init__()

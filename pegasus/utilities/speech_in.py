@@ -64,6 +64,7 @@ def closest_name(heard: str, names: list[str], cutoff: float = 0.5) -> dict:
 @expose
 class SpeechInService(BeckService):
     object_id = "pegasus.speech_in"
+    tier = "media"
 
     def __init__(self, asr_model: str = "openai/whisper-base") -> None:
         super().__init__()
@@ -143,3 +144,27 @@ class SpeechInService(BeckService):
                 raise RuntimeError("[no_default_sink]")
             pulse.volume_set_all_chans(sink, volume)
         return self.get_volume()
+
+    @service_method(risk="read")
+    def list_sinks(self) -> list[dict]:
+        """Every PulseAudio/PipeWire output with its volume, mute state and whether it is the default."""
+        import pulsectl
+
+        with pulsectl.Pulse("pegasus") as pulse:
+            default = pulse.server_info().default_sink_name
+            return [{"index": int(s.index), "name": s.name, "description": s.description,
+                     "volume": round(pulse.volume_get_all_chans(s), 3), "muted": bool(s.mute),
+                     "is_default": s.name == default} for s in pulse.sink_list()]
+
+    @service_method(risk="write")
+    def set_mute(self, muted: bool, sink_name: str | None = None) -> dict:
+        """Mute or unmute an output (default: the default sink). From Gideon's PulseAudioUtility."""
+        import pulsectl
+
+        with pulsectl.Pulse("pegasus") as pulse:
+            target = sink_name or pulse.server_info().default_sink_name
+            sink = next((s for s in pulse.sink_list() if s.name == target), None)
+            if sink is None:
+                raise RuntimeError(f"[not_found] audio output {target!r}")
+            pulse.mute(sink, bool(muted))
+        return {"sink": target, "muted": bool(muted)}

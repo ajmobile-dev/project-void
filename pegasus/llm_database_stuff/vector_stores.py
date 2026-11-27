@@ -74,6 +74,31 @@ class MemoryVectorStore:
         self._rows.clear()
         return n
 
+    # Persistence as plain JSON. Gideon's FAISS index was reloaded with
+    # allow_dangerous_deserialization=True (a pickle) from a path any Pyro5
+    # caller could choose, which is remote code execution; JSON cannot be.
+    def save(self, path) -> int:
+        import pathlib
+
+        target = pathlib.Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"format": "pegasus-memory-vectors", "version": 1,
+                       "rows": [{"id": r, "content": c, "metadata": m, "vector": vec} for r, c, m, vec in self._rows]},
+                      fh)
+        tmp.replace(target)
+        return len(self._rows)
+
+    def load(self, path) -> int:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if data.get("format") != "pegasus-memory-vectors":
+            raise ValueError("[bad_argument] not a pegasus memory-vector file")
+        self._rows = [(int(r["id"]), str(r["content"]), dict(r["metadata"]), [float(x) for x in r["vector"]])
+                      for r in data["rows"]]
+        return len(self._rows)
+
 
 class PgVectorStore:
     """Documents with embeddings in PostgreSQL (pgvector), cosine distance (<=>)."""

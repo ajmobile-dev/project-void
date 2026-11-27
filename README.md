@@ -12,17 +12,21 @@ Scripts assume the repository is checked out at **`/python`**.
 
 | Branch | What it is |
 |---|---|
-| `version-2` | This version: consolidated, with the `pegasus/` service package (Beck, 27 November 2026). |
+| `version-3` | This version: `pegasus/` merged with Gideon's gold standard (dual-mode launcher, spot fine-tuning, scratch-to-spot-tune pipeline, LLM tool exporter and MCP server; Luther, 27 November 2026). See `pegasus/README.md` and `pegasus/docs/MERGE_REPORT.md`. |
+| `version-2` | Consolidated, with the `pegasus/` service package (Beck, 27 November 2026). |
 | `version-1` | The previous `version-2`: the November reorganisation with every script, archive and older version. Anything removed here is there. |
 | `main` | The original snapshot. |
 
-`BECK_REPORT.pdf` in this folder describes every change; `MANIFEST.csv` lists every file of version-1 with what happened to it.
+`BECK_REPORT.pdf` in this folder describes every version-2 change; `MANIFEST.csv` lists every file of version-1 with what happened to it.
+For version-3, `pegasus/docs/MERGE_REPORT.md` describes the merge and `pegasus/docs/MERGE_MANIFEST.csv` maps every file of
+both gold standards (and the 275 legacy files) to its place in `pegasus/`.
 
 ## Layout
 
 | Folder | Contents |
 |---|---|
-| `pegasus/` | Pyro5 utility services (see below), launcher, tests. |
+| `pegasus/` | Pyro5 utility services (see below), dual-mode launcher, cluster manifest, tests. |
+| `pegasus/tooling/` | LLM tool registry, router (`pegasus.tools`), exporters (OpenAI/Gemma JSON, MCP, ai_function_lib module) and the MCP server. |
 | `pegasus/model_setup_and_init/` | Tokenizers, datasets, token counting, model creation, pretraining, fine-tuning (with Andy's size catalog and vocabulary guide). |
 | `pegasus/llm_database_stuff/` | RAG (pgvector or in-memory), document ingestion, Postgres, SQL batch loading. |
 | `ai_function_lib/` | Tools the Gemma servers load for the model (`ajmobile_utils.py`), now backed by pegasus. |
@@ -33,11 +37,21 @@ Scripts assume the repository is checked out at **`/python`**.
 
 ## Pegasus services
 
-Start any set of services on one Pyro5 daemon (default 127.0.0.1:5440):
+Start any set of services on one Pyro5 daemon (default 127.0.0.1:5440), or one service per port in
+cluster mode (ports and node roles in `pegasus/cluster_manifest.json`):
 
 ```bash
 python3 /python/pegasus/launcher/serve.py --list
 python3 /python/pegasus/launcher/serve.py --services time,weather,news,aws --port 5440
+python3 /python/pegasus/launcher/serve.py --node void-0
+python3 /python/pegasus/launcher/serve.py --cluster --service spot_finetune
+```
+
+Expose the services to Claude (MCP) or export them as tool definitions for Gemma/FunctionGemma:
+
+```bash
+python3 -m pegasus.tooling.mcp_server --remote 127.0.0.1:5440
+python3 -m pegasus.tooling.export --format openai --services weather,news,time
 ```
 
 Call one method without a daemon, for example from a shell script:
@@ -62,6 +76,11 @@ python3 /python/pegasus/launcher/call.py weather current '{"place": "Queens, NY"
 | Model operations | `pegasus.model_ops` | `hf_model2guff`, `gemma-4.quantize.and.gguf`, Gemini key checks |
 | Web, shell | `pegasus.web`, `pegasus.shell` | `_web`, `py_chrome`; allowlisted status commands |
 | Inference | `pegasus.inference` | local/HF-API generation and vision |
+| Model setup | `pegasus.tokenizer`, `.token_counter`, `.datasets`, `.model_factory`, `.pretraining`, `.fine_tuning` | the model-building scripts of `old_python_stuff` (both gold standards) |
+| Spot fine-tuning | `pegasus.spot_finetune` | Gideon's real-time LoRA service (warm base model, hot-swapped adapters) |
+| Pipeline | `pegasus.pipeline` | tokenizer -> packed dataset -> model -> pretrain -> readiness gate -> spot tune |
+| LLM tools | `pegasus.tools` | hand-written tool wrappers: lists and calls every service method as a tool |
+| RAG, documents, Postgres | `pegasus.rag`, `.documents`, `.postgres`, `.sql_batch` | FAISS/pgvector examples, `pgdbConnector`, `generate_sql` |
 
 Methods that change things (EC2 start/stop/resize/launch) return a plan
 unless called with `confirm=True`. Pyro5 has no authentication: keep the
@@ -69,7 +88,8 @@ port on localhost or a firewalled private network.
 
 ## Configuration
 
-Paths resolve under `BECK_DATA_ROOT` (default `~/beck_data`; on hosts `/python/data` fits). Keys and
+Settings are read as `PEGASUS_<NAME>`, falling back to `BECK_<NAME>`. Paths resolve under `PEGASUS_DATA_ROOT`
+(or `BECK_DATA_ROOT`; default `~/pegasus_data`; on hosts `/python/data` fits). Keys and
 credentials come only from the environment: `GOOGLE_SERVICES_SPI_KEY` (as set in `/etc/profile.d/ajmobile_env.sh`),
 `GEMINI_API_KEY`, `HF_TOKEN`, AWS credentials, `BECK_PG_DSN`, and camera URLs as `PEGASUS_CAMERA_<NAME>_URL`.
 Other settings: `PEGASUS_AWS_REGION`, `PEGASUS_EC2_KEY_NAME`, `PEGASUS_WEB_ALLOWLIST`/`BECK_WEB_ALLOWLIST`,

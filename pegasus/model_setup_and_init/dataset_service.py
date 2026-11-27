@@ -14,7 +14,8 @@ of which Pyro5 can send; its ``save_batched`` had ``remaining=-1`` instead of
 ``remaining -= 1`` so it never stopped at ``num_batches``; and its daemon
 registration sat after ``os._exit(0)``, so it never served at all.
 
-Author: Beck (Claude, Claude Code), 2026-11-26.
+Author: Beck (Claude, Claude Code), 2026-11-26. Hub/catalog packing and the mount/get_batch
+batch server (from Gideon's DatasetPipelineUtility) added by Luther, 2026-11-27.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import json
 import os
 import pathlib
 import time
+import urllib.parse
 
 from pegasus.common import BeckService, expose, format_large_number, paths, service_method
 
@@ -59,10 +61,12 @@ def _normalise_columns(ds, keep_extra: bool = False):
 class DatasetService(BeckService):
     object_id = "pegasus.datasets"
     legacy_object_ids = ("dataset_server", "dataset-server")
+    requirements = ("datasets", "transformers")
 
     def __init__(self) -> None:
         super().__init__()
         self._streams: dict = {}
+        self._mounted: dict = {}
 
     # ---- catalog and streams (legacy DatasetServer API) ----------------------
     def _stream(self, name: str):
@@ -230,11 +234,14 @@ class DatasetService(BeckService):
     @service_method
     def build_packed_dataset(self, source: list[str] | str, output_dir: str, tokenizer: str = "gpt2",
                              block_size: int = 1024, pattern: str = "*.txt", text_column: str = "text",
-                             batch_size: int = 2_000, num_proc: int | None = None) -> dict:
+                             batch_size: int = 2_000, num_proc: int | None = None, max_rows: int = 0) -> dict:
         """Tokenize and pack text into dense block_size sequences for pretraining (no padding).
 
-        source: a dataset saved with save_to_disk (uses text_column) or text
-        files / a directory of them. Each text gets an EOS token appended, the
+        source: a dataset saved with save_to_disk (uses text_column), text
+        files / a directory of them, or a Hub stream: ``catalog:<name>`` (see
+        catalog()) or ``hub:<repo>[:<config>]``, which need ``max_rows`` so a
+        call never downloads a whole web corpus by accident (Gideon's
+        build_packed_dataset loaded Hub datasets directly). Each text gets an EOS token appended, the
         token stream is concatenated and cut into block_size chunks; the
         leftover tail of each map batch is dropped and reported. Packing idea
         from Gideon's notes; the padded alternative is tokenize_saved.
@@ -242,11 +249,14 @@ class DatasetService(BeckService):
         from datasets import load_dataset, load_from_disk
 
         t0 = time.time()
-        first = paths.resolve(source if isinstance(source, str) else source[0], must_exist=True)
-        if isinstance(source, str) and first.is_dir() and (first / "dataset_info.json").exists():
-            ds = load_from_disk(str(first))
+        if isinstance(source, str) and source.startswith(("catalog:", "hub:")):
+            ds, text_column = self._take_stream(source, max_rows, text_column), "text"
         else:
-            ds = load_dataset("text", data_files=[str(f) for f in _expand(source, pattern)], split="train")
+            first = paths.resolve(source if isinstance(source, str) else source[0], must_exist=True)
+            if isinstance(source, str) and first.is_dir() and (first / "dataset_info.json").exists():
+                ds = load_from_disk(str(first))
+            else:
+                ds = load_dataset("text", data_files=[str(f) for f in _expand(source, pattern)], split="train")
         if text_column != "text":
             ds = ds.rename_column(text_column, "text")
         tok = _load_tokenizer(tokenizer)
@@ -276,6 +286,54 @@ class DatasetService(BeckService):
         return {"output_dir": str(target), "blocks": len(packed), "block_size": blk, "tokens": total_tokens,
                 "packed_tokens": len(packed) * blk, "dropped_tail_tokens": dropped,
                 "tokens_human": format_large_number(total_tokens), "seconds": round(time.time() - t0, 3)}
+
+    def _take_stream(self, source: str, max_rows: int, text_column: str):
+        """First max_rows texts of a catalog or Hub stream as an in-memory dataset."""
+        from datasets import Dataset, load_dataset
+
+        if max_rows <= 0:
+            raise ValueError("[bad_argument] Hub and catalog sources need max_rows > 0")
+        kind, _, name = source.partition(":")
+        if kind == "catalog":
+            stream = self._stream(name)
+            column = load_catalog()[name].get("text_column", "text")
+            column = "text" if column in RENAME_COLUMNS else column
+        else:
+            repo, _, config = name.partition(":")
+            stream = load_dataset(repo, name=config or None, split="train", streaming=True)
+            column = text_column
+        rows = [{"text": r[column]} for r in stream.take(max_rows) if isinstance(r.get(column), str)]
+        if not rows:
+            raise ValueError(f"[bad_dataset] no {column!r} text in the first {max_rows} rows of {source}")
+        return Dataset.from_list(rows)
+
+    # ---- batch server (Gideon's mount_dataset / get_batch) ------------------
+    @service_method(risk="read")
+    def mount(self, alias: str, dataset_dir: str) -> dict:
+        """Memory-map a saved dataset so clients can stream slices of it with get_batch."""
+        from datasets import load_from_disk
+
+        ds = load_from_disk(str(paths.resolve(dataset_dir, must_exist=True)))
+        self._mounted[alias] = ds
+        return {"alias": alias, "rows": len(ds), "columns": ds.column_names}
+
+    @service_method(risk="read")
+    def get_batch(self, alias: str, start: int, batch_size: int = 32, columns: list[str] | None = None) -> dict:
+        """Rows [start, start + batch_size) of a mounted dataset as plain lists."""
+        if alias not in self._mounted:
+            raise KeyError(f"[not_found] dataset alias {alias!r} is not mounted")
+        if start < 0 or batch_size <= 0 or batch_size > 10_000:
+            raise ValueError("[bad_argument] need start >= 0 and 0 < batch_size <= 10000")
+        ds = self._mounted[alias]
+        if columns:
+            ds = ds.select_columns(columns)
+        end = min(len(ds), start + batch_size)
+        return {"alias": alias, "start": start, "end": end, "total_rows": len(ds),
+                "data": ds[start:end] if end > start else {c: [] for c in ds.column_names}}
+
+    @service_method(risk="read")
+    def unmount(self, alias: str) -> bool:
+        return self._mounted.pop(alias, None) is not None
 
     # ---- editing ------------------------------------------------------------
     @service_method
@@ -352,14 +410,11 @@ class DatasetService(BeckService):
     @service_method
     def list_parquet_urls(self, repo_id: str, split: str | None = None) -> list[dict]:
         """Parquet shards of a Hub dataset from datasets-server (download_parquet-files)."""
-        import requests
+        from pegasus.utilities.web_utils import safe_get
 
-        from pegasus.utilities.web_utils import check_url
-
-        url = check_url(f"https://datasets-server.huggingface.co/parquet?dataset={repo_id}")
         token = os.environ.get("HF_TOKEN")
-        resp = requests.get(url, headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=60)
-        resp.raise_for_status()
+        resp = safe_get(f"https://datasets-server.huggingface.co/parquet?dataset={urllib.parse.quote(repo_id)}",
+                        timeout=60, headers={"Authorization": f"Bearer {token}"} if token else {})
         files = resp.json().get("parquet_files", [])
         return [{"url": f["url"], "size": f.get("size"), "config": f.get("config"), "split": f.get("split")}
                 for f in files if split is None or f.get("split") == split]
@@ -367,9 +422,7 @@ class DatasetService(BeckService):
     @service_method
     def download_parquet(self, repo_id: str, output_dir: str, split: str | None = None, max_files: int = 0) -> dict:
         """Download parquet shards directly (the old script wrote a curl shell script instead)."""
-        import requests
-
-        from pegasus.utilities.web_utils import check_url
+        from pegasus.utilities.web_utils import safe_get
 
         shards = self.list_parquet_urls(repo_id, split)
         if max_files:
@@ -381,8 +434,7 @@ class DatasetService(BeckService):
             if target.exists() and shard.get("size") and target.stat().st_size == shard["size"]:
                 saved.append(str(target))
                 continue
-            with requests.get(check_url(shard["url"]), stream=True, timeout=600) as resp:
-                resp.raise_for_status()
+            with safe_get(shard["url"], stream=True, timeout=600) as resp:
                 with open(target, "wb") as fh:
                     for chunk in resp.iter_content(1 << 20):
                         fh.write(chunk)

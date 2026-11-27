@@ -19,10 +19,14 @@ if str(ROOT) not in sys.path:
 
 @pytest.fixture(autouse=True)
 def data_root(tmp_path, monkeypatch):
+    import os
+
+    for name in list(os.environ):  # host settings must not leak into tests
+        if name.startswith(("PEGASUS_", "BECK_")):
+            monkeypatch.delenv(name, raising=False)
     root = tmp_path / "data"
     root.mkdir()
     monkeypatch.setenv("BECK_DATA_ROOT", str(root))
-    monkeypatch.delenv("BECK_ALLOWED_DIRS", raising=False)
     return root
 
 

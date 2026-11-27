@@ -1,0 +1,343 @@
+source,original_path,disposition,new_location,notes
+gideons_gold_standard,audio/__init__.py,replaced,pegasus/utilities/__init__.py,
+gideons_gold_standard,audio/audio_services.py,merged,"pegasus/utilities/speech_in.py (transcribe, list_sinks, set_mute, volume), pegasus/utilities/speech_out.py (synthesize, generate_music)",WAV bytes over serpent; mic/speaker stay on clients; transcribe_file path read was unsandboxed
+gideons_gold_standard,cluster_manifest.json,merged,pegasus/cluster_manifest.json,"ports 9101-9115 kept by function, 9110 reserved for Audio2face, node roles void-0/void-media/kiosk + broker; pulseaudio (9113) and stable_audio (9114) folded into speech_in/speech_out; marshal replaced by serpent + unwrap_pyro_bytes"
+gideons_gold_standard,datasets/__init__.py,dropped,,a package named 'datasets' shadows Hugging Face datasets when the launcher puts the root on sys.path: every dataset/pretrain/spot call would fail to import
+gideons_gold_standard,datasets/dataset_service.py,merged,"pegasus/model_setup_and_init/dataset_service.py: build_packed_dataset (catalog:/hub: sources), mount/get_batch/unmount",packing already in Beck's; SQL generator superseded by SqlBatchService (validated identifiers)
+gideons_gold_standard,intelligence/__init__.py,replaced,pegasus/llm_database_stuff/__init__.py,
+gideons_gold_standard,intelligence/inference_gateway.py,superseded,pegasus/utilities/inference_service.py; pegasus/tooling/,tool-schema registry replaced by the generated registry/exporter; generation already in InferenceService
+gideons_gold_standard,intelligence/rag_service.py,merged,"pegasus/llm_database_stuff/rag_service.py: add_file (pdf/docx), add_files, query, save_index/load_index",FAISS reload used allow_dangerous_deserialization=True from a caller-chosen path (pickle RCE); replaced by JSON persistence; LangChain dependency dropped
+gideons_gold_standard,intelligence/web_scraper_service.py,merged,"pegasus/utilities/web_utils.py: fetch_clean_text, safe_get",no allowlist in Gideon's version; Beck's allowlist kept and redirect bypass fixed
+gideons_gold_standard,refactoring-details.pdf,reference,pegasus/docs/MERGE_REPORT.md,"Gideon's diagnosis and pretraining syllabus; WSD, BPB, grad-norm spikes, readiness gate implemented from it"
+gideons_gold_standard,service_launcher.py,merged,pegasus/launcher/serve.py,"per-service cluster mode (--cluster --service), name server (--ns), NAT (--nathost), SIGTERM handling; default bind changed 0.0.0.0 -> 127.0.0.1 with warning banner"
+gideons_gold_standard,training/__init__.py,replaced,pegasus/model_setup_and_init/__init__.py,
+gideons_gold_standard,training/model_factory.py,merged,"pegasus/model_setup_and_init/model_factory.py: PRESETS, list_presets, create(preset=)",presets renamed to real sizes (26.45M/54.15M/112.68M/303.35M at 32k); no ln(V) gate in Gideon's version
+gideons_gold_standard,training/pretrain_service.py,not adopted as code,pegasus/model_setup_and_init/pretraining.py,"would crash: os not imported, warmup_ratio and overwrite_output_dir removed in transformers 5, progress callback looked up _jobs on the callback; DataCollatorForLanguageModeling masked EOS. Ideas adopted: defaults, eval PPL, resume, sanity generation, jobs"
+gideons_gold_standard,training/spot_finetune_service.py,adopted and fixed,pegasus/model_setup_and_init/spot_finetune.py,"adapter path nesting bug fixed, sandboxed paths, warmup_steps, 4-bit needs CUDA, preflight, prompt-completion loss, disable_adapter context, jobs"
+gideons_gold_standard,training/tokenizer_service.py,merged,"pegasus/model_setup_and_init/tokenizer_service.py: align_vocab (vocab_multiple=64), stage_oem_tokenizer, chars_per_token",BPE/WordPiece training already in Beck's
+gideons_gold_standard,vision/__init__.py,replaced,pegasus/utilities/__init__.py,
+gideons_gold_standard,vision/vision_services.py,merged,pegasus/utilities/inference_service.py: describe_image; pegasus/utilities/video_utils.py: sample_frames; pegasus/utilities/cameras.py (RTSP),image_url fetch had no allowlist (SSRF); no_grad added to describe_image
+gideons_gold_standard,void_core/__init__.py,replaced,pegasus/common/__init__.py,
+gideons_gold_standard,void_core/pyro_base.py,merged,"pegasus/common/config.py, pegasus/common/pyro_service.py, pegasus/launcher/serve.py","optional cluster.env loading (never required, never overrides), node name, NS registration; to_serializable superseded by Beck's stricter to_jsonable; decode_binary_payload superseded by unwrap_pyro_bytes"
+gideons_gold_standard,void_core/system_utils.py,merged,"pegasus/utilities/system_utils.py: metrics, estimate_pretraining_time, set_address_space_limit; pegasus/common/preflight.py",file helpers already in FileUtils (sandboxed); Gideon's safe_remove had no root guard
+becks_gold_standard,BECK_REPORT.pdf,superseded,ai-development/BECK_REPORT.pdf (version-2 report); pegasus/docs/MERGE_REPORT.md,
+becks_gold_standard,MANIFEST.csv,superseded,pegasus/docs/MERGE_MANIFEST.csv (legacy rows below),
+becks_gold_standard,README.md,superseded,pegasus/README.md,
+becks_gold_standard,common/__init__.py,kept,pegasus/common/__init__.py,
+becks_gold_standard,common/formatting.py,kept,pegasus/common/formatting.py,
+becks_gold_standard,common/jobs.py,kept and extended,pegasus/common/jobs.py,progress reporting and cancellation added
+becks_gold_standard,common/paths.py,kept and extended,pegasus/common/paths.py,PEGASUS_DATA_ROOT / PEGASUS_ALLOWED_DIRS with BECK_ fallback; default ~/pegasus_data
+becks_gold_standard,common/pyro_service.py,kept and extended,pegasus/common/pyro_service.py,"tier, requirements, min_vram_gb; describe() returns JSON Schemas and risk"
+becks_gold_standard,common/serialization.py,kept and extended,pegasus/common/serialization.py,"@service_method(risk=, open_world=, idempotent=) metadata"
+becks_gold_standard,launcher/__init__.py,kept,pegasus/launcher/__init__.py,
+becks_gold_standard,launcher/client_example.py,kept,pegasus/launcher/client_example.py,
+becks_gold_standard,launcher/serve.py,kept and extended,pegasus/launcher/serve.py,"dual mode (multiplexed default + cluster), --node, --ns, --nathost; aliases share one instance"
+becks_gold_standard,llm_database_stuff/__init__.py,kept,pegasus/llm_database_stuff/__init__.py,
+becks_gold_standard,llm_database_stuff/embeddings.py,kept,pegasus/llm_database_stuff/embeddings.py,
+becks_gold_standard,llm_database_stuff/rag_service.py,kept and extended,pegasus/llm_database_stuff/rag_service.py,"ingest_url, add_files, query, JSON persistence"
+becks_gold_standard,llm_database_stuff/schema.sql,kept,pegasus/llm_database_stuff/schema.sql,
+becks_gold_standard,llm_database_stuff/sql_batch.py,kept,pegasus/llm_database_stuff/sql_batch.py,
+becks_gold_standard,llm_database_stuff/vector_stores.py,kept and extended,pegasus/llm_database_stuff/vector_stores.py,MemoryVectorStore save/load (JSON)
+becks_gold_standard,model_setup_and_init/__init__.py,kept,pegasus/model_setup_and_init/__init__.py,
+becks_gold_standard,model_setup_and_init/configs/dataset_catalog.json,kept,pegasus/model_setup_and_init/configs/dataset_catalog.json,
+becks_gold_standard,model_setup_and_init/configs/example_chat_dataset.json,kept,pegasus/model_setup_and_init/configs/example_chat_dataset.json,
+becks_gold_standard,model_setup_and_init/configs/llm_configs.json,kept,pegasus/model_setup_and_init/configs/llm_configs.json,
+becks_gold_standard,model_setup_and_init/configs/model_catalog.json,kept,pegasus/model_setup_and_init/configs/model_catalog.json,
+becks_gold_standard,model_setup_and_init/configs/training_defaults.json,kept,pegasus/model_setup_and_init/configs/training_defaults.json,
+becks_gold_standard,model_setup_and_init/dataset_service.py,kept and extended,pegasus/model_setup_and_init/dataset_service.py,"hub/catalog packing, batch server"
+becks_gold_standard,model_setup_and_init/fine_tuning.py,kept and extended,pegasus/model_setup_and_init/fine_tuning.py,full_finetune used DataCollatorForLanguageModeling (EOS masked); now collate_causal
+becks_gold_standard,model_setup_and_init/model_factory.py,kept and extended,pegasus/model_setup_and_init/model_factory.py,"Gideon presets, vocab warnings"
+becks_gold_standard,model_setup_and_init/pretraining.py,kept and extended,pegasus/model_setup_and_init/pretraining.py,"WSD scheduler, bits per byte, spike monitor, probes, readiness gate, job progress/cancel"
+becks_gold_standard,model_setup_and_init/token_counter.py,kept,pegasus/model_setup_and_init/token_counter.py,
+becks_gold_standard,model_setup_and_init/tokenizer_service.py,kept and extended,pegasus/model_setup_and_init/tokenizer_service.py,"vocab alignment, OEM staging, fertility"
+becks_gold_standard,requirements-ml.txt,kept,"pegasus/requirements.txt, pegasus/requirements-extras.txt",mcp added
+becks_gold_standard,requirements.txt,kept,"pegasus/requirements.txt, pegasus/requirements-extras.txt",mcp added
+becks_gold_standard,tests/conftest.py,kept,pegasus/tests/conftest.py,
+becks_gold_standard,tests/test_common.py,kept,pegasus/tests/test_common.py,
+becks_gold_standard,tests/test_llm_database.py,kept,pegasus/tests/test_llm_database.py,
+becks_gold_standard,tests/test_model_setup.py,kept,pegasus/tests/test_model_setup.py,
+becks_gold_standard,tests/test_pyro.py,kept,pegasus/tests/test_pyro.py,
+becks_gold_standard,tests/test_utilities.py,kept,pegasus/tests/test_utilities.py,
+becks_gold_standard,utilities/__init__.py,kept,pegasus/utilities/__init__.py,
+becks_gold_standard,utilities/audio_service.py,kept and extended,"pegasus/utilities/speech_in.py, speech_out.py, speech_audio.py",split in ai-development version-2 into speech_in/speech_out/speech_audio
+becks_gold_standard,utilities/file_utils.py,kept,pegasus/utilities/file_utils.py,
+becks_gold_standard,utilities/inference_service.py,kept,pegasus/utilities/inference_service.py,
+becks_gold_standard,utilities/prompt_templates.py,kept,pegasus/utilities/prompt_templates.py,
+becks_gold_standard,utilities/system_utils.py,kept and extended,pegasus/utilities/system_utils.py,"metrics, MFU estimate, preflight, cluster_layout"
+becks_gold_standard,utilities/video_utils.py,kept,pegasus/utilities/video_utils.py,
+becks_gold_standard,utilities/web_utils.py,kept and extended,pegasus/utilities/web_utils.py,redirect allowlist bypass fixed; fetch_clean_text
+old_python_stuff,web/scraper.py,consolidated,pegasus/utilities/web_utils.py: WebUtils.download_text_files,"archive.org text scraper, allowlisted"
+old_python_stuff,scrap/scrap.py,consolidated,pegasus/utilities/video_utils.py: VideoUtils,video playback demo -> probe/sample_frames
+old_python_stuff,quantized_models/_main,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local causal-LM inference; 4-bit and stop phrase now wired
+old_python_stuff,quantized_models/_test2,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft,TRL chat SFT
+old_python_stuff,models/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,models/trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,models/text_to_arrow,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,models/ram_utils.py,consolidated,pegasus/utilities/system_utils.py: SystemUtils,memory and RLIMIT_AS
+old_python_stuff,models/mk_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,models/text_dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,models/testrun_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,models/count_dataset_tokens,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,models/mk_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,models/text_file_dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,models/inference_model,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local model sampling
+old_python_stuff,models/model_utils.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,models/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,models/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,models/_oem_models.py,consolidated,pegasus/model_setup_and_init/configs/model_catalog.json,model id lists
+old_python_stuff,models/download_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.download,Hub snapshot
+old_python_stuff,models/_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,llama_vision/_main_4,consolidated,pegasus/utilities/inference_service.py: InferenceService.describe_image,Llama 3.2 Vision inference
+old_python_stuff,llama_vision/_main_3,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft,LoRA SFT of the vision model (text-side recipe kept)
+old_python_stuff,llama_vision/_main_2,consolidated,pegasus/utilities/inference_service.py: InferenceService.describe_image,Llama 3.2 Vision inference
+old_python_stuff,llama_vision/_main,consolidated,pegasus/utilities/inference_service.py: InferenceService.describe_image,Llama 3.2 Vision inference
+old_python_stuff,models_v0/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,models_v0/trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,models_v0/mk_oem_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,models_v0/text_file_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_file_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,models_v0/mk_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,models_v0/text_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,models_v0/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,models_v0/model_utils.py,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/model_utils.py (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,models_v0/mk_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,models_v0/testrun_new_tokenizer,duplicate,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,same name and size as models/testrun_new_tokenizer (duplicate copy); tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,models_v0/inference_model,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local model sampling
+old_python_stuff,models_v0/_new_model,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/_new_model (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,models_v0/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,models_v0/_oem_models.py,duplicate,pegasus/model_setup_and_init/configs/model_catalog.json,same name and size as models/_oem_models.py (duplicate copy); model id lists
+old_python_stuff,rag_llama-3.2/vsion.py,consolidated,pegasus/utilities/inference_service.py: InferenceService.describe_image,Llama 3.2 Vision inference
+old_python_stuff,rag_llama-3.2/_main,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local causal-LM inference; 4-bit and stop phrase now wired
+old_python_stuff,rag_llama-3.2/pipeline_simple,consolidated,pegasus/llm_database_stuff/rag_service.py: RagService.ask,RAG prompt without context
+old_python_stuff,rag_llama-3.2/_test2,consolidated,pegasus/llm_database_stuff/vector_stores.py: PgVectorStore + rag_service.py: RagService,the pgvector RAG example
+old_python_stuff,fine-tuning_gpt/_test2,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.full_finetune,GPT-2 structured-output fine-tune
+old_python_stuff,fine-tuning_gpt/_test1,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.full_finetune,GPT-2 structured-output fine-tune
+old_python_stuff,inference_clients/inference-pipeline.py,consolidated,pegasus/utilities/prompt_templates.py: context_qa_prompt + utilities/inference_service.py: InferenceService,context QA prompt
+old_python_stuff,inference_clients/inference_client2.py,consolidated,pegasus/llm_database_stuff/rag_service.py: RagService (store=memory) + embeddings.chunk_text,"LangChain/FAISS RAG, no LangChain dependency now"
+old_python_stuff,inference_clients/_llama_message_templates.py,consolidated,pegasus/utilities/prompt_templates.py: tool_call_messages,tool-call prompt template
+old_python_stuff,inference_clients/inference_client.py,consolidated,"pegasus/utilities/inference_service.py: InferenceService.chat(backend=""hf_api"")",HF Inference API chat
+old_python_stuff,hf_inference_clients/main_1,consolidated,"pegasus/utilities/inference_service.py: InferenceService.chat(backend=""hf_api"")",HF Inference API chat
+old_python_stuff,datasets_extended/saved_dataset_tester,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / merge_saved,dataset statistics / concatenation
+old_python_stuff,datasets_extended/start.dataset_server,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService (legacy ids dataset_server / dataset-server),"Pyro5 dataset server, now serializable"
+old_python_stuff,datasets_extended/text_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,datasets_extended/preprocess.text-file_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,datasets_extended/preprocess.text-directory_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,datasets_extended/parquet_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_from_parquet,parquet -> text dataset
+old_python_stuff,datasets_extended/merge_datasets,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / merge_saved,dataset statistics / concatenation
+old_python_stuff,datasets_extended/fineweb_edu_dataset,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,datasets_extended/arrow_dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,datasets_extended/count_streaming_dataset_tokens,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,datasets_extended/download_parquet-files,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.list_parquet_urls / download_parquet,Hub parquet shards
+old_python_stuff,datasets_extended/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,generic_stuff/generic_utils.py,consolidated,pegasus/utilities/file_utils.py: FileUtils.list_files + model_setup_and_init/token_counter.py: TokenCounterService.estimate_pretraining_time,file listing and compute estimate
+old_python_stuff,generic_stuff/generate_sql.py,consolidated,pegasus/llm_database_stuff/sql_batch.py: SqlBatchService,"batched INSERT...SELECT generator, now Postgres or Oracle"
+old_python_stuff,generic_stuff/mem_chrck.py,consolidated,pegasus/utilities/system_utils.py: SystemUtils,memory and RLIMIT_AS
+old_python_stuff,README.md,replaced,pegasus/README.md,new README for the package
+old_python_stuff,fine-tuning_llama-3.2-1B/_test_ft_strctrd_output,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft / merge_adapter,QLoRA SFT and adapter merge
+old_python_stuff,fine-tuning_llama-3.2-1B/_test1,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft / merge_adapter,QLoRA SFT and adapter merge
+old_python_stuff,fine-tuning_llama-3.2-1B/fine-tuning2.py,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft / merge_adapter,QLoRA SFT and adapter merge
+old_python_stuff,fine-tuning_llama-3.2-1B/_test2,duplicate,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft,same name and size as quantized_models/_test2 (duplicate copy); TRL chat SFT
+old_python_stuff,fine-tuning_llama-3.2-1B/ft_training3,consolidated,pegasus/model_setup_and_init/fine_tuning.py: FineTuningService.lora_sft / merge_adapter,QLoRA SFT and adapter merge
+old_python_stuff,fine-tuning_llama-3.2-1B/data/dataset.json,kept,pegasus/model_setup_and_init/configs/example_chat_dataset.json,example structured-output chat dataset
+old_python_stuff,dataset_workspace/tokenized_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,dataset_workspace/tokenized_dataset_tester,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,dataset_workspace/text_files_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,dataset_workspace/text_directory_dataset_generator,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,dataset_workspace/_play.py,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,dataset_workspace/books_dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,dataset_workspace/openbmb_text_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,dataset_workspace/dataset_explorer,consolidated,pegasus/utilities/file_utils.py: FileUtils.clean_blank_lines,blank-line cleanup (old sed commands were destructive)
+old_python_stuff,dataset_workspace/file_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,dataset_workspace/parquet_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_from_parquet,parquet -> text dataset
+old_python_stuff,dataset_workspace/books_dataset_remove_token_count,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,dataset_workspace/start.dataset_server,duplicate,pegasus/model_setup_and_init/dataset_service.py: DatasetService (legacy ids dataset_server / dataset-server),"same name and size as datasets_extended/start.dataset_server (duplicate copy); Pyro5 dataset server, now serializable"
+old_python_stuff,dataset_workspace/_books_text_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,dataset_workspace/core_dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,dataset_workspace/add_labels_to_tokenized_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.add_labels,labels column (pads now -100)
+old_python_stuff,dataset_workspace/arrow_dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,dataset_workspace/file_splitter,consolidated,pegasus/utilities/file_utils.py: FileUtils.split_file,"text splitter, last-line bug fixed"
+old_python_stuff,_pocket-tts/main1,consolidated,pegasus/utilities/speech_out.py: SpeechOutService.synthesize,"pocket_tts speech, pitch shift and echo"
+old_python_stuff,_pocket-tts/output.wav,dropped,,"binary artifact (audio sample / model weights), not code"
+old_python_stuff,audio/stt_keyword,consolidated,pegasus/utilities/speech_in.py: SpeechInService.listen (wake-word routing),keyword spotting
+old_python_stuff,audio/_pulseaudio_test.py,consolidated,pegasus/utilities/speech_in.py: SpeechInService.get_volume / set_volume / set_mute / list_sinks,PulseAudio volume
+old_python_stuff,audio/speech2text.py,consolidated,pegasus/utilities/speech_in.py: SpeechInService.transcribe,Whisper speech-to-text (gradio UI dropped)
+old_python_stuff,audio/__stable_audio,consolidated,pegasus/utilities/speech_out.py: SpeechOutService.generate_music,Stable Audio
+old_python_stuff,audio/speech,consolidated,pegasus/utilities/speech_out.py: SpeechOutService.synthesize,"pocket_tts speech, pitch shift and echo"
+old_python_stuff,audio/realtimesst.log,dropped,,log output
+old_python_stuff,audio/main_1,consolidated,pegasus/utilities/speech_in.py: SpeechInService.list_devices,input device list
+old_python_stuff,audio/stt.py,consolidated,pegasus/utilities/speech_in.py: SpeechInService.transcribe,Whisper speech-to-text (gradio UI dropped)
+old_python_stuff,archived/model_builder/old_code/labeler,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.add_labels,labels column (pads now -100)
+old_python_stuff,archived/model_builder/configs/token_count.log,dropped,,log output
+old_python_stuff,archived/model_builder/configs/properties.json,kept,pegasus/model_setup_and_init/configs/training_defaults.json,"values kept, paths made relative"
+old_python_stuff,archived/model_builder/configs/text-corpus_arrow_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/model_builder/configs/ultrafineweb_en_parquet.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/model_builder/configs/llm_configs.json,kept,pegasus/model_setup_and_init/configs/llm_configs.json (ModelFactory.find_configs),"Andy's 1,920-config size catalog, generated with PostgreSQL"
+old_python_stuff,archived/model_builder/configs/token_counts.lst,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/model_builder/configs/fineweb-edu-10B_parquet_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/model_builder/testing_driver,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.smoke_generate,load-and-generate smoke test
+old_python_stuff,archived/model_builder/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/model_builder/create_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/model_builder/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,archived/model_builder/trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/model_builder/dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/model_builder/tokenized_dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/model_builder/dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/model_builder/model_utils.py,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/model_utils.py (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/model_builder/inference.py,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local model sampling
+old_python_stuff,archived/model_builder/token_counts.lst,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/model_builder/dataset_explorer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / head,dataset inspection
+old_python_stuff,archived/model_builder/create_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/v0_model_builder/configs/token_count.log,dropped,,log output
+old_python_stuff,archived/v0_model_builder/configs/ultrafineweb_en_parquet.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/v0_model_builder/configs/token_counts.lst,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/v0_model_builder/configs/properties.json,duplicate,pegasus/model_setup_and_init/configs/training_defaults.json,"same name and size as archived/model_builder/configs/properties.json (duplicate copy); values kept, paths made relative"
+old_python_stuff,archived/v0_model_builder/configs/text-corpus_arrow_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/v0_model_builder/configs/llm_configs.json,duplicate,pegasus/model_setup_and_init/configs/llm_configs.json (ModelFactory.find_configs),"same name and size as archived/model_builder/configs/llm_configs.json (duplicate copy); Andy's 1,920-config size catalog, generated with PostgreSQL"
+old_python_stuff,archived/v0_model_builder/configs/fineweb-edu-10B_parquet_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/models/_temp_model/model.safetensors,dropped,,"binary artifact (audio sample / model weights), not code"
+old_python_stuff,archived/models/_temp_model/tokenizer_config.json,dropped,,saved output of a tiny test model
+old_python_stuff,archived/models/_temp_model/special_tokens_map.json,dropped,,saved output of a tiny test model
+old_python_stuff,archived/models/_temp_model/tokenizer.json,dropped,,saved output of a tiny test model
+old_python_stuff,archived/models/_temp_model/config.json,dropped,,saved output of a tiny test model
+old_python_stuff,archived/models/_temp_model/generation_config.json,dropped,,saved output of a tiny test model
+old_python_stuff,archived/v0_model_builder/model_utils.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/v0_model_builder/trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/v0_model_builder/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/v0_model_builder/testing_driver,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.smoke_generate,load-and-generate smoke test
+old_python_stuff,archived/v0_model_builder/dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as archived/model_builder/dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/v0_model_builder/dataset_tokenizer,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/v0_model_builder/token_counts.lst,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/v0_model_builder/create_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/v0_model_builder/create_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/latest.models-backup/merges.txt,dropped,,tiny tokenizer test output
+old_python_stuff,archived/latest.models-backup/create_new_tokenizer_not_working,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/latest.models-backup/trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/latest.models-backup/testrun_new_tokenizer,duplicate,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,same name and size as models/testrun_new_tokenizer (duplicate copy); tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/latest.models-backup/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,archived/latest.models-backup/new_slow_bpe_tokenizer.py,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/latest.models-backup/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/latest.models-backup/vocab.json,dropped,,tiny tokenizer test output
+old_python_stuff,archived/latest.models-backup/create_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/latest.models-backup/model_utils.py,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/model_utils.py (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/latest.models-backup/text_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/latest.models-backup/text_file_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_file_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/latest.models-backup/create_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/latest.models-backup/backup-vocab.json,dropped,,tiny tokenizer test output
+old_python_stuff,archived/latest.models-backup/backup-merges.txt,dropped,,tiny tokenizer test output
+old_python_stuff,archived/latest.models-backup/_oem_models.py,duplicate,pegasus/model_setup_and_init/configs/model_catalog.json,same name and size as models/_oem_models.py (duplicate copy); model id lists
+old_python_stuff,archived/latest.models-backup/_new_llama3_500K_model_BACKUP,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/latest.models-backup/_new_llama3_500K_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/latest.models-backup/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/models/trainer_module.py,duplicate,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"same name and size as models/trainer_module.py (duplicate copy); pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/models/mk_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/models/mk_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/models/model_utils.py,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/model_utils.py (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/models/testrun_new_tokenizer,duplicate,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,same name and size as models/testrun_new_tokenizer (duplicate copy); tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models/text_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/models/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,archived/models/text_file_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_file_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/models/inference_model,duplicate,pegasus/utilities/inference_service.py: InferenceService.generate,same name and size as models/inference_model (duplicate copy); local model sampling
+old_python_stuff,archived/models/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/models/_oem_models.py,duplicate,pegasus/model_setup_and_init/configs/model_catalog.json,same name and size as models/_oem_models.py (duplicate copy); model id lists
+old_python_stuff,archived/models/_new_model,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/_new_model (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/models_/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/models_/vocab.json,dropped,,tiny tokenizer test output
+old_python_stuff,archived/models_/text_file_dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/models_/testrun_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/oem_model_trainer/create_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models_/trainer_module.py,duplicate,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"same name and size as archived/latest.models-backup/trainer_module.py (duplicate copy); pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/models_/text_dataset_token_counter,duplicate,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,same name and size as models/text_dataset_token_counter (duplicate copy); token counting (several counting bugs fixed)
+old_python_stuff,archived/oem_model_trainer/main,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.smoke_generate,load-and-generate smoke test
+old_python_stuff,archived/models_/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,archived/models_/new_slow_bpe_tokenizer.py,duplicate,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,same name and size as archived/latest.models-backup/new_slow_bpe_tokenizer.py (duplicate copy); tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models_/model_utils.py,duplicate,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,same name and size as models/model_utils.py (duplicate copy); model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/models_/create_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/models_/merges.txt,dropped,,tiny tokenizer test output
+old_python_stuff,archived/models_/backup-vocab.json,dropped,,tiny tokenizer test output
+old_python_stuff,archived/models_/create_new_tokenizer,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models_/create_new_tokenizer_not_working,duplicate,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,same name and size as archived/latest.models-backup/create_new_tokenizer_not_working (duplicate copy); tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/models_/_play,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/models_/backup-merges.txt,dropped,,tiny tokenizer test output
+old_python_stuff,archived/ai_audio/main.py,consolidated,pegasus/utilities/speech_out.py: SpeechOutService.generate_music,Stable Audio
+old_python_stuff,archived/ai_audio/_stableAudio_example1.py,consolidated,pegasus/utilities/speech_out.py: SpeechOutService.generate_music,Stable Audio
+old_python_stuff,archived/manual_llm_training_loop/_wDataLoader,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/archived/new_model_trainer_part1.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/archived/wikipedia_dataset_builderV2.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,archived/_make_model/archived/mappedDatasetLoader.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / merge_saved,dataset statistics / concatenation
+old_python_stuff,archived/_make_model/archived/wikipedia_dataset_builder.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,archived/_make_model/archived/dataset_testing.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / head,dataset inspection
+old_python_stuff,archived/_make_model/archived/dataset_repo.py,consolidated,pegasus/model_setup_and_init/configs/dataset_catalog.json,dataset repository list
+old_python_stuff,archived/_make_model/archived/dataset_token_counter.py,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived/_config_generator.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/_make_model/archived/_2_tokenizedIterableDatasetBuilder.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived/dataset_explorer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / head,dataset inspection
+old_python_stuff,archived/_make_model/archived/_inference_.py,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local model sampling
+old_python_stuff,archived/_make_model/archived/dataset_exporter.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.to_parquet,arrow/dataset -> parquet
+old_python_stuff,archived/_make_model/archived/_model.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/_make_model/archived/_dataset_mapper.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived/_2tokenizedDatasetBuilderv2.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived/datasetFeedBuilder.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived/_3_model.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/_make_model/archived/_functions.py,consolidated,pegasus/common/* + utilities/file_utils.py + model_setup_and_init/token_counter.py,shared helpers; buggy counters fixed
+old_python_stuff,archived/_make_model/archived/dataset_init.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.save_batched / sample,download/stream Hub datasets
+old_python_stuff,archived/_make_model/archived/_trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/archived/_2_tokenizedDatasetBuilder.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived/_1_tokenizer_builderv2.py,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/_make_model/archived/_2_tokenizedDatasetBuilder-BACKUP.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived4/dataset_remove_text_column,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.remove_columns,drop columns
+old_python_stuff,archived/_make_model/archived4/tokenized_dataset_token_counter.py,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived/_1_tokenizer_builder.py,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/_make_model/archived4/dataset_tokenizer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/dataset_s/dataset_token_counter,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived4/tokenize_text-corpus_dataset.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived4/text-corpus-dataset.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,archived/_make_model/archived4/dataset_temp,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/_make_model/archived4/temp.py,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/_make_model/archived4/dataset_remove_labels_column,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.remove_columns,drop columns
+old_python_stuff,archived/_make_model/archived4/dataset_parquet_reader.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_from_parquet,parquet -> text dataset
+old_python_stuff,archived/_make_model/archived4/dataset_explorer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / head,dataset inspection
+old_python_stuff,archived/_make_model/archived4/dataset_download.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.save_batched / sample,download/stream Hub datasets
+old_python_stuff,archived/_make_model/archived4/dataset_add_labels_column,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.add_labels,labels column (pads now -100)
+old_python_stuff,archived/_make_model/archived3/tokenize_text_file.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived4/create_text-corpus_dataset,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,archived/_make_model/archived4/count_dataset_tokens,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived4/count_arrow_dataset_tokens,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived3/dataset_util.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.build_text_dataset,text files -> dataset with counts
+old_python_stuff,archived/_make_model/configs/text-corpus_arrow_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/_make_model/archived3/fine-web-dataset_tokenizer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived4/_functions.py,consolidated,pegasus/common/* + utilities/file_utils.py + model_setup_and_init/token_counter.py,shared helpers; buggy counters fixed
+old_python_stuff,archived/_make_model/archived3/wikipedia-dataset_tokenizer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/archived3/dataset_token_counter.py,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/archived3/1,dropped,,scratch/experiment file; its one useful step is covered by DatasetService
+old_python_stuff,archived/_make_model/archived3/dataset_download.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.save_batched / sample,download/stream Hub datasets
+old_python_stuff,archived/_make_model/configs/token_count.log,dropped,,log output
+old_python_stuff,archived/_make_model/archived3/text-corpus-tokenizer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/configs/ultrafineweb_en_parquet.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/_make_model/configs/properties.json,duplicate,pegasus/model_setup_and_init/configs/training_defaults.json,"same name and size as archived/model_builder/configs/properties.json (duplicate copy); values kept, paths made relative"
+old_python_stuff,archived/_make_model/configs/llm_configs.json,duplicate,pegasus/model_setup_and_init/configs/llm_configs.json (ModelFactory.find_configs),"same name and size as archived/model_builder/configs/llm_configs.json (duplicate copy); Andy's 1,920-config size catalog, generated with PostgreSQL"
+old_python_stuff,archived/_make_model/configs/fineweb-edu-10B_parquet_files.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/_make_model/archived_2/history1.txt,excluded,,"shell history of a host setup (contains security-weakening commands); not code, not uploaded"
+old_python_stuff,archived/_make_model/archived_2/dataset_repo.py,consolidated,pegasus/model_setup_and_init/configs/dataset_catalog.json,dataset repository list
+old_python_stuff,archived/_make_model/archived_2/_model.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/_make_model/archived_2/dataset_explorer_v2.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.stats / head,dataset inspection
+old_python_stuff,archived/_make_model/archived_2/_tokenizer.py,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/_make_model/archived_2/dataset_target.list,dropped,,"generated file list / token-count output, machine specific"
+old_python_stuff,archived/_make_model/archived_2/dataset_init.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.save_batched / sample,download/stream Hub datasets
+old_python_stuff,archived/_make_model/wikipedia-dataset_tokenizer.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/dataset2parquet,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.to_parquet,arrow/dataset -> parquet
+old_python_stuff,archived/_make_model/tokenized_pretraining_data.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.to_parquet,arrow/dataset -> parquet
+old_python_stuff,archived/_make_model/tokenize_client,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.tokenize (legacy id standalone-tokenizer) + launcher/client_example.py,Pyro5 tokenizer server
+old_python_stuff,archived/_make_model/train_new_model,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/tokenized_dataset_token_counter.py,consolidated,pegasus/model_setup_and_init/token_counter.py: TokenCounterService,token counting (several counting bugs fixed)
+old_python_stuff,archived/_make_model/tokenize-file.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.tokenize_saved,tokenize a dataset for training
+old_python_stuff,archived/_make_model/create_new_model,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)
+old_python_stuff,archived/_make_model/new_tokenized_dataset_init.py,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.save_batched / sample,download/stream Hub datasets
+old_python_stuff,archived/_make_model/dataset_server,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService (legacy ids dataset_server / dataset-server),"Pyro5 dataset server, now serializable"
+old_python_stuff,archived/_make_model/new_tokenizer.py,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.train_bpe / retrain_from / inspect,tokenizer training (discarded-BPE bug fixed)
+old_python_stuff,archived/_make_model/model.dir.path,dropped,,pointer file; model_dir is now an explicit argument
+old_python_stuff,archived/_make_model/model_trainer_obj.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/tokenizer_server,consolidated,pegasus/model_setup_and_init/tokenizer_service.py: TokenizerService.tokenize (legacy id standalone-tokenizer) + launcher/client_example.py,Pyro5 tokenizer server
+old_python_stuff,archived/_make_model/_trainer_module.py,consolidated,pegasus/model_setup_and_init/pretraining.py: PretrainingService.pretrain / plan,"pretraining (use_cpu, LR, eval bugs fixed)"
+old_python_stuff,archived/_make_model/arrow2parquet,consolidated,pegasus/model_setup_and_init/dataset_service.py: DatasetService.to_parquet,arrow/dataset -> parquet
+old_python_stuff,archived/_make_model/_inference_.py,consolidated,pegasus/utilities/inference_service.py: InferenceService.generate,local model sampling
+old_python_stuff,archived/_make_model/_3_model.py,consolidated,pegasus/model_setup_and_init/model_factory.py: ModelFactory.create / size_grid / summary,model creation (vocab_size=0 bug fixed)

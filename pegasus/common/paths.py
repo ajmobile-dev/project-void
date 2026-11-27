@@ -4,15 +4,16 @@ The old scripts wrote to /python/..., /storage/..., /archived_datasets/... and
 /documents/... directly. Every service now resolves paths under a single data
 root:
 
-* ``BECK_DATA_ROOT`` (environment variable), else
-* ``~/beck_data``.
+* ``PEGASUS_DATA_ROOT`` (environment variable), else
+* ``BECK_DATA_ROOT`` (the gold-standard name, still honoured), else
+* ``~/pegasus_data``.
 
 Relative paths are resolved under the root. Absolute paths are allowed only if
 they are inside the root or inside one of the extra directories listed in
-``BECK_ALLOWED_DIRS`` (colon separated), so a remote caller cannot read or
+``PEGASUS_ALLOWED_DIRS`` / ``BECK_ALLOWED_DIRS`` (colon separated), so a remote caller cannot read or
 delete arbitrary files through a Pyro5 method.
 
-Author: Beck (Claude, Claude Code), 2026-11-26.
+Author: Beck (Claude, Claude Code), 2026-11-26. Environment names unified by Luther, 2026-11-27.
 """
 
 from __future__ import annotations
@@ -21,16 +22,18 @@ import os
 import pathlib
 import shutil
 
+from .config import env
+
 
 def data_root() -> pathlib.Path:
-    root = pathlib.Path(os.environ.get("BECK_DATA_ROOT", "~/beck_data")).expanduser().resolve()
+    root = pathlib.Path(env("DATA_ROOT", "~/pegasus_data")).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
 
 def allowed_roots() -> list[pathlib.Path]:
     roots = [data_root()]
-    for extra in os.environ.get("BECK_ALLOWED_DIRS", "").split(":"):
+    for extra in (env("ALLOWED_DIRS") or "").split(":"):
         if extra.strip():
             roots.append(pathlib.Path(extra).expanduser().resolve())
     return roots
@@ -43,7 +46,7 @@ def resolve(path: str | os.PathLike, *, must_exist: bool = False) -> pathlib.Pat
         p = data_root() / p
     p = p.resolve()
     if not any(p == r or r in p.parents for r in allowed_roots()):
-        raise PermissionError(f"[path_not_allowed] {p} is outside BECK_DATA_ROOT/BECK_ALLOWED_DIRS")
+        raise PermissionError(f"[path_not_allowed] {p} is outside the data root and the allowed directories")
     if must_exist and not p.exists():
         raise FileNotFoundError(f"[not_found] {p}")
     return p

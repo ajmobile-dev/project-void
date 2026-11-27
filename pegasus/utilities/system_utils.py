@@ -17,6 +17,7 @@ from pegasus.common import BeckService, expose, format_size, service_method
 @expose
 class SystemUtils(BeckService):
     object_id = "pegasus.system"
+    requirements = ("psutil",)
 
     @service_method
     def memory(self) -> dict:
@@ -84,3 +85,71 @@ class SystemUtils(BeckService):
             out.append({"index": i, "name": props.name, "total_bytes": total, "free_bytes": free,
                         "bf16": bool(torch.cuda.is_bf16_supported())})
         return out
+
+    # ---- merged from Gideon's SystemUtility (Luther, 2026-11-27) --------------------------------
+    @service_method(risk="read")
+    def metrics(self, disk_path: str = "/") -> dict:
+        """One snapshot: RAM, CPU load, disk usage and per-GPU free/total memory (Gideon's get_system_metrics)."""
+        import shutil
+
+        from pegasus.common import node_name
+        from pegasus.common.preflight import gpu_inventory
+
+        du = shutil.disk_usage(disk_path)
+        out = {"node": node_name(), "cpu_count": os.cpu_count(), "memory": self.memory(),
+               "disk": {"path": disk_path, "total_bytes": du.total, "free_bytes": du.free,
+                        "percent_used": round(100 * (du.total - du.free) / du.total, 1)},
+               "gpus": gpu_inventory()}
+        try:
+            import psutil
+
+            out["cpu_percent"] = psutil.cpu_percent(interval=0.1)
+        except ImportError:
+            out["load_average"] = list(os.getloadavg())
+        return out
+
+    @service_method(risk="read")
+    def estimate_pretraining_time(self, num_parameters: int, num_tokens: int, peak_tflops: float = 150.0,
+                                  mfu: float = 0.35) -> dict:
+        """Wall-clock estimate from C = 6*N*D at a given peak TFLOP/s and model-FLOPs utilisation (Gideon)."""
+        if num_parameters <= 0 or num_tokens <= 0 or peak_tflops <= 0 or not 0 < mfu <= 1:
+            raise ValueError("[bad_argument] need positive parameters, tokens, TFLOP/s and 0 < mfu <= 1")
+        flops = 6.0 * num_parameters * num_tokens
+        seconds = flops / (peak_tflops * 1e12 * mfu)
+        return {"total_flops": flops, "achieved_tflops": round(peak_tflops * mfu, 2), "seconds": round(seconds, 1),
+                "hours": round(seconds / 3600, 3), "days": round(seconds / 86400, 4),
+                "chinchilla_tokens": 20 * num_parameters,
+                "fraction_of_chinchilla": round(num_tokens / (20 * num_parameters), 4)}
+
+    @service_method(risk="read")
+    def preflight(self, num_parameters: int = 0, workload: str = "inference_bf16", need_cuda: bool = False,
+                  service: str | None = None) -> dict:
+        """Can this host run a job? Structured [needs_gpu] / [insufficient_vram] / [insufficient_ram] diagnostics.
+
+        Give num_parameters and a workload (inference_bf16, inference_4bit, lora_bf16, qlora_4bit,
+        full_train, ...) to size the check, and/or a service key to add its tier and manifest nodes.
+        """
+        from pegasus.common import node_name
+        from pegasus.common import preflight as pf
+
+        need = pf.estimate_gb(num_parameters, workload) if num_parameters else 0.0
+        report = pf.check(need_cuda=need_cuda, vram_gb=need, ram_gb=need)
+        report.update(estimate_gb=need, workload=workload, node=node_name())
+        if service:
+            from pegasus.common.manifest import service_entry
+
+            entry = service_entry(service)
+            report["service"] = {"key": service, "nodes": entry.get("nodes", []), "port": entry["port"],
+                                 "runs_on_this_node": node_name() in entry.get("nodes", [])}
+        return report
+
+    @service_method(risk="read")
+    def cluster_layout(self, node: str | None = None) -> dict:
+        """The cluster manifest: every service's port and nodes, or the services assigned to one node."""
+        from pegasus.common.manifest import load_manifest, services_for_node
+
+        m = load_manifest()
+        if node:
+            return {"node": node, "services": services_for_node(node)}
+        return {"nodes": m["nodes"], "services": m["services"], "reserved_ports": m["pyro5"]["reserved_ports"]}
+

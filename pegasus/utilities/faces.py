@@ -38,6 +38,7 @@ def best_match(embedding, known: dict, threshold: float) -> tuple[str, float]:
 @expose
 class FaceService(BeckService):
     object_id = "pegasus.faces"
+    tier = "media"
 
     def __init__(self, threshold: float = 0.45, det_size: int = 320) -> None:
         super().__init__()

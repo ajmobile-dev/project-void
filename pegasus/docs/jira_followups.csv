@@ -1,0 +1,12 @@
+Summary,Description,Issue Type,Labels
+Run pegasus v3 test suite on void-0 with CUDA,Run python -m pytest pegasus/tests -q on void-0 with the GPU stack; then a QLoRA spot_finetune (quantize_4bit=True) on a 1B model and record VRAM vs the preflight estimate.,Task,"pegasus,gpu,verification"
+First real scratch pretrain via pegasus.pipeline (llama-54m),"Pipeline spec: TinyStories via catalog:tinystories (max_rows), 16k vocab, llama-54m preset, WSD schedule, readiness gate ppl<=20, spot tune persona adapter. Record eval PPL/BPB curve and gate verdict.",Story,"pegasus,pretraining"
+Register pegasus MCP server in Claude Code / Desktop,claude mcp add pegasus -- /python/.venv/bin/python -m pegasus.tooling.mcp_server --remote 127.0.0.1:5440 ; choose --max-risk per host.,Task,"pegasus,mcp,agents"
+Export pegasus tools to FunctionGemma router,"python -m pegasus.tooling.export --format pylib --services weather,time,news,rag --out ai_function_lib/pegasus_tools.py ; load TOOLS in the Gemma servers alongside ajmobile_utils.",Story,"pegasus,gemma,tools"
+Resolve Pyro5 port 9090 ownership,Pyro5 name server default (pegasus --ns) and ai-python bin/claude-ai-client.py both use 9090. Pick one and update cluster_manifest.json.,Task,"pegasus,ops"
+Decide vocab-size guidance for sub-100M models,Andy's vocab_guide.json (4k-16k at ~50M) vs Gideon's 16k-32k. model_factory warns per Andy's guide.,Task,"pegasus,decision"
+Verify media services on void-media,"speech_in.transcribe (Whisper), speech_out.synthesize (Pocket-TTS), list_sinks/set_mute (PulseAudio), generate_music (stable_audio_3 API unconfirmed).",Task,"pegasus,media,verification"
+pgvector RAG against live PostgreSQL,"PEGASUS_RAG_STORE=pgvector with PEGASUS_PG_DSN for a dedicated role; ensure_schema, add_files, ingest_url, query.",Task,"pegasus,rag,postgres"
+Optional: spot fine-tune option for new vocabulary,"LoRA does not train embeddings; add modules_to_save=['embed_tokens','lm_head'] option for adapters that must learn unseen tokens.",Improvement,"pegasus,spot_finetune"
+Merge ai-development version-3 into version-2 after review,"Review MERGE_REPORT.md, then merge or cherry-pick version-3.",Task,"pegasus,release"
+Check host identity: hostname zeus vs mobile,The dev host reports hostname zeus; the manifest maps zeus to the kiosk role. Confirm.,Task,ops

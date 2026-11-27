@@ -40,6 +40,7 @@ def rank(query, refs: dict, threshold: float) -> dict:
 @expose
 class SpeakerIdService(BeckService):
     object_id = "pegasus.speaker_id"
+    tier = "media"
 
     def __init__(self, threshold: float = 0.5) -> None:
         super().__init__()

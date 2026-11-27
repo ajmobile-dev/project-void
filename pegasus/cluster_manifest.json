@@ -1,0 +1,364 @@
+{
+  "suite": "pegasus",
+  "version": 3,
+  "_about": "Merged by Luther (Claude) on 2026-11-27 from Gideon's cluster_manifest.json (gideons_gold_standard) and Beck's single-daemon launcher (pegasus/launcher/serve.py). Cluster mode (serve.py --cluster) gives each service its own port from this file; the default multiplexed mode serves every service from one daemon on 127.0.0.1:5440.",
+  "pyro5": {
+    "multiplexed_default": {
+      "host": "127.0.0.1",
+      "port": 5440
+    },
+    "cluster_bind_host_default": "127.0.0.1",
+    "name_server": {
+      "host": "127.0.0.1",
+      "port": 9090,
+      "optional": true,
+      "note": "Only used with serve.py --ns. Check for clashes: ai-python bin/claude-ai-client.py also defaults to 9090."
+    },
+    "serializer": "serpent",
+    "serializer_note": "Clients use serpent (Pyro5's default). Bytes travel as {'data': base64, 'encoding': 'base64'} and every bytes argument is unwrapped with unwrap_pyro_bytes, so marshal is not needed; a client that chooses marshal still works.",
+    "reserved_ports": {
+      "9090": "Pyro5 name server (optional)",
+      "9110": "Audio2faceServer_v2.py (objectId=face) on void-media; not managed by pegasus",
+      "9113": "was Gideon's pulseaudio service; merged into speech_in",
+      "9114": "was Gideon's stable_audio service; merged into speech_out"
+    },
+    "env_files_checked_with_--cluster-env": [
+      "/etc/void/cluster.env",
+      "/etc/delores/cluster.env"
+    ]
+  },
+  "nodes": {
+    "broker": {
+      "role": "CPU host for always-on light services (the ThinkPad or any small host)",
+      "gpu": false
+    },
+    "void-0": {
+      "role": "GPU tier: training, fine-tuning, spot fine-tuning, local inference",
+      "gpu": true
+    },
+    "void-media": {
+      "role": "media tier: speech in/out, speaker ID, cameras, faces, video",
+      "gpu": true
+    },
+    "kiosk": {
+      "role": "client endpoint (zeus): volume and device control only",
+      "gpu": false
+    }
+  },
+  "services": [
+    {
+      "key": "system",
+      "object_id": "pegasus.system",
+      "port": 9101,
+      "nodes": [
+        "broker",
+        "void-0",
+        "void-media",
+        "kiosk"
+      ],
+      "gideon_key": "system",
+      "gideon_name": "void.system"
+    },
+    {
+      "key": "rag",
+      "object_id": "pegasus.rag",
+      "port": 9102,
+      "nodes": [
+        "broker",
+        "void-0"
+      ],
+      "gideon_key": "rag",
+      "gideon_name": "void.rag"
+    },
+    {
+      "key": "inference",
+      "object_id": "pegasus.inference",
+      "port": 9103,
+      "nodes": [
+        "void-0"
+      ],
+      "gideon_key": "inference",
+      "gideon_name": "void.inference"
+    },
+    {
+      "key": "web",
+      "object_id": "pegasus.web",
+      "port": 9104,
+      "nodes": [
+        "broker"
+      ],
+      "gideon_key": "scraper",
+      "gideon_name": "void.scraper"
+    },
+    {
+      "key": "datasets",
+      "object_id": "pegasus.datasets",
+      "port": 9105,
+      "nodes": [
+        "broker",
+        "void-0"
+      ],
+      "gideon_key": "datasets",
+      "gideon_name": "void.datasets"
+    },
+    {
+      "key": "pretraining",
+      "object_id": "pegasus.pretraining",
+      "port": 9106,
+      "nodes": [
+        "void-0"
+      ],
+      "gideon_key": "pretrain",
+      "gideon_name": "void.pretrain"
+    },
+    {
+      "key": "spot_finetune",
+      "object_id": "pegasus.spot_finetune",
+      "port": 9107,
+      "nodes": [
+        "void-0"
+      ],
+      "gideon_key": "spot_finetune",
+      "gideon_name": "void.spot_finetune"
+    },
+    {
+      "key": "tokenizer",
+      "object_id": "pegasus.tokenizer",
+      "port": 9108,
+      "nodes": [
+        "broker",
+        "void-0"
+      ],
+      "gideon_key": "tokenizer",
+      "gideon_name": "void.tokenizer"
+    },
+    {
+      "key": "model_factory",
+      "object_id": "pegasus.model_factory",
+      "port": 9109,
+      "nodes": [
+        "void-0",
+        "broker"
+      ],
+      "gideon_key": "model_factory",
+      "gideon_name": "void.model_factory"
+    },
+    {
+      "key": "speech_in",
+      "object_id": "pegasus.speech_in",
+      "port": 9111,
+      "nodes": [
+        "void-media",
+        "kiosk"
+      ],
+      "gideon_key": "stt",
+      "gideon_name": "void.stt",
+      "note": "also replaces Gideon's pulseaudio service (9113): get_volume, set_volume, list_sinks, set_mute"
+    },
+    {
+      "key": "speech_out",
+      "object_id": "pegasus.speech_out",
+      "port": 9112,
+      "nodes": [
+        "void-media"
+      ],
+      "gideon_key": "tts",
+      "gideon_name": "void.tts",
+      "note": "also replaces Gideon's stable_audio service (9114): generate_music"
+    },
+    {
+      "key": "video",
+      "object_id": "pegasus.video",
+      "port": 9115,
+      "nodes": [
+        "void-media",
+        "void-0"
+      ],
+      "gideon_key": "vision",
+      "gideon_name": "void.vision",
+      "note": "frame sampling; image description stays in inference.describe_image"
+    },
+    {
+      "key": "token_counter",
+      "object_id": "pegasus.token_counter",
+      "port": 9116,
+      "nodes": [
+        "broker",
+        "void-0"
+      ]
+    },
+    {
+      "key": "fine_tuning",
+      "object_id": "pegasus.fine_tuning",
+      "port": 9117,
+      "nodes": [
+        "void-0"
+      ]
+    },
+    {
+      "key": "pipeline",
+      "object_id": "pegasus.pipeline",
+      "port": 9118,
+      "nodes": [
+        "void-0"
+      ]
+    },
+    {
+      "key": "tools",
+      "object_id": "pegasus.tools",
+      "port": 9119,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "documents",
+      "object_id": "pegasus.documents",
+      "port": 9120,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "postgres",
+      "object_id": "pegasus.postgres",
+      "port": 9121,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "sql_batch",
+      "object_id": "pegasus.sql_batch",
+      "port": 9122,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "files",
+      "object_id": "pegasus.files",
+      "port": 9123,
+      "nodes": [
+        "broker",
+        "void-0",
+        "void-media"
+      ]
+    },
+    {
+      "key": "time",
+      "object_id": "pegasus.time",
+      "port": 9124,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "weather",
+      "object_id": "pegasus.weather",
+      "port": 9125,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "news",
+      "object_id": "pegasus.news",
+      "port": 9126,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "routes",
+      "object_id": "pegasus.routes",
+      "port": 9127,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "network",
+      "object_id": "pegasus.network",
+      "port": 9128,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "media",
+      "object_id": "pegasus.media",
+      "port": 9129,
+      "nodes": [
+        "void-media",
+        "broker"
+      ]
+    },
+    {
+      "key": "speaker_id",
+      "object_id": "pegasus.speaker_id",
+      "port": 9130,
+      "nodes": [
+        "void-media"
+      ]
+    },
+    {
+      "key": "smart_home",
+      "object_id": "pegasus.smart_home",
+      "port": 9131,
+      "nodes": [
+        "broker",
+        "kiosk"
+      ]
+    },
+    {
+      "key": "aws",
+      "object_id": "pegasus.aws",
+      "port": 9132,
+      "nodes": [
+        "broker"
+      ]
+    },
+    {
+      "key": "cameras",
+      "object_id": "pegasus.cameras",
+      "port": 9133,
+      "nodes": [
+        "void-media"
+      ]
+    },
+    {
+      "key": "faces",
+      "object_id": "pegasus.faces",
+      "port": 9134,
+      "nodes": [
+        "void-media"
+      ]
+    },
+    {
+      "key": "image_gen",
+      "object_id": "pegasus.image_gen",
+      "port": 9135,
+      "nodes": [
+        "void-0"
+      ]
+    },
+    {
+      "key": "model_ops",
+      "object_id": "pegasus.model_ops",
+      "port": 9136,
+      "nodes": [
+        "void-0",
+        "broker"
+      ]
+    },
+    {
+      "key": "shell",
+      "object_id": "pegasus.shell",
+      "port": 9137,
+      "nodes": [
+        "broker"
+      ]
+    }
+  ]
+}

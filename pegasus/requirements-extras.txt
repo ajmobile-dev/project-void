@@ -30,14 +30,16 @@ google-genai>=1.0
 huggingface_hub>=0.25
 # inference, model_setup_and_init (see becks_gold_standard requirements-ml.txt for versions)
 torch>=2.4
-transformers>=4.56
+transformers>=4.56         # verified with 5.24.1 (warmup_steps, warmup_stable_decay)
 tokenizers>=0.20
 datasets>=3.0
 accelerate>=1.0
-peft>=0.13
-trl>=0.20
+peft>=0.13                 # spot_finetune verified with 0.22
+trl>=0.20                  # verified with 1.19 (SFTConfig.max_length, prompt-completion data)
 bitsandbytes>=0.44
 sentence-transformers>=3.0
+# tooling (MCP server: python -m pegasus.tooling.mcp_server)
+mcp>=2.0
 # llm_database_stuff
 psycopg2-binary>=2.9
 PyMuPDF>=1.24
