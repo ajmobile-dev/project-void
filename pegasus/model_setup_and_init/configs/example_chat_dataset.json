@@ -1,0 +1,18 @@
+[
+  {
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant. You must respond ONLY with a valid JSON object matching this schema: {'type': 'object', 'properties': {'name': {'type': 'string'}, 'age': {'type': 'integer'}}}"
+      },
+      {
+        "role": "user",
+        "content": "Extract information from: John Doe is a 28-year-old engineer."
+      },
+      {
+        "role": "assistant",
+        "content": "{\"name\": \"John Doe\", \"age\": 28}"
+      }
+    ]
+  }
+]

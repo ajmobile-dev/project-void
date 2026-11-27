@@ -1,4 +1,0 @@
-#!/bin/bash
-source /etc/profile.d/ajmobile_env.sh && \
-source /python/.venv/bin/activate && \
-/python/.venv/bin/python /python/bin/start.inference-vision-pipeline.server -model_id "`cat /python/bin/llama.model_id | xargs`" -port 45378

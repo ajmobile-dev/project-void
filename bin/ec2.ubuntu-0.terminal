@@ -1,4 +1,6 @@
 #!/bin/bash
-
-
-ec2.power-on ubuntu-0 && echo "ssh $ec2_ip" && sleep 20 && $ssh_ubuntu_ec2
+# Start the ubuntu-0 instance, then open the SSH session defined in /etc/profile.d (ssh_ubuntu_ec2).
+# ec2.power-on was folded into pegasus AwsService (Beck, 2026-11-27); region: PEGASUS_AWS_REGION or us-east-2.
+set -e
+python3 "${PEGASUS_HOME:-/python}/pegasus/launcher/call.py" aws start '{"name_or_id": "ubuntu-0", "confirm": true}' >/dev/null
+echo "ssh $ec2_ip" && sleep 20 && $ssh_ubuntu_ec2

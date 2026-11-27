@@ -1,3 +1,0 @@
-#!/bin/bash
-
-/python/bin/start.inference-server -model_id "`cat /python/bin/llama.model_id`"

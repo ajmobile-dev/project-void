@@ -1,0 +1,161 @@
+{
+ "_source": "Andy's parameter_vocab_guide from custom_libs/_base_llm_configs.py (model size -> vocabulary size range). Ranges are stored as [min, max] inclusive.",
+ "guide": [
+  {
+   "model_size": "26K",
+   "parameters": 26000,
+   "vocab_min": 256,
+   "vocab_max": 1000
+  },
+  {
+   "model_size": "52K",
+   "parameters": 52000,
+   "vocab_min": 1000,
+   "vocab_max": 4000
+  },
+  {
+   "model_size": "78K",
+   "parameters": 78000,
+   "vocab_min": 3000,
+   "vocab_max": 5000
+  },
+  {
+   "model_size": "101K",
+   "parameters": 101000,
+   "vocab_min": 256,
+   "vocab_max": 1000
+  },
+  {
+   "model_size": "105K",
+   "parameters": 105000,
+   "vocab_min": 3000,
+   "vocab_max": 5000
+  },
+  {
+   "model_size": "203K",
+   "parameters": 203000,
+   "vocab_min": 32,
+   "vocab_max": 256
+  },
+  {
+   "model_size": "305K",
+   "parameters": 305000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "400K",
+   "parameters": 400000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "406K",
+   "parameters": 406000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "800K",
+   "parameters": 800000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "1M",
+   "parameters": 1000000,
+   "vocab_min": 3000,
+   "vocab_max": 10000
+  },
+  {
+   "model_size": "3M",
+   "parameters": 3000000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "4M",
+   "parameters": 4000000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "6M",
+   "parameters": 6000000,
+   "vocab_min": 3000,
+   "vocab_max": 8000
+  },
+  {
+   "model_size": "12M",
+   "parameters": 12000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "18M",
+   "parameters": 18000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "25M",
+   "parameters": 25000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "50M",
+   "parameters": 50000000,
+   "vocab_min": 4000,
+   "vocab_max": 16000
+  },
+  {
+   "model_size": "75M",
+   "parameters": 75000000,
+   "vocab_min": 4000,
+   "vocab_max": 16000
+  },
+  {
+   "model_size": "100M",
+   "parameters": 100000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "201M",
+   "parameters": 201000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "302M",
+   "parameters": 302000000,
+   "vocab_min": 16000,
+   "vocab_max": 32000
+  },
+  {
+   "model_size": "402M",
+   "parameters": 402000000,
+   "vocab_min": 32000,
+   "vocab_max": 50000
+  },
+  {
+   "model_size": "403M",
+   "parameters": 403000000,
+   "vocab_min": 32000,
+   "vocab_max": 50000
+  },
+  {
+   "model_size": "805M",
+   "parameters": 805000000,
+   "vocab_min": 32000,
+   "vocab_max": 49000
+  },
+  {
+   "model_size": "1B",
+   "parameters": 1000000000,
+   "vocab_min": 32000,
+   "vocab_max": 128000
+  }
+ ]
+}

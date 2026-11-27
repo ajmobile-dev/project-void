@@ -1,1 +1,0 @@
-/python/core_models/gemma-4-E4B-it-UD-Q2_K_XL.gguf

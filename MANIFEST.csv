@@ -1,0 +1,524 @@
+original_path,pegasus_group,status_in_version_1,lines,disposition,new_location,notes
+.gitignore,,Current,33,kept,.gitignore,
+README.md,,Current,49,kept (rewritten),README.md,describes version-2
+ai_function_lib/ajmobile_utils.py,01 Function calling & tool routing,Current,33,kept (rewritten),ai_function_lib/ajmobile_utils.py (rewritten in place),same tool names; docstrings; JSON results; delegates to pegasus services
+ai_functions/file_utils.py,20 Shared utilities & workstation helpers,Current,176,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+ai_functions/i-am-female.wav,"06 Text-to-speech, voices & voice cloning",Current,2619,kept,ai_functions/i-am-female.wav,
+ai_functions/llama_cpp.server_test,03 Local LLM inference servers,Current,117,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+ai_functions/pyro_llama_cpp.client_v2,04 LLM clients & test harnesses,Current,104,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+ai_functions/rest_post_example,04 LLM clients & test harnesses,Current,21,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+ai_functions/streaming-llama_cpp.server,03 Local LLM inference servers,Current,161,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/1010wins_call_v2.py,"12 Information services (news, weather, routes, web)",Current,107,consolidated,pegasus/utilities/news.py: NewsService,Google News RSS topics/search and 1010 WINS local news
+bin/2_setup_ditto.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,193,kept,bin/2_setup_ditto.sh,
+bin/@deactivate,"16 Environment, packages & model tooling",Current,3,kept,bin/@deactivate,
+bin/@model.interface_v4.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1603,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/@new-py-workspace.project,20 Shared utilities & workstation helpers,Current,19,kept,bin/@new-py-workspace.project,
+bin/@pip-install,"16 Environment, packages & model tooling",Current,7,kept,bin/@pip-install,
+bin/@pip.install-pfann.git,"16 Environment, packages & model tooling",Current,7,kept,bin/@pip.install-pfann.git,
+bin/@pyeclipse,20 Shared utilities & workstation helpers,Current,11,kept,bin/@pyeclipse,
+bin/@record,"05 Speech-to-text, wake words & voice input",Current,6,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/@v2_llama_cpp.batch_server_tester,04 LLM clients & test harnesses,Current,68,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/@v2_llama_cpp.server_tester,04 LLM clients & test harnesses,Current,116,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/Audio2faceServer.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,602,kept,bin/Audio2faceServer.py,
+bin/MacBookGemma4Server,03 Local LLM inference servers,Current,564,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/X86-64_gemma-4-server,03 Local LLM inference servers,Current,2081,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/X86-64_gemma-4-server-final.py,03 Local LLM inference servers,Current,1448,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/_ec2.,14 AWS / EC2 cloud operations,Current,50,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/_ec2.get-type,14 AWS / EC2 cloud operations,Current,18,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/_ec2.lsblk,14 AWS / EC2 cloud operations,Current,20,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/_ec2.pricing-type,14 AWS / EC2 cloud operations,Current,25,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/_ec2.set-type,14 AWS / EC2 cloud operations,Current,53,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/_first@listen,"05 Speech-to-text, wake words & voice input",Current,64,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/_gguf_target_file.txt,"16 Environment, packages & model tooling",Current,0,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/_harmony_hub,"13 Smart home, media devices & network",Current,39,consolidated,pegasus/utilities/smart_home.py: SmartHomeService,Harmony hub and Apple TV control
+bin/_list.voices,"06 Text-to-speech, voices & voice cloning",Current,6,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/_livekit_wakeword,"05 Speech-to-text, wake words & voice input",Current,20,kept,bin/_livekit_wakeword,
+bin/_new_venv_reqs,"16 Environment, packages & model tooling",Current,31,kept,bin/_new_venv_reqs,
+bin/_py_eclipse,20 Shared utilities & workstation helpers,Current,22,kept,bin/_py_eclipse,
+bin/_realtimestt_pipeline.py,"05 Speech-to-text, wake words & voice input",Current,32,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/_template,20 Shared utilities & workstation helpers,Current,2,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+bin/_venv.requirements.txt,"16 Environment, packages & model tooling",Current,231,kept,bin/_venv.requirements.txt,
+bin/_xtts_export,"06 Text-to-speech, voices & voice cloning",Current,27,dropped,,XTTS experiment; xtts-server.py and xtts-export-voice are kept
+bin/_xtts_test.py,"06 Text-to-speech, voices & voice cloning",Current,105,dropped,,XTTS experiment; xtts-server.py and xtts-export-voice are kept
+bin/_xtts_test_3.py,"06 Text-to-speech, voices & voice cloning",Current,188,dropped,,XTTS experiment; xtts-server.py and xtts-export-voice are kept
+bin/_xtts_test_audio_byte_data_w_sample_rate.py,"06 Text-to-speech, voices & voice cloning",Current,53,dropped,,XTTS experiment; xtts-server.py and xtts-export-voice are kept
+bin/_youtube-download.video,18 Media download & editing,Current,26,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/apple-install-missing-packages,"16 Environment, packages & model tooling",Current,85,kept,bin/apple-install-missing-packages,
+bin/apple-tv,"13 Smart home, media devices & network",Current,41,consolidated,pegasus/utilities/smart_home.py: SmartHomeService,Harmony hub and Apple TV control
+bin/apple_gemma-4-server-final,03 Local LLM inference servers,Current,2119,kept,bin/apple_gemma-4-server-final,
+bin/apple_voice2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,177,kept,bin/apple_voice2face.py,
+bin/archived_bin/1010wins_call.py,"12 Information services (news, weather, routes, web)",Archived,90,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@model.interface,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1368,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@model.interface_v2,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1556,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@model.interface_v2.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1590,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@model.interface_v3,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1621,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@speak.v1,"06 Text-to-speech, voices & voice cloning",Archived,54,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/@speak.v2,"06 Text-to-speech, voices & voice cloning",Archived,81,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_base_utils.py,20 Shared utilities & workstation helpers,Archived,369,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_py.run,"16 Environment, packages & model tooling",Archived,23,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_speak,"06 Text-to-speech, voices & voice cloning",Archived,77,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_venv.requirements.txt_pt2,"16 Environment, packages & model tooling",Archived,13,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_venv.requirements.txt_transformers,"16 Environment, packages & model tooling",Archived,28,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/_venv.requirements.txt_transformers_2,"16 Environment, packages & model tooling",Archived,19,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/all-pip.packages.v0,"16 Environment, packages & model tooling",Archived,227,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/all-pip.packages.v1,"16 Environment, packages & model tooling",Archived,199,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/bounding_boxes,"11 Vision: cameras, faces & images",Archived,53,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/gemma4_server-avi_optimized.py,03 Local LLM inference servers,Archived,653,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/hf_generate_talking_face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Archived,131,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-client,04 LLM clients & test harnesses,Archived,52,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-client.voice,04 LLM clients & test harnesses,Archived,138,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-client.voice.v2,04 LLM clients & test harnesses,Archived,107,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-pipeline-basic.client,04 LLM clients & test harnesses,Archived,54,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-pipeline.client,04 LLM clients & test harnesses,Archived,50,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-prompt.client,04 LLM clients & test harnesses,Archived,110,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-v0,03 Local LLM inference servers,Archived,40,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference-w-memory_voice.client,04 LLM clients & test harnesses,Archived,76,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference.server,03 Local LLM inference servers,Archived,96,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/inference_client.py,04 LLM clients & test harnesses,Archived,47,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/listen_rtstt.archived.scripts/@listen,"05 Speech-to-text, wake words & voice input",Archived,120,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/listen_rtstt.archived.scripts/@listen.v2,"05 Speech-to-text, wake words & voice input",Archived,154,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/listen_rtstt.archived.scripts/@listen.v3,"05 Speech-to-text, wake words & voice input",Archived,114,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/listen_v1,"05 Speech-to-text, wake words & voice input",Archived,128,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/opengl_interface.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,855,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/opengl_interface_v2.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,994,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/personality_mixer_1.2,"10 Delores UI, dashboards & 3D/OpenGL",Archived,182,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/personality_mixer_v2,"10 Delores UI, dashboards & 3D/OpenGL",Archived,171,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/personality_mixer_v3,"10 Delores UI, dashboards & 3D/OpenGL",Archived,245,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/personality_mixer_v4,"10 Delores UI, dashboards & 3D/OpenGL",Archived,372,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_audacious1,08 Audio processing & visualisation,Archived,179,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_complex-waveform,08 Audio processing & visualisation,Archived,239,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_complex-waveform_2,08 Audio processing & visualisation,Archived,241,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_complex-waveform_3,08 Audio processing & visualisation,Archived,235,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_complex-waveform_4,08 Audio processing & visualisation,Archived,251,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_spectrogram,08 Audio processing & visualisation,Archived,251,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_spectrogram_audacious,08 Audio processing & visualisation,Archived,2,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_spectrogram_v2,08 Audio processing & visualisation,Archived,264,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_spectrum-analyzer,08 Audio processing & visualisation,Archived,219,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/play_wav_waveform,08 Audio processing & visualisation,Archived,195,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/pockettts-streaming-client.py,"06 Text-to-speech, voices & voice cloning",Archived,64,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/pockettts-streaming-server.py,"06 Text-to-speech, voices & voice cloning",Archived,132,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/pyro-inference-prompt.client,04 LLM clients & test harnesses,Archived,78,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/pyro_inference_client,04 LLM clients & test harnesses,Archived,119,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/pyro_inference_client_v2,04 LLM clients & test harnesses,Archived,141,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/rag_client,04 LLM clients & test harnesses,Archived,10,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/setup.openwakeword,"05 Speech-to-text, wake words & voice input",Archived,5,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/start.tokenizer_server,03 Local LLM inference servers,Archived,39,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/start_server,03 Local LLM inference servers,Archived,10,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/temp,20 Shared utilities & workstation helpers,Archived,4,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/ui_llm.client,"10 Delores UI, dashboards & 3D/OpenGL",Archived,488,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v2_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1288,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v2_gemma4_server-avi_optimized,03 Local LLM inference servers,Archived,623,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v2_ui_llm.client,"10 Delores UI, dashboards & 3D/OpenGL",Archived,500,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v3_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1531,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v3_gemma4_server-avi_optimized,03 Local LLM inference servers,Archived,397,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v3_ui_llm.client,"10 Delores UI, dashboards & 3D/OpenGL",Archived,620,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/archived_bin/v4.1_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Archived,1551,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+bin/backup.workspace,20 Shared utilities & workstation helpers,Current,8,kept,bin/backup.workspace,
+bin/basic_opengl.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,50,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/bounding_boxes_v2,"11 Vision: cameras, faces & images",Current,129,consolidated,pegasus/utilities/faces.py: FaceService,face detection/identification on image bytes (InsightFace via _face_utils_v2 approach)
+bin/build-llama.cpp,"16 Environment, packages & model tooling",Current,24,kept,bin/build-llama.cpp,
+bin/c922_secure_record.py,"11 Vision: cameras, faces & images",Current,128,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/change-xauth-python-ec2-ownership,14 AWS / EC2 cloud operations,Current,8,kept,bin/change-xauth-python-ec2-ownership,
+bin/chatterbox_inference,"06 Text-to-speech, voices & voice cloning",Current,67,kept,bin/chatterbox_inference,
+bin/check_dependencies,"16 Environment, packages & model tooling",Current,199,kept,bin/check_dependencies,
+bin/check_pip-requirements_txt,"16 Environment, packages & model tooling",Current,118,kept,bin/check_pip-requirements_txt,
+bin/check_pip-requirements_txt-dependencies,"16 Environment, packages & model tooling",Current,137,kept,bin/check_pip-requirements_txt-dependencies,
+bin/clip_audio,08 Audio processing & visualisation,Current,34,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/clone_voice,"06 Text-to-speech, voices & voice cloning",Current,46,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/compare_voice_files,07 Speaker identification & voice biometrics,Current,22,consolidated,pegasus/utilities/speaker_id.py: SpeakerIdService,"speaker embeddings, enrol, identify, compare"
+bin/convert_avif_to_png.sh,18 Media download & editing,Current,38,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/create-ec2-fleet,14 AWS / EC2 cloud operations,Current,8,kept,bin/create-ec2-fleet,
+bin/create_img,"11 Vision: cameras, faces & images",Current,58,consolidated,pegasus/utilities/image_gen.py: ImageGenService,diffusers text-to-image
+bin/cross_platform_inference_v2,03 Local LLM inference servers,Current,374,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/dash_modules/__init__.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,20,kept,bin/dash_modules/__init__.py,
+bin/dash_modules/avatar_viewport.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,720,kept,bin/dash_modules/avatar_viewport.py,
+bin/dash_modules/camera_viewport.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,412,kept,bin/dash_modules/camera_viewport.py,
+bin/dash_modules/console_log.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,54,kept,bin/dash_modules/console_log.py,
+bin/dash_modules/docs_drop_pane.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,155,kept,bin/dash_modules/docs_drop_pane.py,
+bin/dash_modules/status_bar.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,52,kept,bin/dash_modules/status_bar.py,
+bin/dash_modules/theme.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,110,kept,bin/dash_modules/theme.py,
+bin/dash_modules/trait_sliders.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,231,kept,bin/dash_modules/trait_sliders.py,
+bin/deloresOS.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,286,kept,bin/deloresOS.py,
+bin/deloresOS_v2.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,68,kept,bin/deloresOS_v2.py,
+bin/download-44100k-youtube.audio,18 Media download & editing,Current,122,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/download-youtube.audio,18 Media download & editing,Current,114,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/download-youtube.video,18 Media download & editing,Current,112,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/ec2-create-spot.instance,14 AWS / EC2 cloud operations,Current,221,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.bill,14 AWS / EC2 cloud operations,Current,30,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.check-availablilty,14 AWS / EC2 cloud operations,Current,180,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.power-off,14 AWS / EC2 cloud operations,Current,41,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.power-on,14 AWS / EC2 cloud operations,Current,43,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.status,14 AWS / EC2 cloud operations,Current,23,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/ec2.ubuntu-0.terminal,14 AWS / EC2 cloud operations,Current,4,kept (edited),bin/ec2.ubuntu-0.terminal,now calls pegasus AwsService.start through pegasus/launcher/call.py
+bin/ec2_fleet_main.py,14 AWS / EC2 cloud operations,Current,22,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/export.img2aws,14 AWS / EC2 cloud operations,Current,117,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+bin/fix_lp_online_overlap.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,196,kept,bin/fix_lp_online_overlap.sh,
+bin/fix_lp_online_window,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,319,kept,bin/fix_lp_online_window,
+bin/fix_ort_trt_cudnn.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,33,kept,bin/fix_ort_trt_cudnn.sh,
+bin/fix_pointsprite_and_test.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,65,kept,bin/fix_pointsprite_and_test.sh,
+bin/function_tooling_g7e.2xlarge_gemma-4-server-final.py,01 Function calling & tool routing,Current,1494,kept,bin/function_tooling_g7e.2xlarge_gemma-4-server-final.py,
+bin/functiongemma_llamacpp_example.py,01 Function calling & tool routing,Current,800,kept,bin/functiongemma_llamacpp_example.py,
+bin/g54xlarge,15 GPU instance provisioning,Current,78,kept,bin/g54xlarge,
+bin/g6e.xlarge,15 GPU instance provisioning,Current,97,kept,bin/g6e.xlarge,
+bin/g7.4xlarge,15 GPU instance provisioning,Current,97,kept,bin/g7.4xlarge,
+bin/g7e.2xlarge.spec,15 GPU instance provisioning,Current,51,kept,bin/g7e.2xlarge.spec,
+bin/g7e.2xlarge_gemma-4-server-final,03 Local LLM inference servers,Current,1246,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/g7e.2xlarge_gemma-4-server-final.py,03 Local LLM inference servers,Current,1446,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/gemma-4-list.stats,02 Cloud AI gateways (Google Gemini / Gemma API),Current,141,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/gemma-4-server-final,03 Local LLM inference servers,Current,1356,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/gemma-4-ui-client,"10 Delores UI, dashboards & 3D/OpenGL",Current,1425,kept,bin/gemma-4-ui-client,
+bin/gemma-4-ui-client.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1375,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/gemma-4-ui-client.sh,"10 Delores UI, dashboards & 3D/OpenGL",Current,5,kept,bin/gemma-4-ui-client.sh,
+bin/gemma-4.quantize.and.gguf,"16 Environment, packages & model tooling",Current,93,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/gemma-api-client.py,02 Cloud AI gateways (Google Gemini / Gemma API),Current,503,kept,bin/gemma-api-client.py,
+bin/gemma.server.sh,"16 Environment, packages & model tooling",Current,7,dropped,,start script for a removed server or client
+bin/gemma4_check_keys.py,02 Cloud AI gateways (Google Gemini / Gemma API),Current,21,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/get_host_protocols,"13 Smart home, media devices & network",Current,9,consolidated,pegasus/utilities/network.py: NetworkService,"resolve, public IP, banners, bounded port scan"
+bin/google-ai-service.py,02 Cloud AI gateways (Google Gemini / Gemma API),Current,2604,kept,bin/google-ai-service.py,
+bin/gst_fedora_devices.py,"11 Vision: cameras, faces & images",Current,82,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/hf_download_to_core_models,"16 Environment, packages & model tooling",Current,9,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/hf_generate_talking_face_v2.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,122,kept,bin/hf_generate_talking_face_v2.py,
+bin/hf_model2guff,"16 Environment, packages & model tooling",Current,21,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/image_capture,"11 Vision: cameras, faces & images",Current,123,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/improved_intel_model_wrapper,03 Local LLM inference servers,Current,203,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/install-cuda,"16 Environment, packages & model tooling",Current,8,kept,bin/install-cuda,
+bin/install-cuda-11.8,"16 Environment, packages & model tooling",Current,79,kept,bin/install-cuda-11.8,
+bin/install-faster.live-portrait,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,32,kept,bin/install-faster.live-portrait,
+bin/install-llama.cpp-libs,"16 Environment, packages & model tooling",Current,41,kept,bin/install-llama.cpp-libs,
+bin/install.cuda,"16 Environment, packages & model tooling",Current,16,kept,bin/install.cuda,
+bin/install.jython,"16 Environment, packages & model tooling",Current,11,kept,bin/install.jython,
+bin/install.nodejs.llama_cpp,"16 Environment, packages & model tooling",Current,9,kept,bin/install.nodejs.llama_cpp,
+bin/install.pip.functions,"16 Environment, packages & model tooling",Current,21,kept,bin/install.pip.functions,
+bin/install.pip.packages,"16 Environment, packages & model tooling",Current,252,kept,bin/install.pip.packages,
+bin/install.pip3.14.packages,"16 Environment, packages & model tooling",Current,31,kept,bin/install.pip3.14.packages,
+bin/install.pocket-tts-spokenword,"06 Text-to-speech, voices & voice cloning",Current,6,kept,bin/install.pocket-tts-spokenword,
+bin/install.qwen3-tts,"06 Text-to-speech, voices & voice cloning",Current,8,kept,bin/install.qwen3-tts,
+bin/install.stable-audio-3,"06 Text-to-speech, voices & voice cloning",Current,7,kept,bin/install.stable-audio-3,
+bin/install.starvector,"16 Environment, packages & model tooling",Current,17,kept,bin/install.starvector,
+bin/install.xtts,"06 Text-to-speech, voices & voice cloning",Current,56,kept,bin/install.xtts,
+bin/intel_gemma_4_eseries.server,03 Local LLM inference servers,Current,99,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/intel_gemma_4_eseries_w_bash_upgrade.server,03 Local LLM inference servers,Current,251,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/intel_llm.server,03 Local LLM inference servers,Current,215,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/intel_llm_server.prompt,03 Local LLM inference servers,Current,297,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/lighttrix.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,99,kept,bin/lighttrix.py,
+bin/liveportrait_voice2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,197,kept,bin/liveportrait_voice2face.py,
+bin/llama.model_id,"16 Environment, packages & model tooling",Current,1,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+bin/llama_cpp.server,03 Local LLM inference servers,Current,168,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/local-inference-voice.client,04 LLM clients & test harnesses,Current,101,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/login.dev_ec2-instance,14 AWS / EC2 cloud operations,Current,6,kept (edited),bin/login.dev_ec2-instance,now calls pegasus AwsService.start through pegasus/launcher/call.py
+bin/macos-screenshot.py,18 Media download & editing,Current,11,kept,bin/macos-screenshot.py,
+bin/mate-terminal3.10,20 Shared utilities & workstation helpers,Current,4,kept,bin/mate-terminal3.10,
+bin/merge_av_streaming_upgrade,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,735,kept,bin/merge_av_streaming_upgrade,
+bin/merge_client_jitter_buffer,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,481,kept,bin/merge_client_jitter_buffer,
+bin/merge_lp_trt_online,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,290,kept,bin/merge_lp_trt_online,
+bin/mk.safetensor,"06 Text-to-speech, voices & voice cloning",Current,47,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/model.server_v2,03 Local LLM inference servers,Current,347,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/move_and_test_a2f.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,82,kept,bin/move_and_test_a2f.sh,
+bin/mp3-get.sample_rate,08 Audio processing & visualisation,Current,12,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/nvme-bootstrap.sh,14 AWS / EC2 cloud operations,Current,13,kept,bin/nvme-bootstrap.sh,
+bin/opengl_interface_v3_new_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1030,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/patch_egl_and_test.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,100,kept,bin/patch_egl_and_test.sh,
+bin/personality_mixer_v5,"10 Delores UI, dashboards & 3D/OpenGL",Current,376,kept,bin/personality_mixer_v5,
+bin/playground/play.py,20 Shared utilities & workstation helpers,Current,15,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/pockettts-streaming-client_v2.py,"06 Text-to-speech, voices & voice cloning",Current,75,kept,bin/pockettts-streaming-client_v2.py,
+bin/pockettts-streaming-server_v2.py,"06 Text-to-speech, voices & voice cloning",Current,228,kept,bin/pockettts-streaming-server_v2.py,
+bin/postinstall_fix_lp2face.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,696,kept,bin/postinstall_fix_lp2face.sh,
+bin/py_chrome.py,"12 Information services (news, weather, routes, web)",Current,48,consolidated,pegasus/utilities/web_utils.py: WebUtils,"allowlisted fetch, page text, links"
+bin/py_terminator,20 Shared utilities & workstation helpers,Current,4,kept,bin/py_terminator,
+bin/pycharm.create.python.script,20 Shared utilities & workstation helpers,Current,5,kept,bin/pycharm.create.python.script,
+bin/pyro_inference_client_no_audio,04 LLM clients & test harnesses,Current,57,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/pyro_llama_cpp.client,04 LLM clients & test harnesses,Current,121,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/pyro_model.client,04 LLM clients & test harnesses,Current,120,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/pyro_model.prompt,04 LLM clients & test harnesses,Current,236,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/pyro_speaker.service,"06 Text-to-speech, voices & voice cloning",Current,47,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/python3-extra.pkgs,"16 Environment, packages & model tooling",Current,150,kept,bin/python3-extra.pkgs,
+bin/remote.talking-inference-client,04 LLM clients & test harnesses,Current,122,kept,bin/remote.talking-inference-client,
+bin/remote.talking-inference-client-with.mic,04 LLM clients & test harnesses,Current,142,kept,bin/remote.talking-inference-client-with.mic,
+bin/rest-speaker.service,"06 Text-to-speech, voices & voice cloning",Current,53,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/rest.server,"06 Text-to-speech, voices & voice cloning",Current,90,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/rtsp.view,"11 Vision: cameras, faces & images",Current,5,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/rtstt_stream_audio.py,"05 Speech-to-text, wake words & voice input",Current,57,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/run_g4dn_gemma.py,04 LLM clients & test harnesses,Current,75,kept,bin/run_g4dn_gemma.py,
+bin/run_g7_gemma,04 LLM clients & test harnesses,Current,73,kept,bin/run_g7_gemma,
+bin/run_lp2face,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,16,kept,bin/run_lp2face,
+bin/run_new_stt_module,"05 Speech-to-text, wake words & voice input",Current,25,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/run_video2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,147,kept,bin/run_video2face.py,
+bin/scan-py-packages,"16 Environment, packages & model tooling",Current,390,kept,bin/scan-py-packages,
+bin/scan_host_ports,"13 Smart home, media devices & network",Current,46,consolidated,pegasus/utilities/network.py: NetworkService,"resolve, public IP, banners, bounded port scan"
+bin/screenshot.png,18 Media download & editing,Current,2,dropped,,backup/artifact file
+bin/selenium_chromium_browser,"12 Information services (news, weather, routes, web)",Current,4,consolidated,pegasus/utilities/web_utils.py: WebUtils,"allowlisted fetch, page text, links"
+bin/setup-g7e.2xlarge.sh,15 GPU instance provisioning,Current,97,kept,bin/setup-g7e.2xlarge.sh,
+bin/setup_a2f_v3.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,26,kept,bin/setup_a2f_v3.sh,
+bin/setup_blackwell_unified.sh,15 GPU instance provisioning,Current,842,kept,bin/setup_blackwell_unified.sh,
+bin/setup_ditto_trt_ec2.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,445,kept,bin/setup_ditto_trt_ec2.sh,
+bin/setup_ditto_trt_ec2_trt11.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,592,kept,bin/setup_ditto_trt_ec2_trt11.sh,
+bin/setup_g5_delores_wizard_fixed,15 GPU instance provisioning,Current,502,kept,bin/setup_g5_delores_wizard_fixed,
+bin/setup_g7e.sh,15 GPU instance provisioning,Current,760,kept,bin/setup_g7e.sh,
+bin/setup_g7x,15 GPU instance provisioning,Current,856,kept,bin/setup_g7x,
+bin/setup_gemma_mac_service.sh,"16 Environment, packages & model tooling",Current,85,kept,bin/setup_gemma_mac_service.sh,
+bin/setup_talking_head.sh,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,71,kept,bin/setup_talking_head.sh,
+bin/speak,"06 Text-to-speech, voices & voice cloning",Current,15,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/speaker.server,"06 Text-to-speech, voices & voice cloning",Current,6,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/start-apple_gemma-server,"16 Environment, packages & model tooling",Current,10,kept,bin/start-apple_gemma-server,
+bin/start-g7e.2xlarge_gemma-server,"16 Environment, packages & model tooling",Current,11,dropped,,start script for a removed server or client
+bin/start-gemma-server,"16 Environment, packages & model tooling",Current,5,dropped,,start script for a removed server or client
+bin/start.inference-client,04 LLM clients & test harnesses,Current,65,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+bin/start.inference-pipeline.server,03 Local LLM inference servers,Current,157,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/start.inference-server,03 Local LLM inference servers,Current,63,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/start.inference-vision-pipeline.server,03 Local LLM inference servers,Current,154,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/start.inference.llama-pipeline-version,"16 Environment, packages & model tooling",Current,4,dropped,,start script for a removed server or client
+bin/start.inference.llama-version,"16 Environment, packages & model tooling",Current,3,dropped,,start script for a removed server or client
+bin/start.inference.llama-vision-pipeline-version,"16 Environment, packages & model tooling",Current,4,dropped,,start script for a removed server or client
+bin/start.inference.server,"16 Environment, packages & model tooling",Current,4,dropped,,start script for a removed server or client
+bin/start.intel_gemma_4_eseries,03 Local LLM inference servers,Current,6,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/start.llama.cpp-server.unsloth,"16 Environment, packages & model tooling",Current,4,kept,bin/start.llama.cpp-server.unsloth,
+bin/start.llama_cpp-server,"16 Environment, packages & model tooling",Current,8,dropped,,start script for a removed server or client
+bin/start.recording,"05 Speech-to-text, wake words & voice input",Current,47,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/start.rest-speaker.service,"06 Text-to-speech, voices & voice cloning",Current,7,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/start.rest_server,"06 Text-to-speech, voices & voice cloning",Current,9,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/start.ui_llm_client,"10 Delores UI, dashboards & 3D/OpenGL",Current,7,dropped,,start script for a removed server or client
+bin/start_g7_gemma,04 LLM clients & test harnesses,Current,56,kept,bin/start_g7_gemma,
+bin/stream-pockettts.py,"06 Text-to-speech, voices & voice cloning",Current,111,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+bin/stream.rtsp,"11 Vision: cameras, faces & images",Current,253,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/stream_webcam,"11 Vision: cameras, faces & images",Current,145,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/sync.ec2-ubuntu-0,14 AWS / EC2 cloud operations,Current,10,kept,bin/sync.ec2-ubuntu-0,
+bin/sync.r-mbp-python,20 Shared utilities & workstation helpers,Current,10,kept,bin/sync.r-mbp-python,
+bin/sync.zeus,20 Shared utilities & workstation helpers,Current,14,kept,bin/sync.zeus,
+bin/test_a2f_client.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,150,kept,bin/test_a2f_client.py,
+bin/test_avatar.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,459,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/transparent-opengl_equalizer_7c,08 Audio processing & visualisation,Current,343,kept,bin/transparent-opengl_equalizer_7c,
+bin/trim-mesh,"10 Delores UI, dashboards & 3D/OpenGL",Current,31,kept,bin/trim-mesh,
+bin/trim_demo_to_mp4.sh,18 Media download & editing,Current,68,kept,bin/trim_demo_to_mp4.sh,
+bin/trim_screencast.py,18 Media download & editing,Current,88,consolidated,pegasus/utilities/media.py: MediaService,"YouTube audio/video, silence trimming, clipping, sample rate, image conversion"
+bin/tsv2json,20 Shared utilities & workstation helpers,Current,16,consolidated,"pegasus/utilities/file_utils.py: FileUtils (find_by_type, tsv_to_records); system_utils.py: SystemUtils.memory","files by type/MIME, memory, TSV to JSON"
+bin/update.pip.packages,"16 Environment, packages & model tooling",Current,3,kept,bin/update.pip.packages,
+bin/v2_llama_cpp.server,03 Local LLM inference servers,Current,103,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/v2_tts_gemma4_server-avi_optimized,03 Local LLM inference servers,Current,703,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/v4_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1547,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/v4_gemma4_server-audio_optimized,03 Local LLM inference servers,Current,1375,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/v4_gemma4_server-avi_optimized,03 Local LLM inference servers,Current,639,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+bin/v4_ui_llm.client,"10 Delores UI, dashboards & 3D/OpenGL",Current,703,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/v5_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1788,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+bin/v6_delores_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1805,kept,bin/v6_delores_ui.py,
+bin/video_stream,"11 Vision: cameras, faces & images",Current,153,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/video_stream_headless,"11 Vision: cameras, faces & images",Current,84,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+bin/view_obj.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1773,kept,bin/view_obj.py,
+bin/voice2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,164,kept,bin/voice2face.py,
+bin/voice_utils,"05 Speech-to-text, wake words & voice input",Current,120,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+bin/webcam_recognizer,"11 Vision: cameras, faces & images",Current,232,consolidated,pegasus/utilities/faces.py: FaceService,face detection/identification on image bytes (InsightFace via _face_utils_v2 approach)
+bin/webcam_server,"11 Vision: cameras, faces & images",Current,157,kept,bin/webcam_server,
+bin/wireframe_avatar_plugin.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,720,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+bin/xtts-client.py,"06 Text-to-speech, voices & voice cloning",Current,57,kept,bin/xtts-client.py,
+bin/xtts-export-voice,"06 Text-to-speech, voices & voice cloning",Current,83,kept,bin/xtts-export-voice,
+bin/xtts-server.py,"06 Text-to-speech, voices & voice cloning",Current,88,kept,bin/xtts-server.py,
+bin/xxx_interface_v3_new_ui.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,1265,dropped,,"superseded UI version (v6_delores_ui.py, deloresOS, view_obj.py and gemma-4-ui-client are kept)"
+configs/avatars/avatar-0.obj,"10 Delores UI, dashboards & 3D/OpenGL",Current,37232,kept,configs/avatars/avatar-0.obj,
+configs/avatars/delores_avatar_config.json,"10 Delores UI, dashboards & 3D/OpenGL",Current,11,kept,configs/avatars/delores_avatar_config.json,
+configs/init.fn-gemma-270m.json,01 Function calling & tool routing,Current,6,kept,configs/init.fn-gemma-270m.json,
+configs/init.gemma-4-12b.json,"19 Prompts, personas, instructions & research notes",Current,7,kept,configs/init.gemma-4-12b.json,
+configs/init.gemma-4-26b-a4b.json,"19 Prompts, personas, instructions & research notes",Current,6,kept,configs/init.gemma-4-26b-a4b.json,
+configs/init.gemma-4-31b.json,"19 Prompts, personas, instructions & research notes",Current,6,kept,configs/init.gemma-4-31b.json,
+configs/init.gemma-4-e2b-it.json,"19 Prompts, personas, instructions & research notes",Current,8,kept,configs/init.gemma-4-e2b-it.json,
+configs/init.gemma-4-e4b-it.json,"19 Prompts, personas, instructions & research notes",Current,8,kept,configs/init.gemma-4-e4b-it.json,
+configs/init.questions.lst,"19 Prompts, personas, instructions & research notes",Current,22,kept,configs/init.questions.lst,
+configs/init.unsloth_gemma-4-e2b-it.json,"19 Prompts, personas, instructions & research notes",Current,8,kept,configs/init.unsloth_gemma-4-e2b-it.json,
+configs/llama3.2-tokenizer.configs/config.json,"17 Model training, datasets & tokenizers",Current,39,kept,configs/llama3.2-tokenizer.configs/config.json,
+configs/llama3.2-tokenizer.configs/generation_config.json,"17 Model training, datasets & tokenizers",Current,12,kept,configs/llama3.2-tokenizer.configs/generation_config.json,
+configs/llama3.2-tokenizer.configs/special_tokens_map.json,"17 Model training, datasets & tokenizers",Current,16,kept,configs/llama3.2-tokenizer.configs/special_tokens_map.json,
+configs/llama3.2-tokenizer.configs/tokenizer.json,"17 Model training, datasets & tokenizers",Current,410563,kept,configs/llama3.2-tokenizer.configs/tokenizer.json,
+configs/llama3.2-tokenizer.configs/tokenizer_config.json,"17 Model training, datasets & tokenizers",Current,2062,kept,configs/llama3.2-tokenizer.configs/tokenizer_config.json,
+configs/personas/core-persona-1.json,"19 Prompts, personas, instructions & research notes",Current,47,kept,configs/personas/core-persona-1.json,
+configs/personas/structured-json-output-core-persona-1.json,"19 Prompts, personas, instructions & research notes",Current,48,kept,configs/personas/structured-json-output-core-persona-1.json,
+configs/structured-output-w-emotion.json,01 Function calling & tool routing,Current,16,kept,configs/structured-output-w-emotion.json,
+custom_libs/Audio2faceServer.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,821,kept,custom_libs/Audio2faceServer.py,
+custom_libs/Audio2faceServer_v2.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,1058,kept,custom_libs/Audio2faceServer_v2.py,
+custom_libs/DataSets.py,"17 Model training, datasets & tokenizers",Current,169,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/G4dn_12xlarge_gemma4_server.py,03 Local LLM inference servers,Current,2097,kept,custom_libs/G4dn_12xlarge_gemma4_server.py,
+custom_libs/G4dn_LP_voice2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,620,kept,custom_libs/G4dn_LP_voice2face.py,
+custom_libs/G7_2xlarge_gemma4_server.py,03 Local LLM inference servers,Current,2111,kept,custom_libs/G7_2xlarge_gemma4_server.py,
+custom_libs/G7e_2xlarge_gemma4_server.py,03 Local LLM inference servers,Current,2058,kept,custom_libs/G7e_2xlarge_gemma4_server.py,
+custom_libs/LICENSE,"06 Text-to-speech, voices & voice cloning",Current,201,kept,custom_libs/LICENSE,
+custom_libs/LP_voice2face.py,"09 Talking-head avatars (Audio2Face, LivePortrait, Ditto)",Current,663,kept,custom_libs/LP_voice2face.py,
+custom_libs/README.md,"06 Text-to-speech, voices & voice cloning",Current,241,kept,custom_libs/README.md,
+custom_libs/SouraTTS.json,"06 Text-to-speech, voices & voice cloning",Current,15,kept,custom_libs/SouraTTS.json,
+custom_libs/SouraTTS.pt,"06 Text-to-speech, voices & voice cloning",Current,106,kept,custom_libs/SouraTTS.pt,
+custom_libs/X86-64_gemma-4-server-final.py,03 Local LLM inference servers,Current,2083,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/__init__.py,20 Shared utilities & workstation helpers,Current,0,kept,custom_libs/__init__.py,
+custom_libs/_amcrest_cams.py,"11 Vision: cameras, faces & images",Current,8,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+custom_libs/_audio.py,08 Audio processing & visualisation,Current,930,kept,custom_libs/_audio.py,
+custom_libs/_aws/aws_stats.py,14 AWS / EC2 cloud operations,Current,250,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+custom_libs/_aws/ec2manager.py,14 AWS / EC2 cloud operations,Current,76,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+custom_libs/_aws_file_utils.py,14 AWS / EC2 cloud operations,Current,5,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+custom_libs/_aws_libs.py,14 AWS / EC2 cloud operations,Current,21,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+custom_libs/_base_imports.py,20 Shared utilities & workstation helpers,Current,369,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_base_llm_configs.py,"17 Model training, datasets & tokenizers",Current,102,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_config.json,20 Shared utilities & workstation helpers,Current,257,kept,custom_libs/_config.json,
+custom_libs/_configs/bloom.py,"17 Model training, datasets & tokenizers",Current,48,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_configs/gpt2.py,"17 Model training, datasets & tokenizers",Current,48,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_configs/llama.py,"17 Model training, datasets & tokenizers",Current,48,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_configs/voice_service.py,07 Speaker identification & voice biometrics,Current,160,consolidated,pegasus/utilities/speaker_id.py: SpeakerIdService,"speaker embeddings, enrol, identify, compare"
+custom_libs/_face_utils_v2.py,"11 Vision: cameras, faces & images",Current,199,kept,custom_libs/_face_utils_v2.py,
+custom_libs/_functions.py,"17 Model training, datasets & tokenizers",Current,330,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_intel_llm_servers.py,03 Local LLM inference servers,Current,115,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/_json_llm_configs.py,"17 Model training, datasets & tokenizers",Current,260,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_llama_cpp_utils.py,01 Function calling & tool routing,Current,55,kept,custom_libs/_llama_cpp_utils.py,
+custom_libs/_llm_classes.py,"17 Model training, datasets & tokenizers",Current,135,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_llm_imports.py,"17 Model training, datasets & tokenizers",Current,500,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_llm_trainer.py,"17 Model training, datasets & tokenizers",Current,342,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_recorder.py,"05 Speech-to-text, wake words & voice input",Current,80,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+custom_libs/_rest_utils.py,20 Shared utilities & workstation helpers,Current,17,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/_setup.py,"17 Model training, datasets & tokenizers",Current,230,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/_shell.py,20 Shared utilities & workstation helpers,Current,191,kept,custom_libs/_shell.py,
+custom_libs/_speech_brain.py,07 Speaker identification & voice biometrics,Current,25,consolidated,pegasus/utilities/speaker_id.py: SpeakerIdService,"speaker embeddings, enrol, identify, compare"
+custom_libs/_torch_dtypes.py,20 Shared utilities & workstation helpers,Current,18,kept,custom_libs/_torch_dtypes.py,
+custom_libs/_tts_audio.py,"06 Text-to-speech, voices & voice cloning",Current,323,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/_viewport.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,213,kept,custom_libs/_viewport.py,
+custom_libs/_web.py,"12 Information services (news, weather, routes, web)",Current,9,consolidated,pegasus/utilities/web_utils.py: WebUtils,"allowlisted fetch, page text, links"
+custom_libs/_webcam_utils.py,"11 Vision: cameras, faces & images",Current,174,kept,custom_libs/_webcam_utils.py,
+custom_libs/_webcam_utils_v2.py,"11 Vision: cameras, faces & images",Current,329,kept,custom_libs/_webcam_utils_v2.py,
+custom_libs/ai_studio_code(2).py,03 Local LLM inference servers,Current,2081,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/app.py,"06 Text-to-speech, voices & voice cloning",Current,179,kept,custom_libs/app.py,
+custom_libs/archived/_audio_v1.py,08 Audio processing & visualisation,Archived,1114,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+custom_libs/archived/_face_utils.py,"11 Vision: cameras, faces & images",Archived,210,dropped,,"archived, superseded by the current version (kept in branch version-1)"
+custom_libs/audio_model.py,"06 Text-to-speech, voices & voice cloning",Current,43,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/audio_visualizer.py,08 Audio processing & visualisation,Current,166,kept,custom_libs/audio_visualizer.py,
+custom_libs/aws_instances.py,14 AWS / EC2 cloud operations,Current,20,consolidated,pegasus/utilities/aws_ops.py: AwsService,"EC2 status/start/stop/type, spot availability and pricing, cost, fleets, image import; changes need confirm=True"
+custom_libs/cctv_cams.py,"11 Vision: cameras, faces & images",Current,5,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+custom_libs/cli.py,"06 Text-to-speech, voices & voice cloning",Current,59,kept,custom_libs/cli.py,
+custom_libs/core_functions.py,"06 Text-to-speech, voices & voice cloning",Current,130,kept,custom_libs/core_functions.py,
+custom_libs/custom_logging.py,20 Shared utilities & workstation helpers,Current,16,kept,custom_libs/custom_logging.py,
+custom_libs/dashboards/__init__.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,0,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/__init__.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,20,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/avatar_viewport.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,720,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/camera_viewport.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,412,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/console_log.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,54,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/docs_drop_pane.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,155,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/status_bar.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,52,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/theme.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,110,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_modules/trait_sliders.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,231,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/dashboards/dash_v1.py,"10 Delores UI, dashboards & 3D/OpenGL",Current,283,dropped,,"exact or near-exact duplicate (bin/dash_modules, bin/deloresOS.py, custom_libs/file_utils.py are the kept copies)"
+custom_libs/ec2_pocket_tts_utils.py,"06 Text-to-speech, voices & voice cloning",Current,234,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/emo_text2speech.py,"06 Text-to-speech, voices & voice cloning",Current,26,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/emotts.py,"06 Text-to-speech, voices & voice cloning",Current,265,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/file_utils.py,20 Shared utilities & workstation helpers,Current,175,kept,custom_libs/file_utils.py,
+custom_libs/gemma4_api_utils.py,02 Cloud AI gateways (Google Gemini / Gemma API),Current,182,consolidated,pegasus/utilities/model_ops.py: ModelOpsService,"local GGUF list, HF download, GGUF convert/quantize, Google AI key and model probe"
+custom_libs/gemma4_server.py,03 Local LLM inference servers,Current,1893,kept,custom_libs/gemma4_server.py,
+custom_libs/gguf_utils.py,20 Shared utilities & workstation helpers,Current,3,kept,custom_libs/gguf_utils.py,
+custom_libs/google_routes_call.py,"12 Information services (news, weather, routes, web)",Current,126,consolidated,pegasus/utilities/routes.py: RoutesService,Google Routes travel time and traffic
+custom_libs/google_rss_call.py,"12 Information services (news, weather, routes, web)",Current,40,consolidated,pegasus/utilities/news.py: NewsService,Google News RSS topics/search and 1010 WINS local news
+custom_libs/google_weather_call.py,"12 Information services (news, weather, routes, web)",Current,124,consolidated,pegasus/utilities/weather.py: WeatherService,"Google Weather by city or coordinates, plus wttr.in fallback"
+custom_libs/google_weather_lat_long_call.py,"12 Information services (news, weather, routes, web)",Current,134,consolidated,pegasus/utilities/weather.py: WeatherService,"Google Weather by city or coordinates, plus wttr.in fallback"
+custom_libs/harmony_hub.py,"13 Smart home, media devices & network",Current,52,consolidated,pegasus/utilities/smart_home.py: SmartHomeService,Harmony hub and Apple TV control
+custom_libs/hf_transformers_imports.py,"17 Model training, datasets & tokenizers",Current,99,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/inference.py,"06 Text-to-speech, voices & voice cloning",Current,11,kept,custom_libs/inference.py,
+custom_libs/inference_servers.py,03 Local LLM inference servers,Current,85,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/inference_utils.py,01 Function calling & tool routing,Current,414,kept,custom_libs/inference_utils.py,
+custom_libs/intel_gemma_4_eseries_server.py,03 Local LLM inference servers,Current,212,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/intel_llm_servers.py,03 Local LLM inference servers,Current,163,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/intel_model_server.py,03 Local LLM inference servers,Current,209,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/llm_audio_utils.py,08 Audio processing & visualisation,Current,61,kept,custom_libs/llm_audio_utils.py,
+custom_libs/llm_classifier.py,20 Shared utilities & workstation helpers,Current,5,kept,custom_libs/llm_classifier.py,
+custom_libs/llm_servers.py,03 Local LLM inference servers,Current,99,dropped,,superseded inference server: custom_libs/gemma4_server.py replaces it (Pegasus recommendation); hardware servers still used by runners are kept
+custom_libs/microphone.py,"05 Speech-to-text, wake words & voice input",Current,112,kept,custom_libs/microphone.py,
+custom_libs/model_repos.py,"17 Model training, datasets & tokenizers",Current,73,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/net_functions.py,"13 Smart home, media devices & network",Current,37,consolidated,pegasus/utilities/network.py: NetworkService,"resolve, public IP, banners, bounded port scan"
+custom_libs/news1010wins.py,"12 Information services (news, weather, routes, web)",Current,97,consolidated,pegasus/utilities/news.py: NewsService,Google News RSS topics/search and 1010 WINS local news
+custom_libs/os_functions.py,"17 Model training, datasets & tokenizers",Current,101,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/os_search_utils.py,20 Shared utilities & workstation helpers,Current,391,consolidated,"pegasus/utilities/file_utils.py: FileUtils (find_by_type, tsv_to_records); system_utils.py: SystemUtils.memory","files by type/MIME, memory, TSV to JSON"
+custom_libs/os_utils,20 Shared utilities & workstation helpers,Current,16,kept,custom_libs/os_utils,
+custom_libs/os_utils.py,20 Shared utilities & workstation helpers,Current,8,kept,custom_libs/os_utils.py,
+custom_libs/personality_profile_emotional_2.xml,"19 Prompts, personas, instructions & research notes",Current,35,kept,custom_libs/personality_profile_emotional_2.xml,
+custom_libs/pgdbConnector.py,20 Shared utilities & workstation helpers,Current,94,consolidated,pegasus/llm_database_stuff/postgres.py: PostgresService,parameterised Postgres access
+custom_libs/pocket_tts_utils.py,"06 Text-to-speech, voices & voice cloning",Current,272,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/push2talk_stt.py,"05 Speech-to-text, wake words & voice input",Current,117,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+custom_libs/pyproject.toml,"06 Text-to-speech, voices & voice cloning",Current,23,kept,custom_libs/pyproject.toml,
+custom_libs/pyroLlmClient.py,04 LLM clients & test harnesses,Current,13,dropped,,test client for a removed server; InferenceService/launcher client_example replace it
+custom_libs/ram_utils.py,20 Shared utilities & workstation helpers,Current,9,consolidated,"pegasus/utilities/file_utils.py: FileUtils (find_by_type, tsv_to_records); system_utils.py: SystemUtils.memory","files by type/MIME, memory, TSV to JSON"
+custom_libs/realtimestt_params.py,"05 Speech-to-text, wake words & voice input",Current,48,kept,custom_libs/realtimestt_params.py,
+custom_libs/requirements.txt,"06 Text-to-speech, voices & voice cloning",Current,11,kept,custom_libs/requirements.txt,
+custom_libs/rtsp_services.py,"11 Vision: cameras, faces & images",Current,81,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+custom_libs/rtsp_utils.py,"11 Vision: cameras, faces & images",Current,134,consolidated,pegasus/utilities/cameras.py: CameraService,"camera discovery, snapshots, RTSP/NVR, NYC traffic cameras, short recordings"
+custom_libs/silence_transformers_debug.py,20 Shared utilities & workstation helpers,Current,35,kept,custom_libs/silence_transformers_debug.py,
+custom_libs/sound_system.py,"06 Text-to-speech, voices & voice cloning",Current,381,kept,custom_libs/sound_system.py,
+custom_libs/speech2text.py,"05 Speech-to-text, wake words & voice input",Current,107,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+custom_libs/speech2textListener.py,"05 Speech-to-text, wake words & voice input",Current,250,kept,custom_libs/speech2textListener.py,
+custom_libs/string_utils.py,20 Shared utilities & workstation helpers,Current,20,kept,custom_libs/string_utils.py,
+custom_libs/system_voice.py,"06 Text-to-speech, voices & voice cloning",Current,29,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/system_voice_utils.py,"06 Text-to-speech, voices & voice cloning",Current,31,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/text2speech.py,"06 Text-to-speech, voices & voice cloning",Current,203,consolidated,pegasus/utilities/speech_out.py: SpeechOutService,"Pocket-TTS voices, emotion shift, effects, voice cloning; returns WAV bytes (REST speaker services replaced)"
+custom_libs/timing_utils.py,"12 Information services (news, weather, routes, web)",Current,213,kept,custom_libs/timing_utils.py,
+custom_libs/tokenizer_cluster.py,"17 Model training, datasets & tokenizers",Current,41,consolidated,"pegasus/model_setup_and_init/ (DatasetService, TokenizerService, ModelFactory, PretrainingService)","training stack from becks_gold_standard; catalogs, vocab guide and WordPiece option carried over"
+custom_libs/tts_client.py,"06 Text-to-speech, voices & voice cloning",Current,210,kept,custom_libs/tts_client.py,
+custom_libs/tts_server.py,"06 Text-to-speech, voices & voice cloning",Current,474,kept,custom_libs/tts_server.py,
+custom_libs/voice_id_stt.py,"05 Speech-to-text, wake words & voice input",Current,267,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+custom_libs/voice_input.py,"05 Speech-to-text, wake words & voice input",Current,109,consolidated,pegasus/utilities/speech_in.py: SpeechInService,"transcription of WAV bytes, name/command autocorrect, keyword detection"
+custom_libs/voice_service.py,07 Speaker identification & voice biometrics,Current,61,consolidated,pegasus/utilities/speaker_id.py: SpeakerIdService,"speaker embeddings, enrol, identify, compare"
+custom_libs/voicedb.py,07 Speaker identification & voice biometrics,Current,134,consolidated,pegasus/utilities/speaker_id.py: SpeakerIdService,"speaker embeddings, enrol, identify, compare"
+custom_libs/vu_box.py,08 Audio processing & visualisation,Current,36,kept,custom_libs/vu_box.py,
+custom_libs/waveform_service.py,08 Audio processing & visualisation,Current,270,kept,custom_libs/waveform_service.py,
+custom_libs/webcam_discovery.py,"11 Vision: cameras, faces & images",Current,103,kept,custom_libs/webcam_discovery.py,
+documents/0_instruction_template.txt,"19 Prompts, personas, instructions & research notes",Current,24,kept,documents/0_instruction_template.txt,
+documents/action-command.instructions,01 Function calling & tool routing,Current,61,kept,documents/action-command.instructions,
+documents/action-commands.list,01 Function calling & tool routing,Current,44,kept,documents/action-commands.list,
+documents/action-words.list,01 Function calling & tool routing,Current,127,kept,documents/action-words.list,
+documents/advanced_ai_instructions.json,"19 Prompts, personas, instructions & research notes",Current,30,kept,documents/advanced_ai_instructions.json,
+documents/bigscience-bloom-models.models,"17 Model training, datasets & tokenizers",Current,162,kept,documents/bigscience-bloom-models.models,
+documents/classification_test.json,01 Function calling & tool routing,Current,401,kept,documents/classification_test.json,
+documents/core-persona-1.json,"19 Prompts, personas, instructions & research notes",Current,45,kept,documents/core-persona-1.json,
+documents/core_instructions.txt,"19 Prompts, personas, instructions & research notes",Current,3,kept,documents/core_instructions.txt,
+documents/core_instructions_v2.txt,"19 Prompts, personas, instructions & research notes",Current,15,kept,documents/core_instructions_v2.txt,
+documents/custom-persona-2.json,"19 Prompts, personas, instructions & research notes",Current,43,kept,documents/custom-persona-2.json,
+documents/custom-persona-audio.json,"19 Prompts, personas, instructions & research notes",Current,73,kept,documents/custom-persona-audio.json,
+documents/custom-persona.json,"19 Prompts, personas, instructions & research notes",Current,78,kept,documents/custom-persona.json,
+documents/cybernetic_ai_instructions.json,"19 Prompts, personas, instructions & research notes",Current,41,kept,documents/cybernetic_ai_instructions.json,
+documents/datetime_information_template.xml,"12 Information services (news, weather, routes, web)",Current,21,kept,documents/datetime_information_template.xml,
+documents/deepseek.models,"17 Model training, datasets & tokenizers",Current,87,kept,documents/deepseek.models,
+documents/derrogatory.txt,"19 Prompts, personas, instructions & research notes",Current,8,kept,documents/derrogatory.txt,
+documents/disfluent_statements.txt,"19 Prompts, personas, instructions & research notes",Current,100,kept,documents/disfluent_statements.txt,
+documents/emotions.lst,"19 Prompts, personas, instructions & research notes",Current,35,kept,documents/emotions.lst,
+documents/facebook-collections.lst,"17 Model training, datasets & tokenizers",Current,334,kept,documents/facebook-collections.lst,
+documents/fineweb-CC-MAIN-2013-20-parquet-file.list,"17 Model training, datasets & tokenizers",Current,205,kept,documents/fineweb-CC-MAIN-2013-20-parquet-file.list,
+documents/gemma-4-e2b-it-gguf_unsloth.lst,"17 Model training, datasets & tokenizers",Current,28,kept,documents/gemma-4-e2b-it-gguf_unsloth.lst,
+documents/gemma-4-e4b-it-gguf_unsloth.lst,"17 Model training, datasets & tokenizers",Current,28,kept,documents/gemma-4-e4b-it-gguf_unsloth.lst,
+documents/gemma-4.list,"17 Model training, datasets & tokenizers",Current,32,kept,documents/gemma-4.list,
+documents/google-collections.lst,"17 Model training, datasets & tokenizers",Current,1106,kept,documents/google-collections.lst,
+documents/google-gguf-collections-short.lst,"17 Model training, datasets & tokenizers",Current,7,kept,documents/google-gguf-collections-short.lst,
+documents/google-gguf-collections.lst,"17 Model training, datasets & tokenizers",Current,26,kept,documents/google-gguf-collections.lst,
+documents/history_0.json,"19 Prompts, personas, instructions & research notes",Current,500,kept,documents/history_0.json,
+documents/instruction_template.txt.BACKUP,"19 Prompts, personas, instructions & research notes",Current,15,dropped,,backup/artifact file
+documents/instruction_template.v1.txt,"19 Prompts, personas, instructions & research notes",Current,34,kept,documents/instruction_template.v1.txt,
+documents/instruction_template.xml,"19 Prompts, personas, instructions & research notes",Current,39,kept,documents/instruction_template.xml,
+documents/instruction_templatev2.xml,"19 Prompts, personas, instructions & research notes",Current,18,kept,documents/instruction_templatev2.xml,
+documents/keywords.list,"19 Prompts, personas, instructions & research notes",Current,1,kept,documents/keywords.list,
+documents/list-of-action-commands.txt,01 Function calling & tool routing,Current,50,kept,documents/list-of-action-commands.txt,
+documents/llama_cpp_tts_research/Vocal_rasp.py.txt,"19 Prompts, personas, instructions & research notes",Current,92,kept,documents/llama_cpp_tts_research/Vocal_rasp.py.txt,
+documents/llama_cpp_tts_research/can this add the effect using an existing wav file sample or a safetensors from pockettts_.odt,"06 Text-to-speech, voices & voice cloning",Current,10919,kept,documents/llama_cpp_tts_research/can this add the effect using an existing wav file sample or a safetensors from pockettts_.odt,
+documents/llama_cpp_tts_research/can this add the effect using an existing wav file sample or a safetensors from pockettts_.txt,"06 Text-to-speech, voices & voice cloning",Current,22,kept,documents/llama_cpp_tts_research/can this add the effect using an existing wav file sample or a safetensors from pockettts_.txt,
+documents/llama_cpp_tts_research/show me an example using python3.12 llama_cpp and inferencing..docx,"19 Prompts, personas, instructions & research notes",Current,44,kept,documents/llama_cpp_tts_research/show me an example using python3.12 llama_cpp and inferencing..docx,
+documents/llama_cpp_tts_research/show me an example using python3.12 llama_cpp and inferencing..rtf,"19 Prompts, personas, instructions & research notes",Current,774,kept,documents/llama_cpp_tts_research/show me an example using python3.12 llama_cpp and inferencing..rtf,
+documents/llm_insert_test.sql,"19 Prompts, personas, instructions & research notes",Current,21,consolidated,pegasus/llm_database_stuff/postgres.py: PostgresService,parameterised Postgres access
+documents/llm_session.json,"19 Prompts, personas, instructions & research notes",Current,3,kept,documents/llm_session.json,
+documents/meta-llama-evals.models,"17 Model training, datasets & tokenizers",Current,11,kept,documents/meta-llama-evals.models,
+documents/meta-llama-instruct-extras.models,"17 Model training, datasets & tokenizers",Current,9,kept,documents/meta-llama-instruct-extras.models,
+documents/meta-llama-instruct.models,"17 Model training, datasets & tokenizers",Current,10,kept,documents/meta-llama-instruct.models,
+documents/meta-llama.models,"17 Model training, datasets & tokenizers",Current,22,kept,documents/meta-llama.models,
+documents/misspelled_names.txt,"19 Prompts, personas, instructions & research notes",Current,48,kept,documents/misspelled_names.txt,
+documents/name_detector.json,01 Function calling & tool routing,Current,34,kept,documents/name_detector.json,
+documents/name_detector_consice.json,01 Function calling & tool routing,Current,18,kept,documents/name_detector_consice.json,
+documents/name_filter_test.txt,"19 Prompts, personas, instructions & research notes",Current,0,kept,documents/name_filter_test.txt,
+documents/personality_profile_emotional.xml,"19 Prompts, personas, instructions & research notes",Current,35,kept,documents/personality_profile_emotional.xml,
+documents/random_sentences.txt,"19 Prompts, personas, instructions & research notes",Current,100,kept,documents/random_sentences.txt,
+documents/sentence-transformers.list,"17 Model training, datasets & tokenizers",Current,10,kept,documents/sentence-transformers.list,
+documents/small_instruction_template.txt,"19 Prompts, personas, instructions & research notes",Current,1,kept,documents/small_instruction_template.txt,
+documents/sonic_template.txt,"19 Prompts, personas, instructions & research notes",Current,10,kept,documents/sonic_template.txt,
+documents/speech-classification.xml,01 Function calling & tool routing,Current,26,kept,documents/speech-classification.xml,
+documents/statement_type_classifier.instructions,01 Function calling & tool routing,Current,30,kept,documents/statement_type_classifier.instructions,
+documents/system-instructions.xml,"19 Prompts, personas, instructions & research notes",Current,68,kept,documents/system-instructions.xml,
+documents/system-named-instruction.txt,"19 Prompts, personas, instructions & research notes",Current,1,kept,documents/system-named-instruction.txt,
+documents/temp.txt,"19 Prompts, personas, instructions & research notes",Current,1,kept,documents/temp.txt,
+documents/test_questions.txt,"19 Prompts, personas, instructions & research notes",Current,22,kept,documents/test_questions.txt,
+documents/test_v2.txt,"19 Prompts, personas, instructions & research notes",Current,6,kept,documents/test_v2.txt,
+documents/thinking_instruction_template.txt,"19 Prompts, personas, instructions & research notes",Current,9,kept,documents/thinking_instruction_template.txt,
+documents/voice_mod_name.txt,"19 Prompts, personas, instructions & research notes",Current,1,kept,documents/voice_mod_name.txt,
+documents/weather_template.txt,"12 Information services (news, weather, routes, web)",Current,25,kept,documents/weather_template.txt,
+documents/youtube.targets,18 Media download & editing,Current,4,kept,documents/youtube.targets,

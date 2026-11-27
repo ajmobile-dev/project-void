@@ -1,0 +1,85 @@
+{
+ "_source": "Merged by Beck from datasets_extended/start.dataset_server, _make_model/archived*/dataset_repo.py, archived3/dataset_download.py and datasets_extended/*. Streams load lazily. ai-development: added custom_libs/DataSets.py targets (openwebtext, wikitext tokens list kept in documents/).",
+ "datasets": {
+  "fineweb-edu": {
+   "load": {
+    "path": "HuggingFaceFW/fineweb-edu",
+    "name": "default",
+    "split": "train"
+   },
+   "has_token_count": true
+  },
+  "fineweb-edu-10bt": {
+   "load": {
+    "path": "HuggingFaceFW/fineweb-edu",
+    "name": "sample-10BT",
+    "split": "train"
+   },
+   "has_token_count": true
+  },
+  "fineweb.cc-main-2013-20": {
+   "load": {
+    "path": "HuggingFaceFW/fineweb",
+    "name": "CC-MAIN-2013-20",
+    "split": "train"
+   },
+   "has_token_count": true
+  },
+  "ultra-fineweb": {
+   "load": {
+    "path": "openbmb/Ultra-FineWeb",
+    "split": "en"
+   },
+   "text_column": "content"
+  },
+  "ultrachat": {
+   "load": {
+    "path": "openbmb/UltraChat",
+    "name": "default",
+    "split": "train"
+   },
+   "text_column": "data"
+  },
+  "bookcorpusopen": {
+   "load": {
+    "path": "lucadiliello/bookcorpusopen",
+    "split": "train"
+   },
+   "rows": 17868
+  },
+  "wikitext-103": {
+   "load": {
+    "path": "Salesforce/wikitext",
+    "name": "wikitext-103-raw-v1",
+    "split": "train"
+   }
+  },
+  "chatqa2-long-sft": {
+   "load": {
+    "path": "nvidia/ChatQA2-Long-SFT-data",
+    "split": "train"
+   }
+  },
+  "logicnli": {
+   "load": {
+    "path": "tasksource/LogicNLI",
+    "name": "default",
+    "split": "train"
+   }
+  },
+  "blimp-complex-np-island": {
+   "load": {
+    "path": "nyu-mll/blimp",
+    "name": "complex_NP_island",
+    "split": "train"
+   }
+  },
+  "openwebtext": {
+   "load": {
+    "path": "Skylion007/openwebtext",
+    "split": "train"
+   },
+   "rows": 8013769
+  }
+ }
+}

@@ -1,7 +1,0 @@
-#!/usr/bin/env python
-
-from text2speech import *
-
-class TextReciever():
-    def __init__(self):
-        pass

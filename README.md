@@ -1,49 +1,95 @@
 # ai-development
 
-Personal AI development workspace: local and cloud LLM servers (Gemma 4, llama.cpp, Intel), voice (STT/TTS, voice cloning), talking-head avatars (Audio2Face, LivePortrait), the Delores UI and dashboards, and EC2 tooling.
+Personal AI development workspace: the AI assistant's Gemma 4 servers, voice
+(speech in/out, voice cloning, speaker ID), talking-head avatars, the Delores
+UI and dashboards, EC2 tooling, and, new in this version, **`pegasus/`**: the
+assistant's utility services as Pyro5 classes, organised by the Pegasus
+service inventory.
 
-Scripts assume the repository is checked out at **`/python`** (many paths are hard-coded, for example `/python/configs/init.questions.lst`).
+Scripts assume the repository is checked out at **`/python`**.
+
+## Branches
+
+| Branch | What it is |
+|---|---|
+| `version-2` | This version: consolidated, with the `pegasus/` service package (Beck, 27 November 2026). |
+| `version-1` | The previous `version-2`: the November reorganisation with every script, archive and older version. Anything removed here is there. |
+| `main` | The original snapshot. |
+
+`BECK_REPORT.pdf` in this folder describes every change; `MANIFEST.csv` lists every file of version-1 with what happened to it.
 
 ## Layout
 
 | Folder | Contents |
 |---|---|
-| `bin/` | Runnable scripts and servers: model servers, UI clients, setup/install scripts, EC2 helpers. |
-| `bin/archived_bin/` | Older versions of scripts that have been superseded. Kept for reference. |
+| `pegasus/` | Pyro5 utility services (see below), launcher, tests. |
+| `pegasus/model_setup_and_init/` | Tokenizers, datasets, token counting, model creation, pretraining, fine-tuning (with Andy's size catalog and vocabulary guide). |
+| `pegasus/llm_database_stuff/` | RAG (pgvector or in-memory), document ingestion, Postgres, SQL batch loading. |
+| `ai_function_lib/` | Tools the Gemma servers load for the model (`ajmobile_utils.py`), now backed by pegasus. |
+| `bin/` | Runnable servers, UIs and scripts that hosts run from `/python/bin`: Gemma servers and runners, Delores UI, avatar servers, TTS servers, setup and provisioning scripts. |
 | `bin/dash_modules/` | Dashboard widgets used by `bin/deloresOS*.py`. |
-| `custom_libs/` | Shared Python libraries (audio, TTS/STT, LLM utilities, webcams, AWS). Has its own `README.md`. |
-| `custom_libs/archived/` | Superseded library versions. |
-| `custom_libs/dashboards/` | The dashboard package (`dash_v1.py` + its own `dash_modules/`). |
-| `ai_functions/`, `ai_function_lib/` | Small function-calling and llama.cpp client/server examples. |
-| `configs/` | Model init configs, personas, avatar assets, tokenizer config. |
-| `documents/` | Prompt and instruction templates, personas, model lists, research notes. |
+| `custom_libs/` | Libraries the runtime imports (`gemma4_server.py`, hardware servers, Audio2Face, LivePortrait, audio, TTS server, webcam, face ID, shell helpers) and the vendored SouraTTS package. |
+| `configs/`, `documents/` | Model init configs, personas, avatar assets, prompts, instruction templates, model lists. |
 
-## Current versions
+## Pegasus services
 
-Where several versions of a script exist, the newest one stays in place:
+Start any set of services on one Pyro5 daemon (default 127.0.0.1:5440):
+
+```bash
+python3 /python/pegasus/launcher/serve.py --list
+python3 /python/pegasus/launcher/serve.py --services time,weather,news,aws --port 5440
+```
+
+Call one method without a daemon, for example from a shell script:
+
+```bash
+python3 /python/pegasus/launcher/call.py weather current '{"place": "Queens, NY"}'
+```
+
+| Pegasus service | Object id | Replaces |
+|---|---|---|
+| Time and calendar | `pegasus.time` | `get_the_time`, timing helpers |
+| Weather | `pegasus.weather` | `google_weather_*`, wttr.in helpers |
+| News | `pegasus.news` | `google_rss_call`, `news1010wins`, `1010wins_call_v2` |
+| Routes and traffic | `pegasus.routes` | `google_routes_call` |
+| System and files | `pegasus.files`, `pegasus.system`, `pegasus.network` | `os_search_utils`, `ram_utils`, `net_functions`, `scan_host_ports` |
+| Media | `pegasus.media` | YouTube downloaders, `trim_screencast`, `clip_audio`, AVIF conversion |
+| Speech out | `pegasus.speech_out` | `text2speech`, `emotts`, `pocket_tts_utils`, REST speaker services, `clone_voice` |
+| Speech in, speaker ID | `pegasus.speech_in`, `pegasus.speaker_id` | `speech2text`, `voice_input`, `voicedb`, `voice_service` |
+| Smart home | `pegasus.smart_home` | `harmony_hub`, `apple-tv` |
+| AWS | `pegasus.aws` | `aws_*`, `ec2.*`, `_ec2.*`, spot launch, image import |
+| Cameras, faces, images | `pegasus.cameras`, `pegasus.faces`, `pegasus.image_gen`, `pegasus.video` | RTSP/webcam scripts, `bounding_boxes_v2`, `webcam_recognizer`, `create_img` |
+| Model operations | `pegasus.model_ops` | `hf_model2guff`, `gemma-4.quantize.and.gguf`, Gemini key checks |
+| Web, shell | `pegasus.web`, `pegasus.shell` | `_web`, `py_chrome`; allowlisted status commands |
+| Inference | `pegasus.inference` | local/HF-API generation and vision |
+
+Methods that change things (EC2 start/stop/resize/launch) return a plan
+unless called with `confirm=True`. Pyro5 has no authentication: keep the
+port on localhost or a firewalled private network.
+
+## Configuration
+
+Paths resolve under `BECK_DATA_ROOT` (default `~/beck_data`; on hosts `/python/data` fits). Keys and
+credentials come only from the environment: `GOOGLE_SERVICES_SPI_KEY` (as set in `/etc/profile.d/ajmobile_env.sh`),
+`GEMINI_API_KEY`, `HF_TOKEN`, AWS credentials, `BECK_PG_DSN`, and camera URLs as `PEGASUS_CAMERA_<NAME>_URL`.
+Other settings: `PEGASUS_AWS_REGION`, `PEGASUS_EC2_KEY_NAME`, `PEGASUS_WEB_ALLOWLIST`/`BECK_WEB_ALLOWLIST`,
+`PEGASUS_SHELL_ALLOWLIST`, `PEGASUS_VOICE_DIR`, `PEGASUS_FACE_DIR`, `PEGASUS_VOICE_IDS`, `PEGASUS_SOURATTS_WEIGHTS`.
+
+Install: `pip install -r pegasus/requirements.txt` (core) and the lines you need from `pegasus/requirements-extras.txt`.
+Tests: `python3 -m pytest pegasus/tests -q`.
+
+## Current versions of runtime scripts
 
 | Script | Current version |
 |---|---|
-| Delores UI | `bin/v6_delores_ui.py` |
-| UI LLM client | `bin/v4_ui_llm.client` |
-| Gemma 4 server (avi optimized) | `bin/v4_gemma4_server-avi_optimized` |
-| Model interface | `bin/@model.interface_v4.py` |
+| Delores UI | `bin/v6_delores_ui.py` (v4 and v5 removed; the `merge_*` patchers that target v5 are already applied in v6) |
+| Gemma 4 server | `custom_libs/gemma4_server.py`; hardware servers `G4dn_12xlarge`, `G7_2xlarge`, `G7e_2xlarge` (with `bin/run_*`), `bin/apple_gemma-4-server-final` (Mac), `bin/function_tooling_g7e.2xlarge_gemma-4-server-final.py` (tools) |
+| Gemma desktop client | `bin/gemma-4-ui-client` (launched by `gemma-4-ui-client.sh`) |
 | Personality mixer | `bin/personality_mixer_v5` |
-| OpenGL interface | `bin/opengl_interface_v3_new_ui.py` |
-| PocketTTS streaming client / server | `bin/pockettts-streaming-client_v2.py`, `bin/pockettts-streaming-server_v2.py` |
+| Pocket-TTS streaming client / server | `bin/pockettts-streaming-client_v2.py`, `bin/pockettts-streaming-server_v2.py` |
 
 ## Secrets
 
-Keys are **not** stored in the repository. Put them in place by hand on each machine; `.gitignore` keeps them out of commits:
-
-- `configs/gemini.key`: Gemini API key
-- `documents/hue-bridge-auth.json`: Philips Hue bridge credentials
-
-## Version 2 cleanup
-
-The `version-2` branch reorganizes the repository without changing any code. `main` still has everything exactly as it was.
-
-- **Archived:** 24 older script versions moved to `bin/archived_bin/`, and 2 old library versions to `custom_libs/archived/`. A file was only moved if no other file in the repo references it by name. Older versions that are still referenced were left where they are: `v4_delores_ui.py`, `v5_delores_ui.py`, `llama_cpp.server`, `deloresOS.py`, `custom_libs/Audio2faceServer.py`, `custom_libs/_webcam_utils.py`, `documents/core_instructions.txt`.
-- **Removed:** 14 backup copies (`.bak`, `.BACKUP`, `-backup`, `_PREVIOUS`) whose live file still exists, 5 duplicate research documents (copies remain in `documents/llama_cpp_tts_research/`), 2 log files, 2 stray error-output files named `1`, the empty `README.txt`, and Eclipse project metadata.
-- **Untracked:** `configs/gemini.key` and `documents/hue-bridge-auth.json`.
-- **Added:** this README and a `.gitignore`.
+Keys are **not** stored in the repository; `.gitignore` keeps `configs/gemini.key` and
+`documents/hue-bridge-auth.json` out. The NVR password that was in `bin/stream.rtsp` is gone from this
+version but remains in git history (version-1, main): rotate it (Jira DEL-12).

@@ -1,5 +1,0 @@
-#!/bin/bash
-set -e
-source /etc/profile.d/ajmobile_env.sh
-source /python/.venv/bin/activate
-/python/bin/X86-64_gemma-4-server-final.py "${@}" 
