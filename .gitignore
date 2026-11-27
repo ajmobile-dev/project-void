@@ -27,3 +27,30 @@ voice_runs/
 .venv-train/
 core_models/
 llama.cpp/
+
+# --- Merged from ai-development (2026-11-27) ---
+# Backups and editor leftovers
+*.bak
+*.BAK
+*.bak.*
+*.BACKUP
+*-backup
+*_PREVIOUS
+*~
+*.swp
+# Logs and stray output
+*.log
+# Python extras
+*.py[cod]
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+# IDEs
+.project
+.pydevproject
+.settings/
+.idea/
+.vscode/
+# Pegasus runtime data when PEGASUS_DATA_ROOT points inside the checkout
+data/

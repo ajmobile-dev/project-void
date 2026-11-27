@@ -15,6 +15,7 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 - `bin/dash_modules/`: PyQt6 dashboard panels.
 - `custom_libs/`: shared libraries. Includes the Gemma servers: hardware-specific `*_gemma4_server.py`, the llama-server client `gemma4_server.py`, and `LP_voice2face.py` (LivePortrait/Ditto).
 - `configs/`: model init JSON, personas, avatars.
+- `pegasus/`: Pyro5 utility services merged from ai-development (launcher, model building, RAG, LLM tools and MCP server). Guide: `pegasus/README.md`. It reads `PEGASUS_*` settings and keeps its data under `PEGASUS_DATA_ROOT`; it does not change `ai_function_lib` (tool calling stays frozen).
 - Instruction templates, word lists and persona docs live outside the repo in the documents directory (`/python/documents` by default, or `$DELORES_DOCUMENTS_DIR`). Reach them with `from delores_paths import document` and `document("name")`, never hard-coded paths.
 - On the hosts, the code runs from `/python/` (for example `/python/bin` and `/python/custom_libs`, with a venv at `/python/.venv`).
 

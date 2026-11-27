@@ -1,6 +1,8 @@
 #!/bin/bash
-
-/python/bin/power.on-instance0 && \
-sleep 10 && \
-$ssh_dev_ec2
-
+# Start the dev instance, then open the SSH session defined in /etc/profile.d (ssh_dev_ec2).
+# The old script called /python/bin/power.on-instance0, which no longer existed. Set PEGASUS_DEV_INSTANCE to its
+# EC2 Name tag or instance ID (Beck, 2026-11-27).
+set -e
+: "${PEGASUS_DEV_INSTANCE:?set PEGASUS_DEV_INSTANCE to the dev instance name or id}"
+python3 "${PEGASUS_HOME:-/python}/pegasus/launcher/call.py" aws start "{\"name_or_id\": \"${PEGASUS_DEV_INSTANCE}\", \"confirm\": true}" >/dev/null
+sleep 10 && $ssh_dev_ec2

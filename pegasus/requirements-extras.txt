@@ -1,0 +1,46 @@
+# Optional dependencies, per Pegasus service. Install only what the services you run need.
+-r requirements.txt
+numpy>=1.26
+# news, web
+feedparser>=6.0
+beautifulsoup4>=4.12
+trafilatura>=1.8
+# smart_home
+aioharmony>=0.4
+pyatv>=0.15
+# aws
+boto3>=1.34
+# cameras, video, faces
+opencv-python-headless>=4.9
+insightface>=0.7
+onnxruntime-gpu>=1.18 ; platform_machine == "x86_64"
+# image_gen
+diffusers>=0.30
+# media
+yt-dlp>=2024.10
+Pillow>=10.0
+# speech_out, speech_in, speaker_id
+pocket-tts
+librosa>=0.10
+sounddevice>=0.4
+pulsectl>=24.0
+sherpa-onnx>=1.10
+# model_ops
+google-genai>=1.0
+huggingface_hub>=0.25
+# inference, model_setup_and_init (see becks_gold_standard requirements-ml.txt for versions)
+torch>=2.4
+transformers>=4.56         # verified with 5.24.1 (warmup_steps, warmup_stable_decay)
+tokenizers>=0.20
+datasets>=3.0
+accelerate>=1.0
+peft>=0.13                 # spot_finetune verified with 0.22
+trl>=0.20                  # verified with 1.19 (SFTConfig.max_length, prompt-completion data)
+bitsandbytes>=0.44
+sentence-transformers>=3.0
+# tooling (MCP server: python -m pegasus.tooling.mcp_server)
+mcp>=2.0
+# llm_database_stuff
+psycopg2-binary>=2.9
+PyMuPDF>=1.24
+python-docx>=1.1

@@ -1,0 +1,12 @@
+{
+  "_source": "archived/model_builder/configs/properties.json (Beck kept the values; paths are now relative to BECK_DATA_ROOT).",
+  "mapped_datasets_basedir": "datasets",
+  "max_limit": 2000000,
+  "mapping_enabled": true,
+  "max_length": 2048,
+  "batch_size": 10000,
+  "vocab_max_size": 32000,
+  "tokenizer_basedir": "tokenizer_build",
+  "dataset_fetch_percentage": 1.0,
+  "tokenizer_training_percentage": 0.03
+}

@@ -1,0 +1,8 @@
+# Lint settings used for pegasus/ (Beck and Luther ran: ruff check --select E,F,W,B,I)
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "B", "I"]
+
+[lint.isort]
+known-first-party = ["pegasus"]
