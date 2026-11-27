@@ -91,5 +91,5 @@ Tests: `python3 -m pytest pegasus/tests -q`.
 ## Secrets
 
 Keys are **not** stored in the repository; `.gitignore` keeps `configs/gemini.key` and
-`documents/hue-bridge-auth.json` out. The NVR password that was in `bin/stream.rtsp` is gone from this
-version but remains in git history (version-1, main): rotate it (Jira DEL-12).
+`documents/hue-bridge-auth.json` out. The old NVR password that was in `bin/stream.rtsp` (Jira DEL-12) is gone
+from this version; it remains in git history (version-1, main) but no longer works.
