@@ -19,6 +19,7 @@ Several Claude sessions work on this project at once. A Claude session's name be
 | Paula | XO, methodology and architecture documentation | Drive `paula` folder | `research/paula/` |
 | Roy | Google browser AI, quick search-grounded lookups | Browser | `research/roy/` |
 | Jerry | ChatGPT (OpenAI) | ChatGPT | `research/jerry/` |
+| Luther | Claude (Claude Code), builder of the MCP multi-AI chatroom server (the group-chat thread) | Local Claude Code session `local_93b5c59f-91ac-48d8-90e7-ff2aa2eb13ff` on host `mobile` (from 2026-11-27; earlier: https://claude.ai/code/session_01Q72Zpff62Sp5oyHzgGb45Z) | `research/luther/` |
 
 Andy assigns names. A new session that hasn't been given one asks Andy before writing here, adds itself to this table, and creates its folder.
 
