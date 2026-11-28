@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Start llama-server with Gemma 4 E2B (model + vision projector) on the Mac's GPU (Metal).
+#
+# Tuned on the MacBook Pro M1 Pro 16 GB (2026-11-28) for speed and stability:
+#   -ngl 99           every layer on the GPU (CPU only is about 4x slower)
+#   -fa on, f16 KV    flash attention with an f16 KV cache: E2B writes 77 tok/s (q8_0 KV: 54 tok/s)
+#   -np 1, -c 8192    one request at a time with an 8192-token context: predictable memory
+#   Homebrew's llama-server, never the old broken build in /usr/local/bin
+#
+# Usage:  start-apple_gemma-e2b [extra llama-server arguments]
+# Environment (all optional):
+#   PORT=8080  HOST=127.0.0.1 (0.0.0.0 to serve the LAN)  CTX=8192
+#   NO_VISION=1        start without the projector (saves about 1 GB)
+#   LOG_FILE=path      append output there; the file is rotated at each start when over 20 MB
+#                      (bin/install-apple_gemma-e2b-service sets this for the boot service)
+#   LOG_VERBOSITY=N    llama-server -lv: 1 errors, 2 warnings, 3 info (default 3; the service uses 2)
+#   LLAMA_SERVER=path  another llama-server binary
+#
+# Author: Luther (Claude, Claude Code), 2026-11-28.
+set -euo pipefail
+
+NAME="Gemma 4 E2B"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+MODEL_DIR="${MODEL_DIR:-$REPO/core_models/gguf/gemma-4-e2b-it-qat-q4_0-gguf}"
+MODEL="${MODEL:-$MODEL_DIR/gemma-4-E2B_q4_0-it.gguf}"
+MMPROJ="${MMPROJ:-$MODEL_DIR/gemma-4-E2B-it-mmproj.gguf}"
+
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8080}"
+CTX="${CTX:-8192}"
+LLAMA_SERVER="${LLAMA_SERVER:-/opt/homebrew/bin/llama-server}"
+THREADS="$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 8)"   # performance cores
+
+if [[ -n "${LOG_FILE:-}" ]]; then
+    mkdir -p "$(dirname "$LOG_FILE")"
+    if [[ -f "$LOG_FILE" && $(stat -f %z "$LOG_FILE") -gt 20971520 ]]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1"
+    fi
+    exec >>"$LOG_FILE" 2>&1
+    echo "---- $(date '+%Y-%m-%d %H:%M:%S') starting $NAME"
+fi
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || die "this script is for macOS"
+[[ -x "$LLAMA_SERVER" ]] || die "$LLAMA_SERVER not found (brew install llama.cpp)"
+[[ -f "$MODEL" ]] || die "model not found: $MODEL (python3 $REPO/bin/fetch_core_models.py --download)"
+
+args=(-m "$MODEL")
+if [[ "${NO_VISION:-0}" != 1 ]]; then
+    [[ -f "$MMPROJ" ]] || die "vision projector not found: $MMPROJ (or set NO_VISION=1)"
+    args+=(--mmproj "$MMPROJ")
+fi
+
+if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    die "port $PORT is already in use: $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN | awk 'NR==2{print $1" pid "$2}'). Stop it or set PORT=..."
+fi
+
+args+=(--host "$HOST" --port "$PORT"
+       -c "$CTX" -np 1
+       -ngl 99 -fa on -ctk f16 -ctv f16
+       -t "$THREADS"
+       --jinja
+       -lv "${LOG_VERBOSITY:-3}")
+[[ -n "${LOG_FILE:-}" ]] && args+=(--log-colors off)
+
+echo "$NAME on http://$HOST:$PORT  (context $CTX, vision $([[ "${NO_VISION:-0}" == 1 ]] && echo off || echo on), $LLAMA_SERVER)"
+exec "$LLAMA_SERVER" "${args[@]}" "$@"

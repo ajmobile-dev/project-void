@@ -29,6 +29,27 @@ at once; otherwise it appears after the next reboot. Run the script in Terminal 
 can ask. It also reuses an existing Homebrew, Xcode command-line tools and Python 3.12, and lists only the shell
 setup lines your login files lack.
 
+## Running Gemma on the Mac
+
+Measured on the MacBook Pro (M1 Pro, 16 GB), 2026-11-28. Every layer runs on the GPU, with flash attention
+and an f16 KV cache. f16 writes 30-40% faster than q8_0 on this Mac.
+
+| Script | Model | Writes | Image question |
+|---|---|---|---|
+| `bin/start-apple_gemma-e2b` | Gemma 4 E2B + projector | 75 tokens/s | about 5 s |
+| `bin/start-apple_gemma-e4b` | Gemma 4 E4B + projector | 45 tokens/s | about 7 s |
+
+Both serve `http://127.0.0.1:8080` (`PORT`, `HOST`, `CTX`, `NO_VISION=1` change that) and use Homebrew's
+llama-server. The 12B also fits (18 tokens/s). The 26B does not fit in 16 GB.
+
+To start E2B at every boot as a launchd service (the macOS counterpart of a systemd unit), run in Terminal on the Mac:
+
+```bash
+sudo /python/bin/install-apple_gemma-e2b-service
+```
+
+`status`, `logs`, `restart` and `uninstall` manage it; `--help` lists the systemctl equivalents.
+
 ## EC2 G series: the order
 
 1. `bin/setup1-sysreqs.sh` (Sam's, root): Fedora update, base packages, repo in `/python`. Reboot.
