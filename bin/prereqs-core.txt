@@ -1,0 +1,64 @@
+# Core packages: every platform, no GPU needed. Pyro5 services, broker, clients, cloud APIs, web and documents.
+# Each line names the import it serves when the pip name differs.
+Pyro5
+serpent
+requests
+numpy
+scipy
+colorama
+termcolor
+tqdm
+psutil
+pytz
+pydantic
+anyio
+aiofiles
+watchfiles
+filetype
+genson
+jproperties
+dicttoxml
+numerize
+pympler
+multiprocess
+traits
+setuptools<81            # distutils (bin/check_dependencies); face_recognition_models needs pkg_resources
+wheel
+# cloud and model APIs
+anthropic>=1,<2          # custom_libs/claude_server.py (SDK 1.x)
+openai
+google-genai             # google.genai
+google-generativeai      # google.generativeai (bin/gemma4_check_keys.py)
+grpcio-status            # grpc_status
+mcp>=2                   # pegasus MCP server (mcp, mcp_types)
+boto3
+botocore
+huggingface_hub
+hf_transfer              # Sam installs it for hf downloads; huggingface_hub 2.x prefers Xet
+# servers
+fastapi
+uvicorn
+flask
+# web, news, documents, data
+beautifulsoup4           # bs4
+feedparser
+trafilatura
+selenium
+PyMuPDF                  # fitz
+python-docx              # docx
+pypdf
+pdfplumber
+pandas
+pyarrow
+yt-dlp                   # yt_dlp
+# databases
+psycopg[binary]          # psycopg
+psycopg2-binary          # psycopg2
+pgvector
+# smart home and cameras
+aioharmony
+pyatv
+amcrest
+# development
+pytest
+ruff

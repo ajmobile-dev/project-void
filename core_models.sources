@@ -1,0 +1,12 @@
+# Where each core_models/ folder comes from on Hugging Face (used by bin/fetch_core_models.py with core_models.list).
+# Format: <folder under /python/core_models>  <repo id>  [file  <file name>  <repo id>]  (a file line overrides the folder's repo)
+# Repos marked gated=manual need a Hugging Face login (hf auth login) and the licence accepted on the model page.
+gguf/gemma-4-e2b-it-qat-q4_0-gguf        google/gemma-4-e2b-it-qat-q4_0-gguf
+gguf/gemma-4-e4b-it-qat-q4_0-gguf        google/gemma-4-e4b-it-qat-q4_0-gguf
+gguf/gemma-4-12b-it-qat-q4_0-gguf        google/gemma-4-12b-it-qat-q4_0-gguf
+gguf/gemma-4-26b-a4b-it-qat-q4_0-gguf    google/gemma-4-26b-a4b-it-qat-q4_0-gguf
+gguf/codegemma-7b-it-gguf                google/codegemma-7b-it-gguf        # gated=manual
+gguf/codegemma-1.1-7b-it-gguf            google/codegemma-1.1-7b-it-gguf    # gated=manual
+gguf/functiongemma-270m-it-gguf          unsloth/functiongemma-270m-it-gguf
+file gguf/functiongemma-270m-it-gguf/functiongemma-270m-it-bf16.gguf  ggml-org/functiongemma-270m-it-GGUF
+file gguf/functiongemma-270m-it-gguf/functiongemma-270m-it-q8_0.gguf  ggml-org/functiongemma-270m-it-GGUF

@@ -23,6 +23,7 @@
 # Author: Luther (Claude, Claude Code), 2026-11-27.
 set -euo pipefail
 SKIP_SYSTEM="${SKIP_BREW:-${SKIP_SYSTEM:-0}}"
+DLIB_USE_CUDA=0   # no CUDA on macOS
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prereqs-lib.sh"
 start_log void-prereqs-apple
 
@@ -78,6 +79,7 @@ Shell setup for the Mac (add to ~/.zprofile):
   export DELORES_DOCUMENTS_DIR="$REPO/documents"
   export DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib"
   source "$VENV/bin/activate"
+Models (core_models/ is not in git): $VENV/bin/python $PREREQ_DIR/fetch_core_models.py [--download]
 Some scripts use /python paths. To make /python point at $REPO on macOS, add the line
   python<TAB>${REPO#/}
 to /etc/synthetic.conf (sudo; a real tab, not spaces) and reboot.

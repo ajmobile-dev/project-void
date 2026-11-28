@@ -91,7 +91,9 @@ say "Building llama-server and llama-bench (CUDA builds take a while)"
 cmake --build "$LLAMA_DIR/build-$BACKEND" --config Release -j "$JOBS" --target llama-server llama-bench
 
 for bin in llama-server llama-bench; do
-    ln -sf "$LLAMA_DIR/build-$BACKEND/bin/$bin" "/usr/local/bin/$bin"
+    # as a normal user (setup-prereqs-*.sh builds as the repo owner), link with sudo
+    ln -sf "$LLAMA_DIR/build-$BACKEND/bin/$bin" "/usr/local/bin/$bin" 2>/dev/null \
+        || sudo ln -sf "$LLAMA_DIR/build-$BACKEND/bin/$bin" "/usr/local/bin/$bin"
 done
 
 say "Done"

@@ -1,0 +1,2 @@
+# Apple silicon (the macOS onnxruntime wheel includes the CoreML provider).
+onnxruntime

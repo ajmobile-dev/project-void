@@ -1,0 +1,7 @@
+# NVIDIA GPU hosts (EC2 g4dn / g5 / g6 / g6e / g7 / g7e). CUDA 13 builds to match the PyPI torch wheels.
+onnxruntime-gpu          # onnxruntime (Audio2face, insightface) with the CUDA and TensorRT providers
+tensorrt-cu13            # Ditto / LivePortrait TensorRT engines
+cuda-python
+polygraphy
+bitsandbytes             # 4-bit loading, QLoRA (CUDA)
+nvidia-ml-py             # pynvml

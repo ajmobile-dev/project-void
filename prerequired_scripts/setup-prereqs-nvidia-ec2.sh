@@ -33,6 +33,7 @@ WITH_VOICE_TRAIN="${WITH_VOICE_TRAIN:-1}"
 CUDA_ARCH="${CUDA_ARCH:-75;86;89;120}"
 ALLOW_NO_GPU="${ALLOW_NO_GPU:-0}"
 RUN_SAM_SETUP2="${RUN_SAM_SETUP2:-1}"
+DLIB_USE_CUDA="${DLIB_USE_CUDA:-1}"   # face_recognition on the GPU
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prereqs-lib.sh"
 start_log void-prereqs-nvidia
 
@@ -73,7 +74,7 @@ if [[ "$SKIP_SYSTEM" != 1 ]]; then
         fedora)
             as_root dnf -y install gcc gcc-c++ gcc-gfortran make cmake ninja-build pkgconf-pkg-config git git-lfs curl rsync \
                 python3.12 python3.12-devel openblas-devel alsa-lib-devel portaudio-devel pulseaudio-libs libsndfile \
-                ffmpeg-free ffmpeg-free-devel speexdsp-devel SDL2-devel mesa-libGL mesa-libEGL libSM libXext libXrender \
+                ffmpeg-free ffmpeg-free-devel speexdsp-devel sdl2-compat-devel mesa-libGL mesa-libEGL libSM libXext libXrender \
                 libxkbcommon-x11 xcb-util-cursor gobject-introspection-devel cairo-gobject-devel cairo-devel \
                 gstreamer1 gstreamer1-plugins-base turbojpeg-devel libjpeg-turbo-devel espeak-ng mpv swig ;;
         ubuntu|debian)

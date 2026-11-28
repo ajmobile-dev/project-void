@@ -91,16 +91,24 @@ install_torch() {  # install_torch INDEX_URL_OR_EMPTY
 
 install_python_stack() {  # install_python_stack PLATFORM_FILE [EXTRA_FILE...]
     torch_constraints
-    pip_layer "core" -r "$PREREQ_DIR/prereqs-core.txt"
-    [[ "$PROFILE" == broker ]] && { note "PROFILE=broker: core packages only"; return 0; }
-    pip_layer "media, speech, UI" -r "$PREREQ_DIR/prereqs-media.txt"
-    pip_layer "machine learning" -r "$PREREQ_DIR/prereqs-ml.txt"
-    local f
-    for f in "$@"; do pip_layer "platform: $(basename "$f")" -r "$f"; done
+    if [[ "$PROFILE" == broker ]]; then
+        pip_layer "core (PROFILE=broker: core packages only)" -r "$PREREQ_DIR/prereqs-core.txt"
+        return 0
+    fi
+    # One resolution for every layer: installed one layer at a time, a later layer can quietly break an
+    # earlier one (coqui-tts -> tensorboard pulls protobuf 7, which grpcio-status in core does not allow).
+    local f reqs=(-r "$PREREQ_DIR/prereqs-core.txt" -r "$PREREQ_DIR/prereqs-media.txt" -r "$PREREQ_DIR/prereqs-ml.txt")
+    for f in "$@"; do reqs+=(-r "$f"); done
+    pip_layer "core, media/speech/UI, machine learning, $(for f in "$@"; do basename "$f" .txt; done | tr '\n' ' ')" "${reqs[@]}"
     say "pip: --no-deps packages"
     "$PY" -m pip install --no-deps -r "$PREREQ_DIR/prereqs-nodeps.txt"
     if [[ "$SKIP_DLIB" != 1 ]]; then
-        pip_layer "face_recognition (compiles dlib: 5-15 minutes)" -r "$PREREQ_DIR/prereqs-git.txt" dlib face_recognition
+        # dlib enables CUDA whenever it finds a CUDA toolkit, even on a machine with no GPU (zeus has
+        # /usr/local/cuda-13): face_recognition then fails at import. Each installer sets DLIB_USE_CUDA
+        # (dlib passes DLIB_* variables to CMake); --no-cache-dir so a wheel built the other way is not reused.
+        say "pip: face_recognition (compiles dlib, DLIB_USE_CUDA=${DLIB_USE_CUDA:-0}: 5-15 minutes)"
+        DLIB_USE_CUDA="${DLIB_USE_CUDA:-0}" "$PY" -m pip install --no-cache-dir --upgrade-strategy only-if-needed \
+            -c "$TORCH_CONSTRAINTS" -r "$PREREQ_DIR/prereqs-git.txt" dlib face_recognition
     else
         note "SKIP_DLIB=1: face_recognition not installed"
     fi
@@ -159,6 +167,8 @@ install_chatterbox() {  # its own venv: chatterbox-tts pins torch 2.6, transform
 
 # Import every module the code uses and report what is missing. Never fails the run: a summary is printed.
 verify_imports() {  # verify_imports PLATFORM (nvidia | cpu | apple)
+    say "Checking installed requirements (pip check)"
+    "$PY" -m pip check 2>&1 | head -20 || true
     say "Checking imports in $VENV"
     "$PY" - "$1" "$PROFILE" <<'EOF'
 import importlib, sys, warnings
@@ -210,5 +220,9 @@ write_env_file_hint() {
 Environment: bin/write_ajmobile_env.sh (Linux, as root) writes /etc/profile.d/ajmobile_env.sh with
 PYTHONPATH=$REPO/custom_libs, PATH, DELORES_DOCUMENTS_DIR=$REPO/documents and LLAMA_SERVER_URL,
 and makes interactive shells activate $VENV.
+
+Models: core_models/ is not in git. To see what is missing on this machine and fetch it from Hugging Face:
+  $VENV/bin/python $PREREQ_DIR/fetch_core_models.py             (report)
+  $VENV/bin/python $PREREQ_DIR/fetch_core_models.py --download  (CodeGemma needs: hf auth login)
 EOF
 }

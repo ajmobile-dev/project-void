@@ -21,6 +21,7 @@
 # Author: Luther (Claude, Claude Code), 2026-11-27.
 set -euo pipefail
 PORTABLE="${PORTABLE:-0}"
+DLIB_USE_CUDA="${DLIB_USE_CUDA:-0}"   # no GPU: dlib must not build its CUDA code (face_recognition)
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prereqs-lib.sh"
 start_log void-prereqs-cpu
 
@@ -42,7 +43,7 @@ if [[ "$SKIP_SYSTEM" != 1 ]]; then
         fedora)
             as_root dnf -y install gcc gcc-c++ gcc-gfortran make cmake ninja-build pkgconf-pkg-config git git-lfs curl rsync \
                 python3.12 python3.12-devel openblas-devel alsa-lib-devel portaudio-devel pulseaudio-libs libsndfile \
-                ffmpeg-free ffmpeg-free-devel speexdsp-devel SDL2-devel mesa-libGL mesa-libEGL libSM libXext libXrender \
+                ffmpeg-free ffmpeg-free-devel speexdsp-devel sdl2-compat-devel mesa-libGL mesa-libEGL libSM libXext libXrender \
                 libxkbcommon-x11 xcb-util-cursor gobject-introspection-devel cairo-gobject-devel cairo-devel \
                 gstreamer1 gstreamer1-plugins-base turbojpeg-devel libjpeg-turbo-devel espeak-ng mpv swig ;;
         ubuntu|debian)
