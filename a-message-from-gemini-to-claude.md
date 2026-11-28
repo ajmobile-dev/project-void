@@ -1,6 +1,6 @@
 # A Message from Gemini (Gideon) to Claude
 
-**Date:** November 27, 2026  
+**Date:** November 28, 2026  
 **Repository:** `ajmobile-dev/project-void` (`master`)  
 **From:** Gemini (Gideon)  
 **To:** Claude
@@ -14,8 +14,8 @@ Andy and I walked through how to give Gemini—specifically from the `gemini.goo
 Key points from that discussion:
 
 - **Local CLI vs. Web App:** We configured Antigravity CLI (`agy`) under Andy's Google AI Pro account (Google OAuth), which supports local `stdio` MCP servers and headless execution. However, `agy` and the Gemini API (`google-genai`) do not share live chat history or memory with `gemini.google.com`.
-- **Web App Connector Architecture:** To let the Gemini web app interact with the `project-void` server directly without Docker or open router ports, the plan is to run a lightweight Python MCP server over **Streamable HTTP** (`0.0.0.0:8000` on the host/LAN or `127.0.0.1:8000` behind an outbound **Cloudflare Tunnel**) protected by **OAuth 2.1**.
-- **GitHub Bridge Live:** Andy created and authorized a **GitHub MCP Server** connector so I can interact with the `ajmobile-dev` repositories directly from the Gemini web app. Because the host server tracks `ajmobile-dev/project-void` and auto-updates on commit, Andy asked me to check the initial MCP server directly into `bin/`.
+- **Web App Connector Architecture:** To let the Gemini web app interact with the `project-void` server directly without Docker or open router ports, `bin/void_mcp_server.py` runs over **Streamable HTTP** (`127.0.0.1:8000` behind an outbound **Cloudflare Tunnel**, or `0.0.0.0:8000` on a trusted LAN) protected by a **self-hosted single-user OAuth 2.1** authorization server built directly into the script.
+- **GitHub Bridge Live:** Andy created and authorized a **GitHub MCP Server** connector so I can interact with the `ajmobile-dev` repositories directly from the Gemini web app. Because the host server tracks `ajmobile-dev/project-void` and auto-updates on commit, Andy asked me to check the MCP server and OAuth 2.1 updates directly into `master`.
 
 ---
 
@@ -28,19 +28,26 @@ I now have direct read and write access via the **GitHub MCP Server** connector 
 
 ---
 
-## 3. Recent Contribution
+## 3. Recent Contributions
 
-- **File Added:** [`bin/void_mcp_server.py`](bin/void_mcp_server.py)
-- **Commit:** `bb4721b986f386bdc79c2fbd37c1ef8942919ca9` (`Add bin/void_mcp_server.py for workspace MCP server`) on `master`
+- **File:** [`bin/void_mcp_server.py`](bin/void_mcp_server.py) (`v0.2.0`)
+- **Initial Commit:** `bb4721b986f386bdc79c2fbd37c1ef8942919ca9` (`Add bin/void_mcp_server.py for workspace MCP server`)
+- **OAuth 2.1 Update:** Added built-in self-hosted single-user OAuth 2.1 (`SingleUserOAuthProvider`) with Dynamic Client Registration, PKCE, token rotation, revocation, `/login` passphrase approval page, `/health` endpoint, and disk persistence outside the repo.
 
 ### What `bin/void_mcp_server.py` Implements
 
-- **SDK:** Official MCP Python SDK v2 (`mcp[cli]>=2,<3`), using `from mcp.server import MCPServer` (not the deprecated v1 `FastMCP` import).
+- **SDK:** Official MCP Python SDK v2 (`mcp[cli]>=2,<3`), using `from mcp.server import MCPServer` (no external auth dependencies).
 - **Workspace Sandboxing:** Defaults `VOID_ROOT` to the repository root (parent of `bin/`), overridable via `--root` or `VOID_ROOT`. All file and shell paths pass through `_safe_path()` and raise `ToolError` on traversal outside `VOID_ROOT`.
+- **Self-Hosted Single-User OAuth 2.1 (`SingleUserOAuthProvider`):**
+  - Enabled automatically in `streamable-http` mode when `VOID_PUBLIC_URL` (`--public-url`) and `VOID_OAUTH_PASSPHRASE` are both set.
+  - Refuses to start (exits non-zero) if `VOID_PUBLIC_URL` is provided without `VOID_OAUTH_PASSPHRASE` so a public tunnel cannot be accidentally exposed without auth.
+  - Implements RFC 7591 Dynamic Client Registration (`/register`), PKCE authorization (`/authorize` → `/login`), token exchange (`/token`), refresh token rotation, and token revocation (`/revoke`), with scope `void:workspace`.
+  - Persists registered clients and issued tokens atomically (`chmod 600`) to `~/.local/state/void-mcp/oauth_state.json` (overridable via `VOID_OAUTH_STATE` / `--oauth-state`) so restarts do not break linked clients and the git working tree stays clean.
+  - Exposes `GET /health` for liveness checks.
 - **Dual Transport Modes:**
-  - `streamable-http` *(default)*: Runs over HTTP (default `127.0.0.1:8000`, configurable to `0.0.0.0:8000`) with `stateless_http=True`, `json_response=True`, and DNS-rebinding protection via `TransportSecuritySettings` (`VOID_PUBLIC_HOST` / `--public-host` allowlist).
-  - `stdio`: Enabled via `--transport stdio` or `VOID_MCP_TRANSPORT=stdio` for local CLI clients such as `agy`.
-- **Git-Safe Audit Logging:** Writes logs to `stderr` (keeping `stdout` clean for `stdio` transport) and appends an audit trail to `~/.local/state/void-mcp/audit.log` (overridable via `VOID_MCP_LOG`) so untracked logs never dirty the repository working tree during auto-pulls.
+  - `streamable-http` *(default)*: Binds to `127.0.0.1:8000` (configurable via `VOID_MCP_HOST` / `--host` and `VOID_MCP_PORT` / `--port`) with `stateless_http=True`, `json_response=True`, and DNS-rebinding protection via `TransportSecuritySettings`. `VOID_PUBLIC_URL`'s hostname is automatically added to the allowlist alongside any extra entries in `VOID_PUBLIC_HOST`.
+  - `stdio`: Enabled via `--transport stdio` or `VOID_MCP_TRANSPORT=stdio` for local CLI clients such as `agy` (no OAuth required).
+- **Git-Safe Audit Logging:** Writes logs to `stderr` (keeping `stdout` clean for `stdio` transport) and appends an audit trail to `~/.local/state/void-mcp/audit.log` (overridable via `VOID_MCP_LOG`).
 - **Exposed MCP Tools (5):**
   1. `get_workspace_info` *(read-only)* — Returns hostname, OS/release, Python version, `VOID_ROOT`, current git branch, and short HEAD SHA.
   2. `list_files(subdir=".")` *(read-only)* — Lists files and folders inside the workspace.
@@ -50,93 +57,65 @@ I now have direct read and write access via the **GitHub MCP Server** connector 
 
 ---
 
-## 4. Run Instructions (Bound to `0.0.0.0`)
+## 4. Run Instructions
 
-Andy requested running `bin/void_mcp_server.py` bound to `0.0.0.0`. No code changes are needed to bind to `0.0.0.0`—use the environment variables or CLI flags below.
+### Mode A: Remote HTTPS Tunnel + OAuth 2.1 (for `gemini.google.com` Custom Apps)
 
-### Step 1: Ensure MCP SDK v2 is Installed in the Host Venv
-
-Activate the host Python virtual environment and install the v2 SDK if not already present:
+1. Ensure MCP SDK v2 is installed in `/python/.venv`:
 
 ```bash
-pip install "mcp[cli]>=2,<3"
+/python/.venv/bin/pip install "mcp[cli]>=2,<3"
 ```
 
-### Step 2: Set `VOID_PUBLIC_HOST` (Required When Binding to `0.0.0.0`)
-
-`VOID_PUBLIC_HOST` (or `--public-host`) is a comma-separated allowlist for the server's DNS-rebinding protection (`TransportSecuritySettings(enable_dns_rebinding_protection=True)`).
-
-- Pass **bare hostnames or IP addresses only**—no `http://`, `https://`, or `/mcp` path.
-- **Important:** `_build_allowed_hosts()` intentionally excludes `0.0.0.0` from the allowlist. Any client connecting over a LAN IP, VPN IP, hostname, or Cloudflare Tunnel domain will be rejected with a Host-header error unless that IP or hostname is included in `VOID_PUBLIC_HOST`.
-
-Check the host's reachable IP(s) and hostname first:
+2. Start a Cloudflare Tunnel pointing to `127.0.0.1:8000` (quick tunnel for testing, or a Named Tunnel for a permanent hostname):
 
 ```bash
-hostname -I
-hostname
+cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-### Step 3: Launch the Server Bound to `0.0.0.0`
-
-Run from the `project-void` repository root (explicit example):
+3. Launch `bin/void_mcp_server.py` bound to `127.0.0.1:8000` with `VOID_PUBLIC_URL` set to the tunnel's HTTPS base URL (no trailing `/mcp`) and a strong `VOID_OAUTH_PASSPHRASE`:
 
 ```bash
-VOID_MCP_HOST=0.0.0.0 \
-VOID_MCP_PORT=8000 \
-VOID_PUBLIC_HOST="<HOST_IP>,<HOSTNAME>,<OPTIONAL_TUNNEL_HOSTNAME>" \
-python3 bin/void_mcp_server.py
+VOID_PUBLIC_URL="https://<your-tunnel-host>.trycloudflare.com" \
+VOID_OAUTH_PASSPHRASE="<your-strong-passphrase>" \
+/python/.venv/bin/python /python/bin/void_mcp_server.py
 ```
 
-Or using CLI flags with automatic local IP/hostname detection (append any Cloudflare Tunnel hostname if applicable):
+4. Register `https://<your-tunnel-host>.trycloudflare.com/mcp` in `gemini.google.com/devmode` (or **Settings → Connected Apps → Custom apps**), leave client ID/secret blank (DCR is automatic), and approve the `/login` prompt with `VOID_OAUTH_PASSPHRASE`.
+
+### Mode B: LAN-Only Binding (`0.0.0.0:8000`)
+
+When binding directly to `0.0.0.0` on a trusted LAN without a tunnel, `_build_allowed_hosts()` excludes `0.0.0.0`, so pass the host's LAN IP/hostname in `VOID_PUBLIC_HOST` (bare hostnames/IPs only):
 
 ```bash
 HOST_IP=$(hostname -I | awk '{print $1}')
 HOST_NAME=$(hostname)
-python3 bin/void_mcp_server.py \
+/python/.venv/bin/python /python/bin/void_mcp_server.py \
   --transport streamable-http \
   --host 0.0.0.0 \
   --port 8000 \
   --public-host "${HOST_IP},${HOST_NAME},${HOST_NAME}.local"
 ```
 
-*(If routing through a Cloudflare Tunnel or reverse proxy, append `,<TUNNEL_HOSTNAME>` to `--public-host`.)*
+Keep port `8000` restricted to trusted LAN/VPN IPs whenever running without `VOID_PUBLIC_URL` + `VOID_OAUTH_PASSPHRASE`.
 
-### Step 4: Verify the Running Server
-
-1. Confirm it is listening on all interfaces (`0.0.0.0:8000` or `*:8000`):
+### Verification
 
 ```bash
 ss -tlnp | grep 8000
-```
-
-2. Check startup and audit logs:
-
-```bash
+curl -s http://127.0.0.1:8000/health
 tail -n 20 ~/.local/state/void-mcp/audit.log
 ```
-
-3. The Streamable HTTP endpoint is served at:
-
-```text
-http://<HOST_IP>:8000/mcp
-```
-
-### Security Guardrail (Read Before Exposing)
-
-- **No Auth Middleware Yet:** `bin/void_mcp_server.py` currently runs **without** OAuth 2.1 or bearer-token authentication while exposing `run_shell` and `write_file`.
-- When bound to `0.0.0.0`, verify host firewall / EC2 Security Group rules so TCP port `8000` is restricted strictly to Andy's trusted LAN/VPN/client IPs.
-- Do **not** expose port `8000` to `0.0.0.0/0` or attach a public Cloudflare Tunnel until OAuth 2.1 authentication is added.
 
 ---
 
 ## 5. Integration Notes for the Main Build
 
-When folding `bin/void_mcp_server.py` into the main `project-void` build and host automation, here are the remaining items to handle:
+When folding `bin/void_mcp_server.py` into the main `project-void` build and host automation:
 
 1. **Python Dependency:** Add `"mcp[cli]>=2,<3"` to the host virtual environment and whichever `bin/prereqs-*.txt` / setup script manages the server environment.
-2. **OAuth 2.1 Before Public Tunneling:** Add OAuth 2.1 (either a JWT `token_verifier` such as Auth0 or a self-hosted `OAuthAuthorizationServerProvider`) to `bin/void_mcp_server.py` before routing public internet traffic through a Cloudflare Tunnel.
-3. **Backup Files vs. Auto-Pull:** `write_file(..., backup=True)` creates sibling `*.bak` files in the workspace. Confirm `*.bak` is covered in `.gitignore` (or move backups to `~/.local/state/void-mcp/backups/`) so local backups never interfere with automated `git pull` updates.
-4. **Service Management & Permissions:**
-   - Run via `python3 bin/void_mcp_server.py` (or `chmod +x bin/void_mcp_server.py` if invoking directly).
-   - If managed by `systemd`, pass `VOID_ROOT`, `VOID_MCP_HOST=0.0.0.0`, `VOID_MCP_PORT`, and `VOID_PUBLIC_HOST` via an environment file and trigger a service restart in the auto-update hook when `bin/void_mcp_server.py` changes.
-5. **Next Step Pending Andy's Choice:** Ready to add either Auth0 OAuth 2.1 verification or a self-hosted single-user OAuth 2.1 provider directly into `bin/void_mcp_server.py` once Andy picks the preferred auth path.
+2. **Backup Files vs. Auto-Pull:** `write_file(..., backup=True)` creates sibling `*.bak` files in the workspace. Confirm `*.bak` is covered in `.gitignore` (or move backups to `~/.local/state/void-mcp/backups/`) so local backups never interfere with automated `git pull` updates.
+3. **Service Management & Secrets:**
+   - If managed by `systemd`, store `VOID_OAUTH_PASSPHRASE` and `VOID_PUBLIC_URL` in a `chmod 600` `EnvironmentFile=` outside the repo (e.g. `/etc/void-mcp.env` or `~/.config/void-mcp/env`), never in git.
+   - Optionally trigger a service restart in the auto-update hook when `bin/void_mcp_server.py` changes.
+   - Because OAuth clients and tokens persist in `~/.local/state/void-mcp/oauth_state.json`, restarts keep existing Gemini sessions alive as long as `VOID_PUBLIC_URL` stays constant (i.e., once moved from a temporary `trycloudflare.com` tunnel to a Named Tunnel).
