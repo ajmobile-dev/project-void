@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# Run Gemma 4 E2B (model + vision projector) as a macOS boot service: llama-server on port 8080.
+# Run Gemma 4 (model + vision projector) as a macOS boot service: llama-server on port 8080.
+# E4B by default; MODEL=e2b for the smaller, faster one.
 #
 # macOS has launchd instead of systemd. The equivalent of a system unit in /etc/systemd/system is a
 # LaunchDaemon: a .plist file in /Library/LaunchDaemons. It starts at boot, before anyone logs in, and
 # launchd restarts it if it stops (KeepAlive, like Restart=always). This script writes that file and
-# loads it. It runs bin/start-apple_gemma-e2b as the user who owns the repo (python), not as root.
+# loads it. It runs bin/start-apple_gemma-<model> as the user who owns the repo (python), not as root.
 #
-#   sudo bin/install-apple_gemma-e2b-service              install (or update) and start it
-#   sudo bin/install-apple_gemma-e2b-service uninstall    stop it and remove it
-#   sudo bin/install-apple_gemma-e2b-service restart      restart it (after changing settings)
-#        bin/install-apple_gemma-e2b-service status       is it running, and does /health answer
-#        bin/install-apple_gemma-e2b-service logs         follow the log (Ctrl-C to stop)
-#        bin/install-apple_gemma-e2b-service plist        print the plist without installing
+#   sudo bin/install-apple_gemma-service              install (or switch model / update) and start it
+#   sudo MODEL=e2b bin/install-apple_gemma-service    the same with Gemma 4 E2B
+#   sudo bin/install-apple_gemma-service uninstall    stop it and remove it
+#   sudo bin/install-apple_gemma-service restart      restart it
+#        bin/install-apple_gemma-service status       which model, is it running, does /health answer
+#        bin/install-apple_gemma-service logs         follow the log (Ctrl-C to stop)
+#        bin/install-apple_gemma-service plist        print the plist without installing
 #
-# Options for install (environment variables): PORT=8080, HOST=127.0.0.1 (0.0.0.0 for the LAN),
-# CTX=8192, NO_VISION=1. Rerun install to change them.
+# Options for install (environment variables): MODEL=e4b|e2b, PORT=8080, HOST=127.0.0.1 (0.0.0.0 for
+# the LAN), CTX=8192, NO_VISION=1. Rerun install to change them. Install also removes the earlier
+# E2B-only service (com.local.void-gemma-e2b) if it is still there.
+#
+# Measured on the MacBook Pro M1 Pro 16 GB (2026-11-28): E4B writes about 45 tokens/s and passed all
+# 33 bin/gemma4_server_harness.py cases; E2B writes about 75 tokens/s but misjudges more often.
 #
 # systemctl equivalents, for reference:
-#   systemctl status   -> launchctl print system/com.local.void-gemma-e2b
-#   systemctl restart  -> sudo launchctl kickstart -k system/com.local.void-gemma-e2b
-#   systemctl stop     -> sudo launchctl bootout system/com.local.void-gemma-e2b
-#   systemctl disable  -> sudo launchctl disable system/com.local.void-gemma-e2b
-#   journalctl -f      -> tail -f ~python/Library/Logs/void/gemma-e2b.log
+#   systemctl status   -> launchctl print system/com.local.void-gemma
+#   systemctl restart  -> sudo launchctl kickstart -k system/com.local.void-gemma
+#   systemctl stop     -> sudo launchctl bootout system/com.local.void-gemma
+#   systemctl disable  -> sudo launchctl disable system/com.local.void-gemma
+#   journalctl -f      -> tail -f ~python/Library/Logs/void/gemma.log
 #
 # FileVault is on on the MacBook: after a reboot the disk unlocks when someone logs in at the
 # FileVault screen, and the service starts then.
@@ -29,19 +35,30 @@
 # Author: Luther (Claude, Claude Code), 2026-11-28.
 set -euo pipefail
 
-LABEL="com.local.void-gemma-e2b"
+LABEL="com.local.void-gemma"
+OLD_LABELS=("com.local.void-gemma-e2b")   # earlier service names, removed on install/uninstall
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-START="$REPO/bin/start-apple_gemma-e2b"
 RUN_AS="$(stat -f %Su "$REPO")"
 RUN_HOME="$(dscl . -read "/Users/$RUN_AS" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 RUN_HOME="${RUN_HOME:-/Users/$RUN_AS}"
 LOG_DIR="$RUN_HOME/Library/Logs/void"
-LOG_FILE="$LOG_DIR/gemma-e2b.log"
-PORT="${PORT:-8080}"
+LOG_FILE="$LOG_DIR/gemma.log"
+
+# For status/restart/logs, the settings come from the installed plist; for install, from the environment.
+installed() { plutil -extract "EnvironmentVariables.$1" raw "$PLIST" 2>/dev/null || true; }
+MODEL="${MODEL:-$(installed VOID_MODEL)}"; MODEL="${MODEL:-e4b}"
+PORT="${PORT:-$(installed PORT)}"; PORT="${PORT:-8080}"
 HOST="${HOST:-127.0.0.1}"
 CTX="${CTX:-8192}"
 NO_VISION="${NO_VISION:-0}"
+MODEL="$(tr '[:upper:]' '[:lower:]' <<<"$MODEL")"
+case "$MODEL" in
+    e4b) MODEL_NAME="Gemma 4 E4B"; MIN_GPU_TPS=25 ;;
+    e2b) MODEL_NAME="Gemma 4 E2B"; MIN_GPU_TPS=40 ;;
+    *) echo "ERROR: MODEL must be e4b or e2b (got '$MODEL')" >&2; exit 1 ;;
+esac
+START="$REPO/bin/start-apple_gemma-$MODEL"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 ]] || die "run it with sudo: sudo $0 ${1:-}"; }
@@ -51,7 +68,7 @@ make_plist() {
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by $(xml "$REPO")/bin/install-apple_gemma-e2b-service; rerun it to change this file. -->
+<!-- Written by $(xml "$REPO")/bin/install-apple_gemma-service; rerun it to change this file. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -68,6 +85,8 @@ make_plist() {
     <string>$(xml "$REPO")</string>
     <key>EnvironmentVariables</key>
     <dict>
+        <key>VOID_MODEL</key>
+        <string>$MODEL</string>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>HOME</key>
@@ -97,9 +116,9 @@ make_plist() {
     <string>Interactive</string>
     <!-- only errors from launchd itself or the start script before it redirects -->
     <key>StandardOutPath</key>
-    <string>$(xml "$LOG_DIR")/gemma-e2b.launchd.log</string>
+    <string>$(xml "$LOG_DIR")/gemma.launchd.log</string>
     <key>StandardErrorPath</key>
-    <string>$(xml "$LOG_DIR")/gemma-e2b.launchd.log</string>
+    <string>$(xml "$LOG_DIR")/gemma.launchd.log</string>
 </dict>
 </plist>
 EOF
@@ -108,23 +127,43 @@ EOF
 health() { curl -s -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"'; }
 
 status() {
+    echo "  model: $MODEL_NAME (port $PORT)"
     if launchctl print "system/$LABEL" >/dev/null 2>&1; then
         launchctl print "system/$LABEL" | grep -E '^[[:space:]]+(state|pid|runs|last exit code) =' | sed 's/^[[:space:]]*/  /'
     else
         echo "  $LABEL is not loaded"
     fi
+    for old in "${OLD_LABELS[@]}"; do
+        launchctl print "system/$old" >/dev/null 2>&1 && echo "  note: the old service $old is still loaded (sudo $0 install removes it)"
+    done
     if health; then
         echo "  http://127.0.0.1:$PORT/health: ok"
-        # A short request: about 75 tokens/s means the GPU (Metal) is in use, under 20 means CPU only
-        local tps
+        local model tps
+        model="$(curl -s -m 5 "http://127.0.0.1:$PORT/props" | grep -o '"model_path":"[^"]*"' | sed 's/.*\///; s/"$//')"
+        [[ -n "$model" ]] && echo "  serving: $model"
+        # A short request: GPU speed or CPU fallback?
         tps="$(curl -s -m 60 "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' \
                  -d '{"prompt":"Count from one to twenty in words:","n_predict":48}' \
                | grep -o '"predicted_per_second":[0-9.]*' | cut -d: -f2 | cut -d. -f1)"
-        [[ -n "$tps" ]] && echo "  speed: $tps tokens/s ($([[ $tps -ge 40 ]] && echo GPU || echo 'slow: check the log for Metal errors'))"
+        [[ -n "$tps" ]] && echo "  speed: $tps tokens/s ($([[ $tps -ge $MIN_GPU_TPS ]] && echo GPU || echo 'slow: check the log for Metal errors'))"
     else
         echo "  http://127.0.0.1:$PORT/health: no answer"
     fi
     echo "  log: $LOG_FILE"
+}
+
+remove_old_services() {
+    for old in "${OLD_LABELS[@]}"; do
+        if launchctl print "system/$old" >/dev/null 2>&1; then
+            launchctl bootout "system/$old" 2>/dev/null || true
+            for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "system/$old" >/dev/null 2>&1 || break; sleep 1; done
+            echo "Stopped the old service $old"
+        fi
+        if [[ -f "/Library/LaunchDaemons/$old.plist" ]]; then
+            rm -f "/Library/LaunchDaemons/$old.plist"
+            echo "Removed /Library/LaunchDaemons/$old.plist"
+        fi
+    done
 }
 
 do_install() {
@@ -141,6 +180,7 @@ do_install() {
     make_plist > "$TMP"
     plutil -lint "$TMP" >/dev/null || { plutil -lint "$TMP"; rm -f "$TMP"; die "the generated plist is invalid"; }
 
+    remove_old_services
     if launchctl print "system/$LABEL" >/dev/null 2>&1; then
         echo "Stopping the running $LABEL"
         launchctl bootout "system/$LABEL" 2>/dev/null || true
@@ -153,19 +193,20 @@ do_install() {
 
     install -m 644 -o root -g wheel "$TMP" "$PLIST"
     rm -f "$TMP"
-    echo "Wrote $PLIST"
+    echo "Wrote $PLIST ($MODEL_NAME)"
     launchctl enable "system/$LABEL"
     launchctl bootstrap system "$PLIST"
     echo "Loaded $LABEL (starts at every boot, restarts if it stops). Waiting for the model to load..."
-    for _ in $(seq 1 45); do health && break; sleep 2; done
+    for _ in $(seq 1 60); do health && break; sleep 2; done
     status
-    health || { echo; echo "Not answering yet. Last log lines:"; tail -n 15 "$LOG_FILE" "$LOG_DIR/gemma-e2b.launchd.log" 2>/dev/null; exit 1; }
+    health || { echo; echo "Not answering yet. Last log lines:"; tail -n 15 "$LOG_FILE" "$LOG_DIR/gemma.launchd.log" 2>/dev/null; exit 1; }
     echo
-    echo "Gemma 4 E2B is serving http://$HOST:$PORT (OpenAI-compatible API at /v1, web chat at /)."
+    echo "$MODEL_NAME is serving http://$HOST:$PORT (OpenAI-compatible API at /v1, web chat at /)."
 }
 
 do_uninstall() {
     need_root uninstall
+    remove_old_services
     launchctl bootout "system/$LABEL" 2>/dev/null && echo "Stopped $LABEL" || echo "$LABEL was not running"
     rm -f "$PLIST" && echo "Removed $PLIST"
     echo "Logs left in $LOG_DIR"
@@ -175,10 +216,10 @@ case "${1:-install}" in
     install)   do_install ;;
     uninstall) do_uninstall ;;
     restart)   need_root restart; launchctl kickstart -k "system/$LABEL"; sleep 2
-               for _ in $(seq 1 45); do health && break; sleep 2; done; status ;;
+               for _ in $(seq 1 60); do health && break; sleep 2; done; status ;;
     status)    status ;;
     logs)      tail -n 50 -f "$LOG_FILE" ;;
     plist)     make_plist ;;
-    -h|--help|help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command '$1' (install, uninstall, restart, status, logs, plist)" ;;
 esac

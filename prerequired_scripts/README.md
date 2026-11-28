@@ -42,10 +42,12 @@ and an f16 KV cache. f16 writes 30-40% faster than q8_0 on this Mac.
 Both serve `http://127.0.0.1:8080` (`PORT`, `HOST`, `CTX`, `NO_VISION=1` change that) and use Homebrew's
 llama-server. The 12B also fits (18 tokens/s). The 26B does not fit in 16 GB.
 
-To start E2B at every boot as a launchd service (the macOS counterpart of a systemd unit), run in Terminal on the Mac:
+To start Gemma at every boot as a launchd service (the macOS counterpart of a systemd unit), run in Terminal on the
+Mac. It installs E4B, which passed all 33 `bin/gemma4_server_harness.py` cases; add `MODEL=e2b` after `sudo` for the
+faster, less accurate E2B:
 
 ```bash
-sudo /python/bin/install-apple_gemma-e2b-service
+sudo /python/bin/install-apple_gemma-service
 ```
 
 `status`, `logs`, `restart` and `uninstall` manage it; `--help` lists the systemctl equivalents.

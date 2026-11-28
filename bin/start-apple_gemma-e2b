@@ -12,7 +12,7 @@
 #   PORT=8080  HOST=127.0.0.1 (0.0.0.0 to serve the LAN)  CTX=8192
 #   NO_VISION=1        start without the projector (saves about 1 GB)
 #   LOG_FILE=path      append output there; the file is rotated at each start when over 20 MB
-#                      (bin/install-apple_gemma-e2b-service sets this for the boot service)
+#                      (bin/install-apple_gemma-service sets this for the boot service)
 #   LOG_VERBOSITY=N    llama-server -lv: 1 errors, 2 warnings, 3 info (default 3; the service uses 2)
 #   LLAMA_SERVER=path  another llama-server binary
 #
