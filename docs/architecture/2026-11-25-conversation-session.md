@@ -2,7 +2,7 @@
 
 **Author:** Jules (Claude, specialized architect), https://claude.ai/code/session_01Q72ZpfhjXQjteipEd545HM
 **Date:** 2026-11-25, updated 2026-11-26. **Audited commit:** `baa6845` (`version-2`, before the 2026-11-25 history rewrite that purged an old key; that hash no longer exists, and the file:line references were taken from it).
-**Requested by:** Andy. **Implementers:** Sam, Steve. **Status:** agreed design. All §11 questions are answered, and it matches `docs/contracts/backend-contract.md` (D1 to D4). No code has been changed.
+**Requested by:** Andy. **Implementers:** Sam, Steve. **Built:** items 1–7 on 2026-11-28 by Luther, in `custom_libs/conversation/` (guide: its `README.md`), plus memory search hooks and a condenser for oversized input. Items 8–12 (v6 client, import tool, PostgreSQL) are still open. **Status:** agreed design. All §11 questions are answered, and it matches `docs/contracts/backend-contract.md` (D1 to D4). No code has been changed.
 
 ---
 

@@ -1,0 +1,1217 @@
+{
+  "meta": {
+    "started": "20261128-053625",
+    "llama_url": "http://127.0.0.1:18080",
+    "model": "gemma-4-E4B_q4_0-it.gguf",
+    "seconds": 46.8161735534668
+  },
+  "results": [
+    {
+      "name": "server: props, slots, modalities",
+      "group": "setup",
+      "status": "pass",
+      "seconds": 0.02,
+      "error": null,
+      "checks": [
+        {
+          "check": "llama-server reports n_ctx",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "vision available",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "audio available",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "info": {
+        "model": "gemma-4-E4B_q4_0-it.gguf",
+        "total_slots": 1,
+        "n_ctx": 8192,
+        "modalities": {
+          "vision": true,
+          "video": true,
+          "audio": true
+        },
+        "slots_endpoint": 200
+      }
+    },
+    {
+      "name": "count_text_tokens / configure_token_budget",
+      "group": "budget",
+      "status": "pass",
+      "seconds": 0.02,
+      "error": null,
+      "checks": [
+        {
+          "check": "effective n_ctx > 0",
+          "ok": true,
+          "detail": "8192"
+        },
+        {
+          "check": "count_text_tokens 5..20",
+          "ok": true,
+          "detail": "10"
+        },
+        {
+          "check": "configure_token_budget lowers n_ctx",
+          "ok": true,
+          "detail": "{'effective_n_ctx': 4096, 'context_bank_budget': 4096, 'vision_frame_budget': 4000, 'max_active_vision_frames': 3, 'vision_ttl_seconds': 45.0, 'safety_margin': 512}"
+        },
+        {
+          "check": "configure_token_budget restores",
+          "ok": true,
+          "detail": "{'effective_n_ctx': 8192, 'context_bank_budget': 4096, 'vision_frame_budget': 4000, 'max_active_vision_frames': 3, 'vision_ttl_seconds': 45.0, 'safety_margin': 512}"
+        }
+      ],
+      "info": {
+        "effective_n_ctx": 8192,
+        "tokens": 10,
+        "before": {
+          "effective_n_ctx": 8192,
+          "context_bank_budget": 4096,
+          "vision_frame_budget": 4000,
+          "max_active_vision_frames": 3,
+          "vision_ttl_seconds": 45.0,
+          "safety_margin": 512
+        },
+        "after": {
+          "effective_n_ctx": 4096,
+          "context_bank_budget": 4096,
+          "vision_frame_budget": 4000,
+          "max_active_vision_frames": 3,
+          "vision_ttl_seconds": 45.0,
+          "safety_margin": 512
+        }
+      }
+    },
+    {
+      "name": "context bank add/reject/use/remove",
+      "group": "budget",
+      "status": "pass",
+      "seconds": 1.23,
+      "error": null,
+      "checks": [
+        {
+          "check": "small file accepted",
+          "ok": true,
+          "detail": "Loaded 'notes.txt' (28 tokens). Context Bank: 28 / 4,096 tokens."
+        },
+        {
+          "check": "oversized file rejected",
+          "ok": true,
+          "detail": "Rejected 'huge.txt' (60,019 tokens): exceeds remaining Context Bank budget (4,068 / 4,096 tokens)."
+        },
+        {
+          "check": "status lists notes.txt",
+          "ok": true,
+          "detail": "{'files': {'notes.txt': 28}, 'total_bank_tokens': 28, 'budget': 4096, 'remaining_tokens': 4068}"
+        },
+        {
+          "check": "model sees the Context Bank",
+          "ok": true,
+          "detail": "ZEBRA-7"
+        },
+        {
+          "check": "remove",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "clear",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "info": {
+        "status": {
+          "files": {
+            "notes.txt": 28
+          },
+          "total_bank_tokens": 28,
+          "budget": 4096,
+          "remaining_tokens": 4068
+        },
+        "answer": "ZEBRA-7"
+      }
+    },
+    {
+      "name": "get_token_telemetry",
+      "group": "budget",
+      "status": "pass",
+      "seconds": 0.01,
+      "error": null,
+      "checks": [
+        {
+          "check": "telemetry has prompt tokens",
+          "ok": true,
+          "detail": "{'n_ctx': 8192, 'pinned_tokens': 925, 'context_bank_tokens': 0, 'history_tokens': 16, 'total_prompt_tokens': 943, 'safe_max_new_tokens': 256, 'messages_kept': 2, 'messages_dropped': 0}"
+        },
+        {
+          "check": "nothing dropped",
+          "ok": true,
+          "detail": "{'n_ctx': 8192, 'pinned_tokens': 925, 'context_bank_tokens': 0, 'history_tokens': 16, 'total_prompt_tokens': 943, 'safe_max_new_tokens': 256, 'messages_kept': 2, 'messages_dropped': 0}"
+        }
+      ],
+      "info": {
+        "n_ctx": 8192,
+        "pinned_tokens": 925,
+        "context_bank_tokens": 0,
+        "history_tokens": 16,
+        "total_prompt_tokens": 943,
+        "safe_max_new_tokens": 256,
+        "messages_kept": 2,
+        "messages_dropped": 0
+      }
+    },
+    {
+      "name": "inference",
+      "group": "text",
+      "status": "pass",
+      "seconds": 0.24,
+      "error": null,
+      "checks": [
+        {
+          "check": "non-empty",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "answer is 42",
+          "ok": true,
+          "detail": "Forty-two."
+        },
+        {
+          "check": "no template tokens leak",
+          "ok": true,
+          "detail": "Forty-two."
+        }
+      ],
+      "info": {
+        "seconds": 0.24,
+        "output": "Forty-two."
+      }
+    },
+    {
+      "name": "inference_and_get_response_object",
+      "group": "text",
+      "status": "pass",
+      "seconds": 0.24,
+      "error": null,
+      "checks": [
+        {
+          "check": "OpenAI-shaped dict",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "content non-empty",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "thinking is off (no reasoning_content)",
+          "ok": true,
+          "detail": "0 chars"
+        }
+      ],
+      "info": {
+        "finish": "stop",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 933,
+          "total_tokens": 940,
+          "prompt_tokens_details": {
+            "cached_tokens": 920
+          }
+        },
+        "timings": {
+          "cache_n": 920,
+          "prompt_n": 13,
+          "prompt_ms": 69.794,
+          "prompt_per_token_ms": 5.368769230769231,
+          "prompt_per_second": 186.26242943519503,
+          "predicted_n": 7,
+          "predicted_ms": 148.059,
+          "predicted_per_token_ms": 24.6765,
+          "predicted_per_second": 40.52438554900411
+        },
+        "content": "Red, blue, yellow.",
+        "reasoning_chars": 0
+      }
+    },
+    {
+      "name": "emote_inference",
+      "group": "text",
+      "status": "pass",
+      "seconds": 1.52,
+      "error": null,
+      "checks": [
+        {
+          "check": "content is JSON",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "emotion in enum",
+          "ok": true,
+          "detail": "happy"
+        },
+        {
+          "check": "statement non-empty",
+          "ok": true,
+          "detail": "{'emotion': 'happy', 'statement': \"Oh wow. That's... a lot of money. I guess i could be happy for ya, though it probably wouldn't change much.\"}"
+        },
+        {
+          "check": "lottery win reads as happy",
+          "ok": true,
+          "detail": "happy"
+        }
+      ],
+      "info": {
+        "raw": "{ \"emotion\": \"happy\", \"statement\": \"Oh wow. That's... a lot of money. I guess i could be happy for ya, though it probably wouldn't change much.\" }"
+      }
+    },
+    {
+      "name": "emote_inference stream=True",
+      "group": "text",
+      "status": "pass",
+      "seconds": 1.02,
+      "error": null,
+      "checks": [
+        {
+          "check": "stream yields chunks",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "streamed JSON parses",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "emotion in enum",
+          "ok": true,
+          "detail": "sad"
+        }
+      ],
+      "info": {
+        "chunks": 35,
+        "text": "{ \"emotion\": \"sad\", \"statement\": \"Oh man that sucks i'm really sorry about your favorite mug getting broken.\" }"
+      }
+    },
+    {
+      "name": "stream_inference",
+      "group": "stream",
+      "status": "pass",
+      "seconds": 0.35,
+      "error": null,
+      "checks": [
+        {
+          "check": "several deltas",
+          "ok": true,
+          "detail": "10"
+        },
+        {
+          "check": "mentions ten",
+          "ok": true,
+          "detail": "One two three four five six seven eight nine ten"
+        }
+      ],
+      "info": {
+        "first_token_s": 0.1,
+        "deltas": 10,
+        "text": "One two three four five six seven eight nine ten"
+      }
+    },
+    {
+      "name": "stream_sentence_inference (abbreviations)",
+      "group": "stream",
+      "status": "pass",
+      "seconds": 1.44,
+      "error": null,
+      "checks": [
+        {
+          "check": "at least two sentences",
+          "ok": true,
+          "detail": "['Dr. Smith is employed by Acme Inc. located on Main St. I do not have any further details regarding this individual or their specific role there right now.', \"It seems like a pretty standard piece of corporate information you are asking for, doesn't it?\"]"
+        },
+        {
+          "check": "no split after an abbreviation",
+          "ok": true,
+          "detail": "[]"
+        },
+        {
+          "check": "sentences are non-empty",
+          "ok": true,
+          "detail": "['Dr. Smith is employed by Acme Inc. located on Main St. I do not have any further details regarding this individual or their specific role there right now.', \"It seems like a pretty standard piece of corporate information you are asking for, doesn't it?\"]"
+        }
+      ],
+      "info": {
+        "first_sentence_s": 0.95,
+        "sentences": [
+          "Dr. Smith is employed by Acme Inc. located on Main St. I do not have any further details regarding this individual or their specific role there right now.",
+          "It seems like a pretty standard piece of corporate information you are asking for, doesn't it?"
+        ]
+      }
+    },
+    {
+      "name": "stream_dual_inference",
+      "group": "stream",
+      "status": "pass",
+      "seconds": 1.12,
+      "error": null,
+      "checks": [
+        {
+          "check": "tokens and sentences both arrive",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "sentences reassemble the token text",
+          "ok": true,
+          "detail": "tokens='The moon is a natural satellite that orbits Earth and has its own distinct phases visible from our planet. It influences' sentences='The moon is a natural satellite that orbits Earth and has its own distinct phases visible from our planet. It influences'"
+        }
+      ],
+      "info": {
+        "tokens": 42,
+        "sentences": [
+          "The moon is a natural satellite that orbits Earth and has its own distinct phases visible from our planet.",
+          "It influences tides on Earth through gravitational pull, though it lacks any atmosphere to support life as we know it."
+        ]
+      }
+    },
+    {
+      "name": "image_inference PNG",
+      "group": "image",
+      "status": "pass",
+      "seconds": 1.07,
+      "error": null,
+      "checks": [
+        {
+          "check": "red circle",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        },
+        {
+          "check": "blue square/rectangle",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        },
+        {
+          "check": "reads VOID 42",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        }
+      ],
+      "info": {
+        "output": "Here is the analysis of the image: **Shapes and Colors:** * **Circle:** Red * **Square:** Blue **Text:** * VOID 42",
+        "timings": {
+          "cache_n": 207,
+          "prompt_n": 5,
+          "prompt_ms": 82.387,
+          "prompt_per_token_ms": 16.4774,
+          "prompt_per_second": 60.689186400767106,
+          "predicted_n": 40,
+          "predicted_ms": 900.132,
+          "predicted_per_token_ms": 23.08030769230769,
+          "predicted_per_second": 43.32697870978924
+        }
+      }
+    },
+    {
+      "name": "image_inference JPEG",
+      "group": "image",
+      "status": "pass",
+      "seconds": 1.03,
+      "error": null,
+      "checks": [
+        {
+          "check": "red circle",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        },
+        {
+          "check": "blue square/rectangle",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        },
+        {
+          "check": "reads VOID 42",
+          "ok": true,
+          "detail": "Here is the analysis of the image:\n\n**Shapes and Colors:**\n*   **Circle:** Red\n*   **Square:** Blue\n\n**Text:**\n*   VOID 42"
+        }
+      ],
+      "info": {
+        "output": "Here is the analysis of the image: **Shapes and Colors:** * **Circle:** Red * **Square:** Blue **Text:** * VOID 42",
+        "timings": {
+          "cache_n": 207,
+          "prompt_n": 5,
+          "prompt_ms": 73.44,
+          "prompt_per_token_ms": 14.687999999999999,
+          "prompt_per_second": 68.08278867102396,
+          "predicted_n": 40,
+          "predicted_ms": 893.849,
+          "predicted_per_token_ms": 22.919205128205128,
+          "predicted_per_second": 43.631530605281206
+        }
+      }
+    },
+    {
+      "name": "image_inference garbage bytes",
+      "group": "image",
+      "status": "pass",
+      "seconds": 0.18,
+      "error": null,
+      "checks": [
+        {
+          "check": "garbage bytes raise an error",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "client gets the real error, not a Pyro SerializeError",
+          "ok": true,
+          "detail": "RuntimeError: UnidentifiedImageError: cannot identify image file <_io.BytesIO object at 0x7d4df00dc360>"
+        },
+        {
+          "check": "broker still answers afterwards",
+          "ok": true,
+          "detail": "Okay."
+        }
+      ],
+      "info": {
+        "error": "RuntimeError: UnidentifiedImageError: cannot identify image file <_io.BytesIO object at 0x7d4df00dc360>"
+      }
+    },
+    {
+      "name": "video_inference",
+      "group": "video",
+      "status": "pass",
+      "seconds": 0.72,
+      "error": null,
+      "checks": [
+        {
+          "check": "sees a red ball/circle",
+          "ok": true,
+          "detail": "The red circle moves from the **left** towards the **right** across the sequence of frames."
+        },
+        {
+          "check": "direction: left to right",
+          "ok": true,
+          "detail": "The red circle moves from the **left** towards the **right** across the sequence of frames."
+        }
+      ],
+      "info": {
+        "output": "The red circle moves from the **left** towards the **right** across the sequence of frames.",
+        "timings": {
+          "cache_n": 672,
+          "prompt_n": 5,
+          "prompt_ms": 120.809,
+          "prompt_per_token_ms": 24.1618,
+          "prompt_per_second": 41.38764496022647,
+          "predicted_n": 21,
+          "predicted_ms": 466.452,
+          "predicted_per_token_ms": 23.3226,
+          "predicted_per_second": 42.876866215602035
+        }
+      }
+    },
+    {
+      "name": "video_inference swapped args",
+      "group": "video",
+      "status": "pass",
+      "seconds": 0.41,
+      "error": null,
+      "checks": [
+        {
+          "check": "swapped arguments still work",
+          "ok": true,
+          "detail": "The moving object is **red**."
+        }
+      ],
+      "info": {
+        "output": "The moving object is **red**."
+      }
+    },
+    {
+      "name": "video_inference_v2",
+      "group": "video",
+      "status": "pass",
+      "seconds": 0.24,
+      "error": null,
+      "checks": [
+        {
+          "check": "video_inference_v2 alias works",
+          "ok": true,
+          "detail": "The moving object is **red**."
+        }
+      ],
+      "info": {}
+    },
+    {
+      "name": "video_inference_payload with history",
+      "group": "video",
+      "status": "pass",
+      "seconds": 2.52,
+      "error": null,
+      "checks": [
+        {
+          "check": "answers about the clip",
+          "ok": true,
+          "detail": "The red circle appears to be stationary across all the frames provided."
+        }
+      ],
+      "info": {
+        "output": "The red circle appears to be stationary across all the frames provided."
+      }
+    },
+    {
+      "name": "audio_inference float32 mono",
+      "group": "audio",
+      "status": "pass",
+      "seconds": 0.47,
+      "error": null,
+      "checks": [
+        {
+          "check": "hears 'banana'",
+          "ok": true,
+          "detail": "My secret word is banana. The number is 42."
+        },
+        {
+          "check": "hears forty two",
+          "ok": true,
+          "detail": "My secret word is banana. The number is 42."
+        }
+      ],
+      "info": {
+        "output": "My secret word is banana. The number is 42.",
+        "dtype": "float32",
+        "sample_rate": 22050,
+        "timings": {
+          "cache_n": 119,
+          "prompt_n": 5,
+          "prompt_ms": 69.785,
+          "prompt_per_token_ms": 13.956999999999999,
+          "prompt_per_second": 71.64863509350147,
+          "predicted_n": 14,
+          "predicted_ms": 304.215,
+          "predicted_per_token_ms": 23.401153846153843,
+          "predicted_per_second": 42.732935588317474
+        }
+      }
+    },
+    {
+      "name": "audio_inference int16 mono",
+      "group": "audio",
+      "status": "pass",
+      "seconds": 0.39,
+      "error": null,
+      "checks": [
+        {
+          "check": "hears 'banana'",
+          "ok": true,
+          "detail": "My secret word is banana. The number is 42."
+        },
+        {
+          "check": "hears forty two",
+          "ok": true,
+          "detail": "My secret word is banana. The number is 42."
+        }
+      ],
+      "info": {
+        "output": "My secret word is banana. The number is 42.",
+        "dtype": "int16",
+        "sample_rate": 22050,
+        "timings": {
+          "cache_n": 119,
+          "prompt_n": 5,
+          "prompt_ms": 49.726,
+          "prompt_per_token_ms": 9.9452,
+          "prompt_per_second": 100.55101958733863,
+          "predicted_n": 14,
+          "predicted_ms": 305.054,
+          "predicted_per_token_ms": 23.465692307692304,
+          "predicted_per_second": 42.61540579700643
+        }
+      }
+    },
+    {
+      "name": "audio_inference float32 stereo (2,N)",
+      "group": "audio",
+      "status": "pass",
+      "seconds": 0.49,
+      "error": null,
+      "checks": [
+        {
+          "check": "stereo (2, N) works",
+          "ok": true,
+          "detail": "My secret word is banana. The number is 42."
+        }
+      ],
+      "info": {
+        "output": "My secret word is banana. The number is 42."
+      }
+    },
+    {
+      "name": "audio_input_inference",
+      "group": "audio",
+      "status": "pass",
+      "seconds": 0.45,
+      "error": null,
+      "checks": [
+        {
+          "check": "returns text",
+          "ok": true,
+          "detail": "The secret word is banana, and number is 42."
+        },
+        {
+          "check": "hears 'banana'",
+          "ok": true,
+          "detail": "The secret word is banana, and number is 42."
+        }
+      ],
+      "info": {
+        "output": "The secret word is banana, and number is 42."
+      }
+    },
+    {
+      "name": "audio_input_inference after a user turn",
+      "group": "audio",
+      "status": "pass",
+      "seconds": 0.61,
+      "error": null,
+      "checks": [
+        {
+          "check": "answers with banana",
+          "ok": true,
+          "detail": "The secret word is banana."
+        }
+      ],
+      "info": {
+        "output": "The secret word is banana."
+      }
+    },
+    {
+      "name": "function_inference -> tool",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 4.04,
+      "error": null,
+      "checks": [
+        {
+          "check": "a tool was called",
+          "ok": true,
+          "detail": "{'called': True, 'status': 'success', 'function_name': 'ajmobile_utils.get_the_time', 'arguments': {}, 'result': {'current_time': '2026-11-28 10:36:46 UTC'}, 'response': 'It is ten thirty six and forty six universal time right now.'}"
+        },
+        {
+          "check": "get_the_time chosen",
+          "ok": true,
+          "detail": "ajmobile_utils.get_the_time"
+        },
+        {
+          "check": "status success",
+          "ok": true,
+          "detail": "success"
+        },
+        {
+          "check": "spoken response non-empty",
+          "ok": true,
+          "detail": "It is ten thirty six and forty six universal time right now."
+        }
+      ],
+      "info": {
+        "seconds": 4.04,
+        "result": {
+          "called": true,
+          "status": "success",
+          "function_name": "ajmobile_utils.get_the_time",
+          "arguments": {},
+          "result": "{'current_time': '2026-11-28 10:36:46 UTC'}",
+          "response": "It is ten thirty six and forty six universal time right now."
+        }
+      }
+    },
+    {
+      "name": "function_inference -> no tool",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 2.11,
+      "error": null,
+      "checks": [
+        {
+          "check": "no tool called",
+          "ok": true,
+          "detail": "{'called': False, 'status': 'no_tool_needed', 'function_name': None, 'arguments': {}, 'result': None, 'response': 'Why are cats so good at napping? Because they are masters of the art of doing absolutely nothing with extreme dedication.'}"
+        },
+        {
+          "check": "direct reply non-empty",
+          "ok": true,
+          "detail": "Why are cats so good at napping? Because they are masters of the art of doing absolutely nothing with extreme dedication."
+        },
+        {
+          "check": "reply is prose, not router JSON",
+          "ok": true,
+          "detail": "Why are cats so good at napping? Because they are masters of the art of doing absolutely nothing with extreme dedication."
+        }
+      ],
+      "info": {
+        "result": {
+          "called": "False",
+          "status": "no_tool_needed",
+          "function_name": "None",
+          "arguments": "{}",
+          "result": "None",
+          "response": "Why are cats so good at napping? Because they are masters of the art of doing absolutely nothing with extreme dedication."
+        }
+      }
+    },
+    {
+      "name": "multi_inference list",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 3.78,
+      "error": null,
+      "checks": [
+        {
+          "check": "returns a message with content",
+          "ok": true,
+          "detail": "{'role': 'assistant', 'content': 'It is ten thirty six and fifty one in the morning, November twenty eighth, two thousand twenty six universal time coordinated.'}"
+        }
+      ],
+      "info": {
+        "result": "{'role': 'assistant', 'content': 'It is ten thirty six and fifty one in the morning, November twenty eighth, two thousand twenty six universal time coordinated.'}"
+      }
+    },
+    {
+      "name": "multi_inference plain string",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 2.47,
+      "error": null,
+      "checks": [
+        {
+          "check": "plain string input works",
+          "ok": true,
+          "detail": "{'choices': [{'message': {'role': 'assistant', 'content': 'Otters are known for their playful nature and their ability to hold hands while sleeping to keep from drifting apart.'}}]}"
+        },
+        {
+          "check": "reply is prose, not router JSON",
+          "ok": true,
+          "detail": "Otters are known for their playful nature and their ability to hold hands while sleeping to keep from drifting apart."
+        }
+      ],
+      "info": {
+        "result": "{'choices': [{'message': {'role': 'assistant', 'content': 'Otters are known for their playful nature and their ability to hold hands while sleeping to keep from drifting apart.'}}]}"
+      }
+    },
+    {
+      "name": "multi_inference envelope dict",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 1.99,
+      "error": null,
+      "checks": [
+        {
+          "check": "envelope dict input works",
+          "ok": true,
+          "detail": "{'role': 'assistant', 'content': 'It is ten thirty six and fifty six in the morning, November twenty eighth, two thousand twenty six universal time coordinated.'}"
+        }
+      ],
+      "info": {
+        "result": "{'role': 'assistant', 'content': 'It is ten thirty six and fifty six in the morning, November twenty eighth, two thousand twenty six universal time coordinated.'}"
+      }
+    },
+    {
+      "name": "long history is trimmed to fit",
+      "group": "budget",
+      "status": "pass",
+      "seconds": 0.66,
+      "error": null,
+      "checks": [
+        {
+          "check": "old turns dropped to fit",
+          "ok": true,
+          "detail": "{'n_ctx': 8192, 'pinned_tokens': 925, 'context_bank_tokens': 0, 'history_tokens': 6283, 'total_prompt_tokens': 7210, 'safe_max_new_tokens': 64, 'messages_kept': 30, 'messages_dropped': 52}"
+        },
+        {
+          "check": "prompt fits the context",
+          "ok": true,
+          "detail": "{'n_ctx': 8192, 'pinned_tokens': 925, 'context_bank_tokens': 0, 'history_tokens': 6283, 'total_prompt_tokens': 7210, 'safe_max_new_tokens': 64, 'messages_kept': 30, 'messages_dropped': 52}"
+        },
+        {
+          "check": "answers 4 without overflowing",
+          "ok": true,
+          "detail": "Four"
+        }
+      ],
+      "info": {
+        "telemetry": {
+          "n_ctx": 8192,
+          "pinned_tokens": 925,
+          "context_bank_tokens": 0,
+          "history_tokens": 6283,
+          "total_prompt_tokens": 7210,
+          "safe_max_new_tokens": 64,
+          "messages_kept": 30,
+          "messages_dropped": 52
+        },
+        "output": "Four"
+      }
+    },
+    {
+      "name": "vision frames pruned in history",
+      "group": "budget",
+      "status": "pass",
+      "seconds": 0.63,
+      "error": null,
+      "checks": [
+        {
+          "check": "history frames capped (<= 3 + current)",
+          "ok": true,
+          "detail": "4"
+        },
+        {
+          "check": "answers with the history of frames",
+          "ok": true,
+          "detail": "The color of the circle in this image is **red**."
+        }
+      ],
+      "info": {
+        "images_after_pruning": 4,
+        "output": "The color of the circle in this image is **red**."
+      }
+    },
+    {
+      "name": "three concurrent clients",
+      "group": "load",
+      "status": "pass",
+      "seconds": 0.37,
+      "error": null,
+      "checks": [
+        {
+          "check": "three parallel calls succeed",
+          "ok": true,
+          "detail": "{}"
+        },
+        {
+          "check": "answers correct",
+          "ok": true,
+          "detail": "{2: 'Four', 4: 'Eight', 3: 'Six'}"
+        }
+      ],
+      "info": {
+        "seconds": 0.37,
+        "outputs": {
+          "2": "Four",
+          "4": "Eight",
+          "3": "Six"
+        },
+        "errors": {}
+      }
+    },
+    {
+      "name": "documented slot_map on this server",
+      "group": "config",
+      "status": "pass",
+      "seconds": 0.14,
+      "error": null,
+      "checks": [
+        {
+          "check": "id_slot 3 on a 1-slot server works",
+          "ok": true,
+          "detail": "HTTP 200: {\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hi! \ud83d\ude0a\"}}],\"created\":1795862218,\"model\":\"/Users/python/core_models/gguf/gemma-4-e4b-it-qat-q4_0-gguf/gemma-4-E4B_q"
+        }
+      ],
+      "info": {
+        "total_slots": 1,
+        "status": 200,
+        "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hi! \ud83d\ude0a\"}}],\"created\":1795862218,\"model\":\"/Users/python/core_models/gguf/gemma-4-e4b-it-qat-q4_0-gguf/gemma-4-E4B_q"
+      }
+    },
+    {
+      "name": "conversation: open / resume per device",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 0.0,
+      "error": null,
+      "checks": [
+        {
+          "check": "new session",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "same device resumes the same session (D1)",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "another device gets its own session",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "info": {
+        "first": {
+          "session_id": "fdda5917be1e425ca066964d3378f4bb",
+          "resumed": false,
+          "last_seq": 0
+        },
+        "again": {
+          "session_id": "fdda5917be1e425ca066964d3378f4bb",
+          "resumed": true,
+          "last_seq": 0
+        }
+      }
+    },
+    {
+      "name": "conversation: remembers earlier turns",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 1.1,
+      "error": null,
+      "checks": [
+        {
+          "check": "turns commit",
+          "ok": true,
+          "detail": "{'type': 'turn_committed', 'turn_id': '71e311191e83476aac22564d82b8bb5e', 'entry_id': '053cadb3b37347f6a4cea2b2f07ed21e', 'status': 'COMMITTED', 'text': 'Teal.'}"
+        },
+        {
+          "check": "remembers the earlier turn (teal)",
+          "ok": true,
+          "detail": "Teal."
+        }
+      ],
+      "info": {
+        "reply1": "Hey there, Andy. Teal sounds like a cool color choice. What's up?",
+        "reply2": "Teal.",
+        "seconds": [
+          0.77,
+          0.32
+        ],
+        "sentences": 1
+      }
+    },
+    {
+      "name": "conversation: aware of a system event",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 0.61,
+      "error": null,
+      "checks": [
+        {
+          "check": "aware of the system event (door)",
+          "ok": true,
+          "detail": "Yeah, I saw someone open the front door a minute ago."
+        }
+      ],
+      "info": {
+        "reply": "Yeah, I saw someone open the front door a minute ago.",
+        "seconds": 0.6
+      }
+    },
+    {
+      "name": "conversation: camera perception in history",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 3.33,
+      "error": null,
+      "checks": [
+        {
+          "check": "perception entry written",
+          "ok": true,
+          "detail": "{'dropped': False, 'entry': {'session_id': 'fdda5917be1e425ca066964d3378f4bb', 'kind': 'PERCEPTION', 'modality': 'VIDEO', 'actor': 'camera', 'text': \"I see a red circle in the frames, and it hasn't changed much between the shots.\", 'status': 'COMMITTED', 'entry_id': '2111be8fbe294365b8064c60c09fbec6', 'seq': 8, 'observed_at': 1795862223.295417, 'committed_at': 1795862223.2954423, 'turn_id': '', 'c"
+        },
+        {
+          "check": "the next turn knows what the camera saw",
+          "ok": true,
+          "detail": "The camera feed shows a persistent red circle in its view."
+        }
+      ],
+      "info": {
+        "perception": "I see a red circle in the frames, and it hasn't changed much between the shots.",
+        "reply": "The camera feed shows a persistent red circle in its view."
+      }
+    },
+    {
+      "name": "conversation: document via Context Bank",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 0.97,
+      "error": null,
+      "checks": [
+        {
+          "check": "document accepted into the Context Bank",
+          "ok": true,
+          "detail": "{'accepted': True, 'file_tokens': 33, 'entry': {'session_id': 'fdda5917be1e425ca066964d3378f4bb', 'kind': 'DOCUMENT', 'modality': 'DOCUMENT', 'actor': 'Andy', 'text': 'Andy shared house-notes.txt (33 tokens, in the Context Bank).', 'status': 'COMMITTED', 'entry_id': 'e615ebc8ea944f17b986323140b5fbf6', 'seq': 11, 'observed_at': 1795862223.8374844, 'committed_at': 1795862223.8375223, 'turn_id': '', "
+        },
+        {
+          "check": "answers from the document",
+          "ok": true,
+          "detail": "ORANGE-TWELVE."
+        }
+      ],
+      "info": {
+        "reply": "ORANGE-TWELVE."
+      }
+    },
+    {
+      "name": "conversation: tool request recorded",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 3.33,
+      "error": null,
+      "checks": [
+        {
+          "check": "tool call and result recorded",
+          "ok": true,
+          "detail": "['UTTERANCE', 'TOOL_CALL', 'TOOL_RESULT', 'REPLY']"
+        },
+        {
+          "check": "spoken response",
+          "ok": true,
+          "detail": "{'turn_id': '5e73d7088d7c4cf2bbded96cfd9a086e', 'entries': [{'session_id': 'fdda5917be1e425ca066964d3378f4bb', 'kind': 'UTTERANCE', 'modality': 'TEXT', 'actor': 'Andy', 'text': 'What time is it right now?', 'status': 'COMMITTED', 'entry_id': '4564834b87514100b269ad7b8b370ede', 'seq': 14, 'observed_at': 1795862224.8022916, 'committed_at': 1795862224.8023725, 'turn_id': '5e73d7088d7c4cf2bbded96cfd9a"
+        }
+      ],
+      "info": {
+        "kinds": [
+          "UTTERANCE",
+          "TOOL_CALL",
+          "TOOL_RESULT",
+          "REPLY"
+        ],
+        "response": "The current time is ten thirty seven AM on November twenty eighth, two thousand twenty six in Coordinated Universal Time."
+      }
+    },
+    {
+      "name": "conversation: barge-in interrupt",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 0.86,
+      "error": null,
+      "checks": [
+        {
+          "check": "reply kept as INTERRUPTED with only the spoken text",
+          "ok": true,
+          "detail": "{'session_id': 'fdda5917be1e425ca066964d3378f4bb', 'kind': 'REPLY', 'modality': 'TEXT', 'actor': 'Void', 'text': 'One. Two. Three. Four.', 'status': 'INTERRUPTED', 'entry_id': 'afb13f4c942f4fc09426d0d9ac52048a', 'seq': 19, 'observed_at': 1795862228.1421292, 'committed_at': 1795862228.676122, 'turn_id': '94996ac4450946359f70c5f5480c84df', 'context_upto_seq': 18, 'token_count': 0, 'meta': {'input_mo"
+        },
+        {
+          "check": "the next turn starts at once (generation stopped)",
+          "ok": true,
+          "detail": "0.311279296875"
+        }
+      ],
+      "info": {
+        "spoken": "One. Two. Three. Four.",
+        "status": "INTERRUPTED",
+        "tail": [
+          "turn_committed"
+        ],
+        "next_turn_s": 0.31
+      }
+    },
+    {
+      "name": "conversation: oversized message condensed",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 4.63,
+      "error": null,
+      "checks": [
+        {
+          "check": "oversized message was condensed for the prompt",
+          "ok": true,
+          "detail": "{'prompt_text': 'Please keep every answer polite, short, clear, and jargon-free.\\n\\nPlease keep every answer polite, short, clear, and jargon-free.\\n\\nKeep answers polite, short, clear, and jargon-free.\\n\\nCode word: PELICAN.\\n\\nPlease keep every answer polite, short, and clear, avoiding jargon.\\n\\nPlease keep every answer polite, short, clear, and jargon-free.\\n\\nKeep answers polite, short, clear"
+        },
+        {
+          "check": "history keeps the original text",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "check": "the answer survives condensing (PELICAN)",
+          "ok": true,
+          "detail": "The code word is PELICAN."
+        }
+      ],
+      "info": {
+        "reply": "The code word is PELICAN.",
+        "seconds": 4.6,
+        "condensed": {
+          "from_tokens": 8871,
+          "to_tokens": 103,
+          "rounds": 1,
+          "mode": "input",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "conversation: timeline is complete",
+      "group": "conversation",
+      "status": "pass",
+      "seconds": 0.01,
+      "error": null,
+      "checks": [
+        {
+          "check": "seq is gapless",
+          "ok": true,
+          "detail": "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]"
+        },
+        {
+          "check": "every kind recorded",
+          "ok": true,
+          "detail": "['DOCUMENT', 'NOTICE', 'PERCEPTION', 'REPLY', 'TOOL_CALL', 'TOOL_RESULT', 'UTTERANCE']"
+        },
+        {
+          "check": "no reply left pending",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "info": {
+        "last_seq": 23,
+        "kinds": [
+          "DOCUMENT",
+          "NOTICE",
+          "PERCEPTION",
+          "REPLY",
+          "TOOL_CALL",
+          "TOOL_RESULT",
+          "UTTERANCE"
+        ],
+        "telemetry": {
+          "n_ctx": 8192,
+          "pinned_tokens": 1010,
+          "context_bank_tokens": 0,
+          "history_tokens": 825,
+          "total_prompt_tokens": 1837,
+          "safe_max_new_tokens": 256,
+          "messages_kept": 20,
+          "messages_dropped": 0,
+          "recalled": 0
+        }
+      }
+    },
+    {
+      "name": "broker console never cleared",
+      "group": "tools",
+      "status": "pass",
+      "seconds": 0,
+      "error": null,
+      "checks": [
+        {
+          "check": "no clear-screen codes in broker.log",
+          "ok": true,
+          "detail": "0 screen clears (os.system('clear') in function_inference)"
+        }
+      ],
+      "info": {}
+    }
+  ]
+}

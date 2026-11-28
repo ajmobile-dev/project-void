@@ -520,6 +520,126 @@ def t_slot_map(run, check, info):
     check(f"id_slot 3 on a {total}-slot server works", r.status_code == 200, f"HTTP {r.status_code}: {r.text[:200]}")
 
 
+# --------------------------------------------------------------------------- conversation service
+# custom_libs/conversation, registered by gemma-server.start as PYRO:conversation in the same daemon.
+
+def conv(run):
+    p = Pyro5.api.Proxy(run.uri.replace(run.uri.split(":")[1].split("@")[0], "conversation", 1))
+    p._pyroTimeout = 900
+    return p
+
+
+def say(run, sid, text, **opts):
+    t = time.time()
+    events = list(conv(run).submit_text(sid, text, "Andy", opts or None))
+    end = events[-1]
+    return end, events, time.time() - t
+
+
+def t_conv_open(run, check, info):
+    c = conv(run)
+    a = c.open_session("default", "harness")
+    b = c.open_session("default", "harness")
+    other = c.open_session("default", "harness-2")
+    run.sid = a["session_id"]
+    info.update(first=a, again=b)
+    check("new session", not a["resumed"])
+    check("same device resumes the same session (D1)", b["resumed"] and b["session_id"] == a["session_id"])
+    check("another device gets its own session", other["session_id"] != a["session_id"])
+    c.close_session(other["session_id"])
+
+
+def t_conv_memory(run, check, info):
+    end1, _, s1 = say(run, run.sid, "Hi! My name is Andy and my favourite colour is teal.")
+    end2, ev, s2 = say(run, run.sid, "What is my favourite colour? Answer in a few words.")
+    info.update(reply1=preview(end1.get("text")), reply2=preview(end2.get("text")), seconds=[round(s1, 2), round(s2, 2)],
+                sentences=sum(e["type"] == "sentence" for e in ev))
+    check("turns commit", end1["type"] == end2["type"] == "turn_committed", end2)
+    check("remembers the earlier turn (teal)", "teal" in end2.get("text", "").lower(), end2.get("text"))
+
+
+def t_conv_system_event(run, check, info):
+    c = conv(run)
+    c.add_event(run.sid, "NOTICE", "SYSTEM", "system", "The front door just opened.")
+    end, _, secs = say(run, run.sid, "Did anything just happen in the house? One sentence.")
+    info.update(reply=preview(end.get("text")), seconds=round(secs, 2))
+    check("aware of the system event (door)", "door" in end.get("text", "").lower(), end.get("text"))
+
+
+def t_conv_video(run, check, info):
+    c = conv(run)
+    out = c.submit_video(run.sid, mjpeg_clip(), {"present": ["Andy"]})
+    info["perception"] = preview((out.get("entry") or {}).get("text"))
+    check("perception entry written", out.get("entry") and out["entry"]["kind"] == "PERCEPTION", out)
+    end, _, _ = say(run, run.sid, "What did the camera just show? One sentence.")
+    info["reply"] = preview(end.get("text"))
+    low = end.get("text", "").lower()
+    check("the next turn knows what the camera saw", "red" in low or "ball" in low or "circle" in low, end.get("text"))
+
+
+def t_conv_document(run, check, info):
+    c = conv(run)
+    out = c.submit_document(run.sid, "house-notes.txt", "The guest wifi password is ORANGE-12.")
+    check("document accepted into the Context Bank", out["accepted"], out)
+    end, _, _ = say(run, run.sid, "What is the guest wifi password from my notes? Reply with the password only.")
+    info["reply"] = preview(end.get("text"))
+    check("answers from the document", any(w in end.get("text", "").upper() for w in ("ORANGE-12", "ORANGE 12", "ORANGE-TWELVE")), end.get("text"))
+    run.proxy().clear_context_bank()
+
+
+def t_conv_tool(run, check, info):
+    out = conv(run).submit_tool_request(run.sid, "What time is it right now?")
+    kinds = [e["kind"] for e in out["entries"]]
+    info.update(kinds=kinds, response=preview(out["response"]))
+    check("tool call and result recorded", "TOOL_CALL" in kinds and "TOOL_RESULT" in kinds, kinds)
+    check("spoken response", out["response"].strip(), out)
+
+
+def t_conv_interrupt(run, check, info):
+    c = conv(run)
+    it = c.submit_text(run.sid, "Count slowly from one to sixty in words, one number per sentence.", "Andy")
+    turn_id, spoken = None, ""
+    for e in it:
+        if e["type"] == "turn_started":
+            turn_id = e["turn_id"]
+        if e["type"] == "sentence":
+            spoken = e["text"]
+            break
+    t = time.time()
+    entry = c.interrupt(run.sid, turn_id, spoken)["entry"]
+    rest = list(it)
+    info.update(spoken=spoken, status=entry["status"], tail=[e["type"] for e in rest])
+    check("reply kept as INTERRUPTED with only the spoken text", entry["status"] == "INTERRUPTED" and entry["text"] == spoken.strip(), entry)
+    end, _, secs = say(run, run.sid, "Sorry to cut you off. Just say OK.")
+    info["next_turn_s"] = round(secs, 2)
+    check("the next turn starts at once (generation stopped)", end["type"] == "turn_committed" and time.time() - t < 20, secs)
+
+
+def t_conv_condense(run, check, info):
+    filler = "Please keep every answer polite, short and clear, and avoid jargon whenever you can. " * 260
+    big = f"{filler}\nIMPORTANT: the code word for today is PELICAN.\n{filler}\nWhat is the code word for today? Reply with the code word only."
+    end, _, secs = say(run, run.sid, big)
+    hist = conv(run).get_history(run.sid, 0, 500)
+    utt = [h for h in hist if h["kind"] == "UTTERANCE"][-1]
+    info.update(reply=preview(end.get("text")), seconds=round(secs, 1), condensed=utt["meta"].get("condensed"))
+    check("oversized message was condensed for the prompt", utt["meta"].get("condensed"), utt["meta"])
+    check("history keeps the original text", utt["text"] == big.strip())
+    check("the answer survives condensing (PELICAN)", "PELICAN" in end.get("text", "").upper(), end.get("text"))
+
+
+def t_conv_history(run, check, info):
+    c = conv(run)
+    st = c.get_session_status(run.sid)
+    hist = c.get_history(run.sid, 0, 500)
+    seqs = [h["seq"] for h in hist]
+    kinds = sorted({h["kind"] for h in hist})
+    info.update(last_seq=st["last_seq"], kinds=kinds, telemetry=st["token_telemetry"])
+    check("seq is gapless", seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs)
+    check("every kind recorded", {"UTTERANCE", "REPLY", "NOTICE", "PERCEPTION", "DOCUMENT", "TOOL_CALL", "TOOL_RESULT"} <= set(kinds), kinds)
+    check("no reply left pending", all(h["status"] != "PENDING" for h in hist))
+    c.close_session(run.sid)
+
+
 CASES = [
     Case("server: props, slots, modalities", "setup", t_server_props),
     Case("count_text_tokens / configure_token_budget", "budget", t_budget_and_tokens),
@@ -553,6 +673,15 @@ CASES = [
     Case("vision frames pruned in history", "budget", t_vision_pruning),
     Case("three concurrent clients", "load", t_concurrency),
     Case("documented slot_map on this server", "config", t_slot_map),
+    Case("conversation: open / resume per device", "conversation", t_conv_open),
+    Case("conversation: remembers earlier turns", "conversation", t_conv_memory),
+    Case("conversation: aware of a system event", "conversation", t_conv_system_event),
+    Case("conversation: camera perception in history", "conversation", t_conv_video),
+    Case("conversation: document via Context Bank", "conversation", t_conv_document),
+    Case("conversation: tool request recorded", "conversation", t_conv_tool),
+    Case("conversation: barge-in interrupt", "conversation", t_conv_interrupt),
+    Case("conversation: oversized message condensed", "conversation", t_conv_condense),
+    Case("conversation: timeline is complete", "conversation", t_conv_history),
 ]
 
 
@@ -561,7 +690,9 @@ CASES = [
 def start_broker(args, tmp: Path, log_path: Path):
     cfg = tmp / "harness-config.json"
     cfg.write_text(json.dumps({"instruction_path": str(PERSONA), "llama_server_url": args.llama_url,
-                               "port": args.port, "server_name": args.name}))
+                               "port": args.port, "server_name": args.name,
+                               "conversation_dir": str(tmp / "conversations"),
+                               "conversation": {"assistant_name": "Void", "user_name": "Andy"}}))
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(REPO / "custom_libs"), str(REPO / "ai_function_lib"), env.get("PYTHONPATH", "")])
     env["PYTHONUNBUFFERED"] = "1"

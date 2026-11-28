@@ -38,8 +38,31 @@ for init_prompt in init_prompts:
 
 daemon = Pyro5.api.Daemon(host="0.0.0.0", port=_config.port)
 daemon.register(obj_or_class=model, objectId=_config.server_name)
+
+# Conversation service (custom_libs/conversation): server-side chat sessions in the same daemon, so a
+# session calls Gemma4Server in-process. Optional init-config keys:
+#   "conversation": {SessionConfig defaults, e.g. "assistant_name", "max_new_tokens", "facts": [...]},
+#   "conversation_dir": "/path/for/session/logs", "embed_url": "http://host:port" (memory search)
+# $VOID_DATA_DIR and $VOID_EMBED_URL work too.
+from pathlib import Path as _Path
+from conversation.service import create_service
+
+_repo = _Path(__file__).resolve().parent.parent
+conversation = create_service(
+    model,
+    data_dir=_config.extra.get("conversation_dir"),
+    default_instruction_path=_config.instruction_path,
+    persona_dir=str(_repo / "configs" / "personas"),
+    defaults=_config.extra.get("conversation") or {},
+    embed_url=_config.extra.get("embed_url") or os.environ.get("VOID_EMBED_URL"),
+    embed_model=_config.extra.get("embed_model", "embedding"),
+)
+daemon.register(obj_or_class=conversation, objectId="conversation")
+
 # Pyro object names are case-sensitive: lowercase only the host name.
-print(f"startup complete: PYRO:{_config.server_name}@{socket.gethostname().lower()}:{_config.port}")
+_host = socket.gethostname().lower()
+print(f"conversation service: PYRO:conversation@{_host}:{_config.port}")
+print(f"startup complete: PYRO:{_config.server_name}@{_host}:{_config.port}")
 printTotalRuntime(start_time)
 print(f"kill -9 {os.getpid()}")
 daemon.requestLoop()
