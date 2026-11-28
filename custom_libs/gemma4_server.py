@@ -32,6 +32,7 @@ import argparse
 import atexit
 import base64
 import faulthandler
+import functools
 import hashlib
 import importlib.util
 import inspect
@@ -358,10 +359,66 @@ class MediaServer:
 
 
 # =============================================================================
+# Pyro5-safe errors
+# =============================================================================
+# Pyro5's serpent serializer can only send Python's built-in exception classes. Any other
+# exception (LlamaServerError, PIL.UnidentifiedImageError, json.JSONDecodeError, ...) would reach
+# the client as "SerializeError: unsupported serialized class". The exposed methods therefore
+# re-raise those as RuntimeError("TypeName: message"). Names and signatures are unchanged.
+
+def _pyro_safe_exception(e: Exception) -> Exception:
+    if type(e).__module__ == "builtins":
+        return e
+    return RuntimeError(f"{type(e).__name__}: {e}")
+
+
+def _pyro_safe_iter(it):
+    try:
+        yield from it
+    except Exception as e:
+        safe = _pyro_safe_exception(e)
+        if safe is e:
+            raise
+        raise safe from e
+
+
+def _pyro_safe(func):
+    if inspect.isgeneratorfunction(func):
+        @functools.wraps(func)
+        def gen_wrapper(*a, **kw):
+            yield from _pyro_safe_iter(func(*a, **kw))
+        return gen_wrapper
+
+    @functools.wraps(func)
+    def wrapper(*a, **kw):
+        try:
+            result = func(*a, **kw)
+        except Exception as e:
+            safe = _pyro_safe_exception(e)
+            if safe is e:
+                raise
+            raise safe from e
+        # e.g. emote_inference(stream=True) returns llama-server's chunk iterator
+        if inspect.isgenerator(result):
+            return _pyro_safe_iter(result)
+        return result
+    return wrapper
+
+
+def _pyro_safe_methods(cls):
+    """Wraps every public method of cls with _pyro_safe (static methods are left alone)."""
+    for name, attr in list(vars(cls).items()):
+        if not name.startswith("_") and inspect.isfunction(attr):
+            setattr(cls, name, _pyro_safe(attr))
+    return cls
+
+
+# =============================================================================
 # Gemma4Server  (same Pyro5 API as the hardware-specific variants)
 # =============================================================================
 
 @Pyro5.api.expose
+@_pyro_safe_methods
 class Gemma4Server:
     TARGET_STOPS = [
         "User:",
@@ -386,6 +443,24 @@ class Gemma4Server:
     # Default sampling shared by the conversational endpoints
     _CHAT_PENALTIES = {"repeat_penalty": 1.15, "frequency_penalty": 0.3, "presence_penalty": 0.3}
     _NO_PENALTIES = {"repeat_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0}
+    # Image, video and audio questions: describing frames repeats words by nature, and the chat
+    # penalties pushed E2B off the answer (motion seen in 2 of 6 runs with them, 4 of 6 without).
+    _MEDIA_PENALTIES = _NO_PENALTIES
+
+    _EMOTE_FIELD_NOTE = (
+        'Reply with JSON only: {"emotion": the emotion your reply expresses, one of angry, disgust, '
+        'fear, happy, neutral, sad; "statement": what you say to the user}.'
+    )
+
+    @staticmethod
+    def _with_developer_note(messages: list[dict[str, Any]], note: str) -> list[dict[str, Any]]:
+        """Appends note to the leading developer/system message (or adds one), without mutating messages."""
+        out = [dict(m) for m in messages]
+        if out and out[0].get("role") in ("developer", "system") and isinstance(out[0].get("content"), str):
+            out[0]["content"] = f"{out[0]['content']}\n\n{note}"
+        else:
+            out.insert(0, {"role": "developer", "content": note})
+        return out
 
     @staticmethod
     def system_instruction(instructions) -> list[dict]:
@@ -565,6 +640,11 @@ class Gemma4Server:
         for k, v in sampling.items():
             if v is not None:
                 payload[k] = v
+        if payload.get("response_format"):
+            # Gemma 4 opens its thinking channel under a JSON grammar even with
+            # enable_thinking=False, then runs out of tokens with empty content
+            # (8 of 10 emote calls on 2026-11-28). A zero thinking budget keeps it out.
+            payload.setdefault("thinking_budget_tokens", 0)
         slot = self.slot_map.get(slot_key) if slot_key else None
         if slot is not None:
             payload["id_slot"] = int(slot)
@@ -1021,6 +1101,8 @@ class Gemma4Server:
             budgeted_messages, safe_max_tokens, _ = self.prepare_budgeted_payload(
                 messages=messages, requested_max_new_tokens=max_new_tokens,
             )
+            # The grammar alone doesn't tell the model what the fields mean: describe them.
+            budgeted_messages = self._with_developer_note(budgeted_messages, self._EMOTE_FIELD_NOTE)
             payload = self._chat_payload(
                 budgeted_messages,
                 safe_max_tokens,
@@ -1249,7 +1331,7 @@ class Gemma4Server:
                 512,
                 slot_key="vision",
                 temperature=0.25,
-                **self._CHAT_PENALTIES,
+                **self._MEDIA_PENALTIES,
             )
             return self._complete(payload)
 
@@ -1286,7 +1368,7 @@ class Gemma4Server:
             )
             req = self._chat_payload(
                 budgeted_messages, safe_max_tokens, slot_key="vision",
-                temperature=0.2, **self._CHAT_PENALTIES,
+                temperature=0.2, **self._MEDIA_PENALTIES,
             )
             response = self._complete(req)
 
@@ -1332,7 +1414,7 @@ class Gemma4Server:
             max_tokens = getattr(self, "max_output_tokens", 128)
             req = self._chat_payload(
                 [{"role": "user", "content": content_payload}], max_tokens, slot_key="vision",
-                temperature=0.2, **self._CHAT_PENALTIES,
+                temperature=0.2, **self._MEDIA_PENALTIES,
             )
             response = self._complete(req)
 
@@ -1383,7 +1465,7 @@ class Gemma4Server:
             ]
             payload = self._chat_payload(
                 instruction_messages, max_new_tokens, slot_key="audio",
-                temperature=temperature, **self._CHAT_PENALTIES,
+                temperature=temperature, **self._MEDIA_PENALTIES,
             )
             return self._complete(payload)
 
@@ -1592,7 +1674,23 @@ class Gemma4Server:
             **self._NO_PENALTIES,
         )
         raw_decision = self.get_text_content(self._complete(payload))
-        return json.loads(raw_decision), raw_decision
+        try:
+            decision = json.loads(raw_decision)
+            if not isinstance(decision, dict):
+                raise ValueError(f"router returned {type(decision).__name__}, not an object")
+        except ValueError as e:  # json.JSONDecodeError is a ValueError
+            # Never fail the user's turn on a bad routing pass: answer without a tool instead.
+            print(f"[FUNCTION_INFERENCE WARNING] unusable router output ({e}): {raw_decision[:200]!r}", flush=True)
+            decision = {"call_function": False, "function_name": "none", "arguments": {}}
+        return decision, raw_decision
+
+    def _direct_reply(self, decision: dict, messages, max_new_tokens: int, debug: bool) -> str:
+        """The router's direct_reply, or a normal chat reply when the router left it out."""
+        reply = decision.get("direct_reply")
+        if isinstance(reply, str) and reply.strip():
+            return reply.strip()
+        response = self.inference_and_get_response_object(messages, max_new_tokens=max_new_tokens, debug=debug)
+        return self.get_text_content(response)
 
     @staticmethod
     def _execute_tool(callables: dict, target_fn_name: str, raw_args: dict, lib_dir: str):
@@ -1656,7 +1754,7 @@ class Gemma4Server:
                     "function_name": None,
                     "arguments": {},
                     "result": None,
-                    "response": decision.get("direct_reply", raw_decision),
+                    "response": self._direct_reply(decision, normalized_messages, max_new_tokens, debug),
                 }
 
             target_fn_name = decision["function_name"]
@@ -1679,8 +1777,6 @@ class Gemma4Server:
                 max_new_tokens=max_new_tokens,
                 debug=debug,
             )
-
-            clear_console()
 
             return {
                 "called": True,
@@ -1769,12 +1865,14 @@ class Gemma4Server:
                 router_messages, registry["canonical_names"], registry["all_arg_properties"],
                 max_new_tokens, temperature, apply_vision_pruning=False,
             )
-            printTotalRuntime(_i, "function_inference [router pass]")
+            if debug:
+                printTotalRuntime(_i, "multi_inference [router pass]")
 
             if not decision.get("call_function") or decision.get("function_name") == "none":
                 return {
                     "choices": [
-                        {"message": {"role": "assistant", "content": decision.get("direct_reply", raw_decision)}}
+                        {"message": {"role": "assistant",
+                                     "content": self._direct_reply(decision, normalized_messages, max_new_tokens, debug)}}
                     ]
                 }
 
@@ -1791,7 +1889,7 @@ class Gemma4Server:
             return response["choices"][0]["message"]
 
         except Exception as e:
-            print(f"\n[SERVER ERROR in function_inference]: {type(e).__name__}: {e}", flush=True)
+            print(f"\n[SERVER ERROR in multi_inference]: {type(e).__name__}: {e}", flush=True)
             traceback.print_exc()
             raise e
 
