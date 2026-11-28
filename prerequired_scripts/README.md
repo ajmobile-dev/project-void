@@ -20,6 +20,15 @@ transformers, speech (RealtimeSTT, Pocket-TTS, XTTS, Whisper, speaker ID), visio
 insightface, face_recognition), UI (PyQt6, PySide6, OpenGL, imgui) and documents. Each run finishes by importing
 every module the code uses and listing anything missing.
 
+## macOS: /python
+
+The repo on the Mac is the python user's home, `/Users/python`. The disk root on macOS is read-only, so
+`mkdir /python` fails even with sudo. `setup-prereqs-apple.sh` adds `python<TAB>Users/python` to
+`/etc/synthetic.conf` instead (sudo asks for the password once; SIP stays on) and asks macOS to create the link
+at once; otherwise it appears after the next reboot. Run the script in Terminal on the Mac, not over ssh, so sudo
+can ask. It also reuses an existing Homebrew, Xcode command-line tools and Python 3.12, and lists only the shell
+setup lines your login files lack.
+
 ## EC2 G series: the order
 
 1. `bin/setup1-sysreqs.sh` (Sam's, root): Fedora update, base packages, repo in `/python`. Reboot.
@@ -62,6 +71,7 @@ and `delores-gpu-check` loads and verifies the driver on whichever instance boot
 | `WITH_STABLE_AUDIO=1` | Clone and install Stability-AI/stable-audio-3 (not on PyPI) |
 | `CUDA_ARCH='75;86;89;120'`, `ALLOW_NO_GPU=1` | NVIDIA: GPU architectures to build for; image builds without a GPU |
 | `PORTABLE=1` | CPU: build llama.cpp for every x86-64 CPU instead of this one |
+| `LINK_PYTHON=0` | Apple: don't create the `/python` link to `/Users/python` |
 | `TARGET=apple\|nvidia\|cpu`, `DRY_RUN=1` | `setup-prereqs.sh`: force a target, or only print which script it would run |
 
 ## Models

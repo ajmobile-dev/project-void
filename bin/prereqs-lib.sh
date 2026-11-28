@@ -66,6 +66,10 @@ ensure_venv() {
         say "FRESH=1: removing $VENV"
         rm -rf "${VENV:?}"
     fi
+    if [[ -L "$VENV" && ! -e "$VENV" ]]; then  # a link to a deleted venv (the Mac's old .venv -> _venv3.12)
+        note "$VENV is a broken link to $(readlink "$VENV"); replacing it with a real venv"
+        rm -f "$VENV"
+    fi
     if [[ ! -x "$VENV/bin/python" ]]; then
         say "Creating the venv $VENV ($("$PYTHON" -V 2>&1))"
         "$PYTHON" -m venv "$VENV"
