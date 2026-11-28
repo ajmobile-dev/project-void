@@ -1,0 +1,10 @@
+#!/bin/bash
+
+set -e
+
+agy mcp add python-workspace /python/.venv/bin/python /python/bin/void_mcp_server.py -- --transport stdio
+
+VOID_MCP_HOST="0.0.0.0"
+VOID_PUBLIC_HOST="$HOSTNAME"
+/python/.venv/bin/python /python/bin/void_mcp_server.py
+

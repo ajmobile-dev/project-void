@@ -53,3 +53,5 @@ venv/
 .vscode/
 # Pegasus runtime data when PEGASUS_DATA_ROOT points inside the checkout
 data/
+._bin/
+.gemini/
