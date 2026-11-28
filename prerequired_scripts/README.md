@@ -90,7 +90,7 @@ python3 /python/bin/fetch_core_models.py --download
 The CodeGemma repos are gated: run `hf auth login` and accept the licence on the model page first. After adding
 models, `--update-list` rewrites `core_models.list` from the disk.
 
-## How the package set was checked (2026-11-27)
+## How the package set was checked (2026-11-27 and 28)
 
 * **Resolution on all three platforms:** each full package set resolves together in one pass.
   * NVIDIA Linux: 346 packages (pip, Python 3.12).
@@ -106,4 +106,11 @@ models, `--update-list` rewrites `core_models.list` from the disk.
 * **Two bugs that run found, now fixed:**
   * dlib builds CUDA code whenever it finds a CUDA toolkit, even with no GPU. Each installer now sets `DLIB_USE_CUDA`.
   * Installing the layers in separate pip calls let `coqui-tts` pull in protobuf 7, which broke `grpcio-status`. All layers now resolve in one pip call.
-* **Not run:** the NVIDIA and Apple scripts. They need that hardware, so treat their first run there as the real test.
+* **Full run on the MacBook Pro** (2026-11-28; M1 Pro, macOS 27.2.1): `bin/setup-prereqs.sh` picked the Apple script and finished in about 8 minutes.
+  * `/etc/synthetic.conf` gave `/python` → `/Users/python` at once, with no reboot.
+  * It replaced the old `.venv` link to a deleted venv with a new Python 3.12.16 venv.
+  * All 102 required modules import, torch 2.15.0 runs on `mps`, and face_recognition works (dlib without CUDA).
+  * llama-cpp-python is built with Metal; llama-server comes from Homebrew.
+  * `pip check` reports only `ggml`, as on zeus.
+  * The `objc: Class ... is implemented in both` warnings are harmless: opencv and av each bundle ffmpeg's libavdevice, and glfw and imgui-bundle each bundle GLFW.
+* **Not run:** the NVIDIA script. It needs that hardware, so treat its first run on an EC2 G instance as the real test.
