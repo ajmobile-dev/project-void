@@ -1,0 +1,147 @@
+ #!/bin/bash
+
+
+
+[[ -z ${PGDATA} || -z ${PG_CONFIG} ]] && echo "Both PGDATA & PG_CONFIG environment variables need to be set." && exit -1;
+
+
+source /etc/profile.d/ajmobile_env.sh
+source /python/.venv/bin/activate
+_distro="$(/_bin/@distro)"
+
+if [[ "${_distro}" == "fedora" ]]
+then
+	dnf -y install openldap-devel libicu-devel llvm-devel clang perl-devel perl-ExtUtils-MakeMaker  readline-devel zlib-devel openssl-devel libxml2-devel libxslt-devel pam-devel python3-devel systemd-devel perl-FindBin perl-core
+	dnf install -y make gcc zlib-devel libicu-devel openssl-devel pam-devel libxml2-devel libxslt-devel readline-devel
+	
+elif [[ "${_distro}" = "ubuntu" ]]
+then
+	apt -y update && apt install -y build-essential libreadline-dev zlib1g-dev bison flex libssl-dev libicu-dev pkg-config
+	
+else
+	exit 1;
+fi
+
+
+
+
+cd;
+
+rev="${@}"
+psql_src_dir="${rev,,}"
+build_dir_root="/python/postgres"
+build_dir="${build_dir_root}/builds"
+basedir="${build_dir}/${psql_src_dir}"
+plsh_dir="${basedir}/plsh"
+pljava_dir="${basedir}/pljava"
+pgvector_dir="${basedir}/pgvector"
+_sql_script=/python/sql.scripts/root.sql
+_distro="$(/_bin/@distro)"
+
+clear;
+
+
+
+
+/_bin/disable.postgres
+echo "`rm -rvf ${build_dir} | wc -l` files removed from ${build_dir}"
+echo "`rm -rvf ${PGINSTALL_DIR} | wc -l` files removed from ${PGINSTALL_DIR}"
+echo "`rm -rvf ${PGDATA} | wc -l` files removed from ${PGDATA}"
+
+
+
+
+mkdir -pv ${build_dir}
+cd ${build_dir}
+
+
+git clone --branch ${rev} https://github.com/postgres/postgres.git ${basedir} && \
+git clone https://github.com/pgvector/pgvector.git ${pgvector_dir} && \
+git clone https://github.com/petere/plsh.git ${plsh_dir} && \
+
+
+cd ${basedir} && \
+echo "make clean all ..." && \
+make -j`nproc` clean all &> /dev/null  && \
+echo "rooted"
+grep -r "if (geteuid() == 0)"  2>1 | cut -d: -f1 | sort -u | xargs -r sed -i "/if (geteuid() == 0)/,/}/d"
+echo "rooted" 
+
+
+#export PYTHON="$(find /usr/* -type f -name 'python3.12')"
+
+_configure_opts=;
+_uname="`uname -r | grep  -o 'fc.*x86_64'`";
+
+
+if [ "${_distro}" == "openwrt" ]
+then
+	_configure_opts="--without-icu --without-readline --without-zlib";
+else
+	_configure_opts="--with-python";
+fi
+clear
+echo "./configure --prefix=${PGINSTALL_DIR} ${_configure_opts}..." && \
+
+./configure --prefix=${PGINSTALL_DIR} ${_configure_opts}   && \
+echo "running make -j`nproc`..." && \
+make -j`nproc` &>/dev/null && \
+echo -e "timezone = 'America/New_York'\nlisten_addresses = '*'\nport = 5432\npljava.libjvm_location = '$JAVA_HOME/lib/server/libjvm.so'\npljava.vmoptions = '-Djava.security.manager=disallow'\npljava.allow_unenforced = 'java'" > "`find -type f -name postgresql.conf.sample`" && \
+sed "s,127.0.0.1/32,0.0.0.0/0,g;s,::1/128,::0/0,g" -i "`find -type f -name pg_hba.conf.sample`" && \
+make install prefix=${PGINSTALL_DIR} && \
+
+clear;
+
+ln -svfn ${PGINSTALL_DIR}/bin/* /usr/bin/
+sleep 5
+
+
+cd ${pgvector_dir} && \
+echo "building pgvector..." && \
+make -j`nproc` && \
+make install && \
+
+sleep 10 && \
+
+cd ${plsh_dir} && \
+echo "building plsh..." && \
+make -j`nproc` && \
+make install && \
+
+build_pljava(){
+	sleep 10 && \
+	git clone https://github.com/tada/pljava.git ${pljava_dir} && \
+	cd ${pljava_dir} && \
+	echo "building pljava..." && \
+	mvn -e -X -Dmaven.test.skip=true clean install && \
+	${JAVA_HOME}/bin/java -jar $(find -type f -name '*.jar' | grep "pljava-pg[[:digit:]]\{1,\}\.jar$" )
+}
+
+
+cd ${basedir} && \
+
+
+postgres --version && \
+sleep 10 && \
+mkdir -pv ${PGDATA} && \
+sleep 10 && \
+init.postgres && \
+echo "init.postgres" && \
+sleep 10 && \
+echo -e "listen_addresses = '*'\nport = 5432\npljava.libjvm_location = '$JAVA_HOME/lib/server/libjvm.so'\npljava.vmoptions = '-Djava.security.manager=disallow'\npljava.allow_unenforced = 'java'\nshared_buffers = 16GB\nwork_mem = 16GB\nmaintenance_work_mem = 1GB" >  ${PGDATA}/postgresql.conf && \
+sed "s,127.0.0.1/32,0.0.0.0/0,g;s,::1/128,::0/0,g" -i ${PGDATA}/pg_hba.conf && \
+
+
+
+pg_ctl -D ${PGDATA} start && \
+sleep 5 && \
+psql -d postgres -f /python/sql.scripts/init-void-db.sql && \
+psql -d void -f /python/sql.scripts/create-void-schema.sql && \
+psql -c 'SHOW shared_buffers;' && \
+psql -c 'SHOW work_mem;' && \
+psql -c 'SHOW maintenance_work_mem;' && \
+pg_ctl -D ${PGDATA} stop && \
+sleep 5 && \
+echo "completed." && \
+echo "enabling postgres..." && \
+/_bin/enable.postgres
