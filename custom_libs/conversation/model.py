@@ -8,6 +8,7 @@ store, and later into PostgreSQL (custom_libs/conversation/schema.sql maps every
 
 from __future__ import annotations
 
+import copy
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
@@ -154,9 +155,16 @@ class SessionConfig:
     media_history_frames: int = 0                   # raw frames kept in history (0 = text descriptions only)
     max_video_frames: int = 8
     perception_prompt: str = (
-        "Describe briefly what you see in these camera frames, in order, oldest first: "
-        "who is there and what changed. One or two sentences."
+        "Describe briefly what you see in these camera frames, in order, oldest first: who is there and "
+        "what they are doing. One or two sentences."
     )
+    # A clip arrives every few seconds. All descriptions are stored, but only the newest few per camera go into
+    # the prompt, so they can't push the dialogue out. (Asking the model whether anything changed does not
+    # work: E4B answered "no change" to a red circle becoming a blue square, 3 of 3, 2026-11-29.)
+    camera_entries_in_prompt: int = 3
+    # Descriptions that are just one of these are not recorded.
+    perception_ignore: list = field(default_factory=lambda: ["no change", "no output generated"])
+    media_context_fraction: float = 0.5             # camera frames may take at most this share of the context
     # Oversized text is streamlined by the model, map-reduce (condense.py). Fractions of the context; 0 = off.
     condense_input_fraction: float = 0.5        # a new message bigger than this is condensed for the prompt
     condense_persona_fraction: float = 0.35     # instructions bigger than this are condensed once, then cached
@@ -180,6 +188,29 @@ class SessionConfig:
             if k in d and v is not None:
                 d[k] = v
         return SessionConfig.from_dict(d)
+
+
+def embedded_traits(instructions: Any) -> Optional[dict]:
+    """The persona's own trait values: the first nested dict called "traits" in its JSON
+    (personality.adopt.traits in the project's personas), or None. Not a copy."""
+    if isinstance(instructions, dict):
+        if isinstance(instructions.get("traits"), dict):
+            return instructions["traits"]
+        for v in instructions.values():
+            found = embedded_traits(v)
+            if found is not None:
+                return found
+    return None
+
+
+def with_traits(instructions: Any, traits: dict) -> Any:
+    """A copy of the persona with its own trait values replaced."""
+    out = copy.deepcopy(instructions)
+    target = embedded_traits(out)
+    if target is not None:
+        target.clear()
+        target.update(traits)
+    return out
 
 
 # =============================================================================

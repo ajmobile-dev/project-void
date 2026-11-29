@@ -13,9 +13,11 @@ Guide: custom_libs/conversation/README.md.
     gateway.py     IInferenceGateway, and GemmaGateway over a live Gemma4Server
     embeddings.py  memory search: IEmbedder, IVectorIndex, background indexer, recall
     media.py       video/image/audio -> content parts
+    condense.py    oversized input streamlined by the model, with every rewrite checked
+    client.py      ConversationClient for UIs: sentences, video, documents, persona sync
     service.py     ConversationService (Pyro5 objectId "conversation") and create_service()
 
-Only service.py imports Pyro5. Nothing here imports gemma4_server or the UI.
+Only service.py and client.py import Pyro5. Nothing here imports gemma4_server or the UI.
 """
 
 from .model import (ConversationError, EntryKind, EntryStatus, Modality, SessionConfig, SessionRecord,

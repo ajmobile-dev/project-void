@@ -34,12 +34,21 @@ and fed back into every inference. Built 2026-11-28 by Luther from Jules's agree
     deadline.
   - *Perceiving:* one camera or image description at a time. Extra video is dropped, not queued.
   Neither lane blocks the other.
-- **Oversized input is condensed** (`condense.py`):
-  - a message bigger than half the context, or a persona bigger than 35% of it, is streamlined by the model,
-    map-reduce style;
-  - it keeps every instruction and its intended effect;
+- **Oversized input is condensed** (`condense.py`), map-reduce style, when a message is bigger than half the context
+  or a persona bigger than 35% of it:
+  - the first and last paragraphs of a message stay word for word (the request is usually there);
+  - a rewrite is accepted only if every number, quoted string, link and code-like name survives; otherwise the piece
+    is split, retried, and finally kept as written;
   - the timeline keeps the original, and a condensed persona is cached so the cache prefix stays stable.
-  - Live: 8,871 tokens became 102, and the answer survived.
+  - Measured on E4B, 2026-11-29: 30 distinct rules, 3,061 tokens to 800-940, 30 of 30 rules kept and the right answer
+    in 5 of 5 runs, about 22 s. With 24 rules that contain no numbers: 23 of 24 kept. **It can still lose a rule that
+    has no number or name to check.** The first version (41d1382) kept 19 of 30 and lost the question.
+- **Camera:** every clip is described and stored, but only the newest 3 descriptions per camera go into the prompt, and
+  frames take at most half the context. `Gemma4Server` budgets 1,024 tokens per image, so 8 frames on an 8,192 context
+  would drop the whole history and leave 16 tokens for the answer.
+- **Persona and traits:** the persona JSON is the source of truth. `set_traits` changes the values inside the persona (one
+  set of numbers) and records what moved; `set_instructions` replaces the persona. `open_session` options also apply
+  when a session is resumed.
 - **Crash-safe and restart-safe:**
   - an append-only, fsynced JSONL log per session in `/python/data/conversations/` (`$VOID_DATA_DIR`, or
     `conversation_dir` in the init config);
@@ -50,23 +59,20 @@ and fed back into every inference. Built 2026-11-28 by Luther from Jules's agree
 ## Using it from a client
 
 The broker (`bin/gemma-server.start`) registers it as `PYRO:conversation@<broker>:<port>` next to `Gemma4Server`.
+Use `client.py`, as `bin/v6_delores_ui.py` does. It works with Pyro5's serpent and marshal serializers (v6 uses marshal).
 
 ```python
-import Pyro5.api
+from conversation.client import ConversationClient, conversation_uri
 
-conv = Pyro5.api.Proxy("PYRO:conversation@zeus:3080")
-sid = conv.open_session("default", "thinkpad-v6")["session_id"]      # same device -> same session (resumed)
-
-conv.add_event(sid, "NOTICE", "SYSTEM", "system", "The front door opened.")
-for ev in conv.submit_text(sid, "Hi, did anything happen?", "Andy"):   # TurnEvents, contract §3.5
-    if ev["type"] == "sentence":
-        tts.speak(ev["text"])                                          # stream to TTS / the face
-    elif ev["type"] == "error":
-        print(ev["code"], ev["message"])
-
-conv.submit_video(sid, mjpeg_bytes, {"present": ["Andy"]})            # updates what the model knows
-conv.interrupt(sid, turn_id, spoken_text)                              # barge-in: keep only what was said
-conv.get_history(sid)                                                  # for the chat pane
+conv = ConversationClient(conversation_uri("PYRO:void@zeus:3080"), client_id="thinkpad-v6",
+                          persona=lambda: json.load(open(persona_path)),     # read before every turn
+                          options={"assistant_name": "alba", "user_name": "Andy"})
+for sentence in conv.sentences("Hi, did anything happen?", "Andy"):           # close it early = barge-in
+    tts.speak(sentence)
+conv.video(mjpeg_bytes, present=["Andy"])
+conv.document("report.pdf", text, "Andy", {"summarize": True})
+conv.event("The front door opened.")
+conv.history()                                                                # for the chat pane
 ```
 
 Errors arrive as `RuntimeError("[Code] message")`: `[SessionNotFound]`, `[SessionClosed]`, `[SessionBusy]`,
@@ -108,16 +114,17 @@ The vector index today is in memory (`InMemoryVectorIndex`). A `PgVectorIndex` o
 
 ## Tests
 
-- `tests/conversation/`: 39 offline tests with a fake gateway that records every prompt, plus a real in-process
-  Pyro5 daemon. Run: `PYTHONPATH=custom_libs .venv/bin/python -m pytest tests/conversation -q`
-- `bin/gemma4_server_harness.py --only conversation`: 9 live cases against a real llama-server.
-  - 2026-11-28, E4B on the MacBook: the full harness passed 42 of 42.
+- `tests/conversation/`: 76 offline tests: a fake gateway that records every prompt, real in-process Pyro5 daemons
+  (serpent and marshal), and `bin/v6_delores_ui.py` itself headless (offscreen Qt, hardware modules stubbed).
+  Run: `PYTHONPATH=custom_libs .venv/bin/python -m pytest tests/conversation -q`
+- `bin/gemma4_server_harness.py --only conversation`: 9 live cases. 2026-11-29, E4B on the MacBook: full harness 42 of 42.
+  Its condense case repeats one sentence, so it proves little; use the next one.
+- `bin/conversation_live_check.py --llama-url http://host:port`: what v6 does, live: memory, a trait edit in the file,
+  changing camera scenes, a broker restart, erase, and the 30-rule condense check.
 
 ## Not done yet
 
-- **v6 client switch** (design items 8–10): move `process()`, the camera worker and file drops in
-  `bin/v6_delores_ui.py` to `submit_text` / `submit_video` / `submit_document`, and delete the `chat` global and
-  `persist_chat`.
+- **v6 on real hardware** (microphone, webcam, TTS, face host): only tested headless so far.
 - **Import tool** for the old `history_0.json` (item 11).
 - **PostgreSQL store and pgvector index** (item 12).
 - **HTTP/WebSocket gateway** for new frontends (contract §7).

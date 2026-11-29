@@ -59,10 +59,12 @@ class SessionRegistry:
         with self._lock:
             for s in self._sessions.values():
                 if s.record.persona_id == persona_id and s.record.client_id == client_id and not s.closed:
+                    s.update_config(overrides)
                     return s, True
             sid = self.store.find_open_session(persona_id, client_id)
             if sid:
                 session = self._load(sid)
+                session.update_config(overrides)      # the client's current persona and settings win
                 self._sessions[sid] = session
                 return session, True
             config = self.config_for(persona_id, client_id).merged(overrides)

@@ -1,0 +1,257 @@
+"""bin/v6_delores_ui.py, headless: the real file and Qt window (offscreen), hardware modules stubbed, a real
+Pyro5 daemon with the conversation service and a fake face service."""
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import threading
+import time
+import types
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+import pytest
+import Pyro5.api
+from conftest import REPO, FakeGateway, text_of
+from PIL import Image
+
+pytest.importorskip("PyQt6")
+
+from conversation.model import SessionConfig
+from conversation.registry import SessionRegistry
+from conversation.service import ConversationService
+from conversation.store import InMemoryConversationStore
+
+
+def jpeg(c=0):
+    b = io.BytesIO()
+    Image.new("RGB", (16, 16), (c, 0, 0)).save(b, "JPEG")
+    return b.getvalue()
+
+
+@Pyro5.api.expose
+class FakeFace:
+    def __init__(self):
+        self.pushed, self.done = [], threading.Event()
+
+    def start_session(self, emotion="neutral", prebuffer_seconds=0.4):
+        self.done.clear()
+        return "face-1"
+
+    def push_audio_chunk(self, session_id, data, sample_rate=24000, is_last=False):
+        self.pushed.append(len(data))
+        if is_last:
+            self.done.set()
+        return True
+
+    def stream_session_frames(self, session_id, batch_size=1):
+        self.done.wait(10)
+        for i in range(3):
+            yield (jpeg(i), b"\x00" * 640, i)
+
+    def abort_session(self, session_id):
+        self.done.set()
+
+
+@Pyro5.api.expose
+class FakeGemma:
+    def __init__(self):
+        self.removed = []
+
+    def remove_from_context_bank(self, name):
+        self.removed.append(name)
+        return True
+
+
+class FakeOut:
+    def __init__(self, **k): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def write(self, x): pass
+
+
+@pytest.fixture(scope="module")
+def v6(tmp_path_factory):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    tmp = tmp_path_factory.mktemp("v6")
+    before = Pyro5.api.config.SERIALIZER
+    Pyro5.api.config.SERIALIZER = "marshal"
+    gateway, face, gemma = FakeGateway(), FakeFace(), FakeGemma()
+    reg = SessionRegistry(InMemoryConversationStore(), gateway, lambda p, c: SessionConfig())
+    daemon = Pyro5.api.Daemon(host="127.0.0.1", port=0)
+    gemma_uri = str(daemon.register(gemma, objectId="void"))
+    daemon.register(ConversationService(reg), objectId="conversation")
+    face_uri = str(daemon.register(face, objectId="face"))
+    threading.Thread(target=daemon.requestLoop, daemon=True).start()
+    persona = tmp / "persona.json"
+    persona.write_text((REPO / "configs/personas/core-persona-1.json").read_text())
+
+    def mod(name, **attrs):
+        m = types.ModuleType(name)
+        m.__dict__.update(attrs)
+        return m
+
+    import numpy as np
+
+    class TTS:
+        sample_rate = 24000
+        spoken = []
+        def stream_audio(self, texts, voice="alba", **k):
+            out = list(texts); self.spoken.append(out); return " ".join(out)
+        def stream(self, texts, voice, **k):
+            for t in texts:
+                self.spoken.append(t); yield np.zeros(2400, "float32")
+
+    class Face:
+        def _match_face(self, emb, threshold=0.45):
+            return ("Andy", (0, 255, 0)) if emb else ("Unknown", (0, 0, 255))
+        def label_img_bytes(self, img):
+            self._match_face(True); self._match_face(False); return img
+
+    class Filter:
+        def __init__(self, **k): pass
+        def should_discard_stt(self, t): return "echo" in t
+
+    muted = []
+    import re as _re
+    stubs = {
+        "_audio": mod("_audio", mute=lambda x: muted.append(x), is_mic_muted=lambda: False, add_echo=lambda a, *k, **kw: a),
+        "_face_utils_v2": mod("_face_utils_v2", FaceIDService=Face),
+        "_webcam_utils": mod("_webcam_utils", stream=lambda i: iter(())),
+        "sounddevice": mod("sounddevice", OutputStream=FakeOut),
+        "speech2textListener": mod("speech2textListener", AudioData=object, SentenceIsolatedTranscriber=object,
+                                   TranscriptionEndpoint=type("TE", (), {"register": classmethod(lambda c, x: x)})),
+        "webcam_discovery": mod("webcam_discovery", get_webcams=lambda: []),
+        "sound_system": mod("sound_system", Speakers=type("S", (), {})),
+        "tts_server": mod("tts_server", TTSServer=TTS),
+        "inference_utils": mod("inference_utils", json=json, time=time, threading=threading, Path=Path, re=_re, os=os,
+                               signal=__import__("signal"), clear_console=lambda: None, print_blue=print, print_cyan=print,
+                               in_red=str, AudioEchoFilter=Filter, remove_punctuations=lambda t: _re.sub(r"[^\w\s]", "", t),
+                               get_llm_readable_timestamp_cleaned=lambda: "now", system_instruction=lambda s: [s],
+                               extract_pdf_text=lambda p: "PDF BODY " * 30, user_message=lambda t: {"role": "user", "content": t},
+                               # the old globals still exist for v5; v6 must not touch them
+                               chat=None, add_chat_entry=None, add_vision_entry=None),
+    }
+    saved = {k: sys.modules.get(k) for k in stubs}
+    sys.modules.update(stubs)
+    argv = sys.argv
+    sys.argv = ["v6", "-user", "Andy", "-v", "alba", "-u", gemma_uri, "-f", face_uri, "-i", str(persona), "-cid", "pytest-v6"]
+    loader = SourceFileLoader("v6_ui", str(REPO / "bin/v6_delores_ui.py"))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("v6_ui", loader))
+    loader.exec_module(m)
+    sys.argv = argv
+    qt = m.QApplication.instance() or m.QApplication([])
+    win = m.UIModelClient(str(persona), gemma_uri)
+    yield types.SimpleNamespace(m=m, win=win, qt=qt, g=gateway, face=face, gemma=gemma, persona=persona, muted=muted, tts=TTS)
+    win.window_is_open = False
+    daemon.shutdown()
+    Pyro5.api.config.SERIALIZER = before
+    for k, old in saved.items():
+        sys.modules.pop(k, None)
+        if old is not None:
+            sys.modules[k] = old
+
+
+def pane(v6):
+    for _ in range(5):
+        v6.qt.processEvents()
+    return v6.win.chat_edit.toPlainText()
+
+
+def wait(cond, t=8):
+    end = time.time() + t
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_voice_turn_through_tts(v6):
+    v6.m.face_enabled = False
+    v6.win.process("My name is ANDY", None)
+    v6.win.process("What is my name?", None)
+    assert v6.tts.spoken[-1] == ["Hello there.", "How are you today?"]
+    joined = "\n".join(text_of(x) for x in v6.g.last()["messages"])
+    assert "my name is andy" in joined and "what is my name?" in joined and "Hello there." in joined
+    assert "Joziah" not in joined
+    assert "what is my name?" in pane(v6) and "Hello there." in pane(v6)
+    assert v6.muted[-1] is False and not v6.m.turn_lock.locked()
+
+
+def test_voice_turn_through_the_avatar(v6):
+    v6.m.face_enabled = True
+    v6.win.process("Say hi with a face", None)
+    assert v6.face.done.is_set() and v6.face.pushed
+    last = v6.m.conversation.history()[-1]
+    assert last["kind"] == "REPLY" and last["status"] == "COMMITTED" and last["text"] == "Hello there. How are you today?"
+    v6.m.face_enabled = False
+
+
+def test_slider_saves_the_file_and_the_model_knows_before_it_answers(v6):
+    v6.win._on_slider_changed("openness", 7)
+    assert json.loads(v6.persona.read_text())["personality"]["adopt"]["traits"]["openness"] == 7     # realtime
+    assert not Path(str(v6.persona) + ".tmp").exists()
+    v6.win.process("how do you feel now", None)
+    msgs = v6.g.last()["messages"]
+    assert '"openness": 7' in msgs[0]["content"] and '"openness": 100' not in msgs[0]["content"]
+    assert "openness 100 -> 7" in text_of(msgs[-1])
+
+
+def test_echo_is_ignored(v6):
+    n = len(v6.m.conversation.history())
+    v6.win.process("this is an echo", None)
+    assert len(v6.m.conversation.history()) == n
+
+
+def test_camera_clip_becomes_perception_with_names(v6):
+    frames = [jpeg(i) for i in range(4)]
+
+    def stream(i):
+        yield from frames
+    v6.m.stream = stream
+    v6.win.build_mjpeg = lambda frame, duration=5.0: b"".join(frames) if frame == frames[-1] else None
+    v6.win.stream_active_index, v6.win.stream_paused = 0, False
+    v6.win._camera_stream_worker(0)
+    assert wait(lambda: any(h["kind"] == "PERCEPTION" for h in v6.m.conversation.history()))
+    e = [h for h in v6.m.conversation.history() if h["kind"] == "PERCEPTION"][-1]
+    assert e["modality"] == "VIDEO" and e["meta"]["scene"] == {"present": ["Andy"]}
+    assert "[scene] present: Andy" in text_of(v6.g.last("complete")["messages"][-1])
+
+
+def test_dropped_image_and_pdf(v6, tmp_path):
+    img, pdf = tmp_path / "p.bmp", tmp_path / "r.pdf"
+    Image.new("RGB", (20, 20), "blue").save(img)
+    import fitz
+    d = fitz.open()
+    d.new_page().insert_text((72, 72), "The launch code is ZEBRA-7. " * 3)
+    d.save(str(pdf))
+    v6.win._on_files_dropped([str(img)])
+    assert wait(lambda: any(h["modality"] == "IMAGE" for h in v6.m.conversation.history()))
+    v6.win._on_files_dropped([str(pdf)])
+    assert wait(lambda: any(h["kind"] == "DOCUMENT" for h in v6.m.conversation.history()))
+    assert wait(lambda: "Summary of r.pdf" in pane(v6))
+    v6.win._remove_doc(str(pdf))
+    assert wait(lambda: v6.gemma.removed == ["r.pdf"])
+
+
+def test_chat_pane_is_restored_on_start(v6):
+    win = v6.m.UIModelClient(str(v6.persona), v6.win.pyro_host)
+    ok = wait(lambda: (v6.qt.processEvents() or "my name is andy" in win.chat_edit.toPlainText()))
+    win.window_is_open = False
+    assert ok
+
+
+def test_broker_error_is_shown(v6):
+    v6.g.mode = "error"
+    with pytest.raises(RuntimeError):
+        v6.win.process("this fails", None)
+    v6.g.mode = "ok"
+    assert "[reply failed]" in pane(v6) and not v6.m.turn_lock.locked() and v6.muted[-1] is False
+
+
+def test_erase_chat_history(v6):
+    v6.win.process("Erase chat history!", None)
+    assert v6.m.conversation.history() == []

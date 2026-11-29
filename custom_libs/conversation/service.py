@@ -2,7 +2,7 @@
 ConversationService: the Pyro5 face of the conversation framework (contract docs/contracts/backend-contract.md §3,
 objectId "conversation", registered by bin/gemma-server.start in the same daemon as Gemma4Server).
 
-The only module in this package that imports Pyro5. Every method takes and returns serpent-safe values,
+With client.py, the only modules in this package that import Pyro5. Every method takes and returns serpent-safe values,
 unwraps Pyro5 bytes, and raises errors as plain RuntimeError("[Code] message"), so clients can match the
 code (contract §3.7) and Pyro5 can always serialize them.
 
@@ -130,6 +130,10 @@ class ConversationService:
 
     def set_traits(self, session_id: str, traits: dict) -> dict:
         return {"entry": self._registry.get(session_id).set_traits(traits).to_dict()}
+
+    def set_instructions(self, session_id: str, instructions) -> dict:
+        """The persona file changed: the whole new persona (dict or str), used from the next inference on."""
+        return {"entry": self._registry.get(session_id).set_instructions(instructions).to_dict()}
 
     def set_facts(self, session_id: str, facts: list) -> dict:
         """Standing facts the model always sees in its persona block (replaces the list)."""

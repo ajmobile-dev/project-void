@@ -46,6 +46,9 @@ class IInferenceGateway(Protocol):
     def context_tokens(self) -> int:
         """The usable context window (tokens per slot)."""
 
+    def image_tokens(self) -> int:
+        """What budget() charges for one image."""
+
     def add_document(self, filename: str, text: str) -> dict:
         """Context Bank upload: {accepted, file_tokens, message, ...}."""
 
@@ -150,6 +153,9 @@ class GemmaGateway:
 
     def context_tokens(self) -> int:
         return int(self.server.get_effective_n_ctx())
+
+    def image_tokens(self) -> int:
+        return int(self.server.budget.estimated_tokens_per_image)
 
     def add_document(self, filename: str, text: str) -> dict:
         return self.server.add_to_context_bank(filename, text)

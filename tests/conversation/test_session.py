@@ -88,7 +88,7 @@ def test_facts_and_traits_are_in_the_persona_and_noticed(gateway, config):
     turn(s, "hi")
     msgs = gateway.last()["messages"]
     assert "The office is upstairs." in msgs[0]["content"] and "openness 80" in msgs[0]["content"]
-    assert "Personality sliders changed" in text_of(msgs[-1])
+    assert "trait values just changed: openness 80" in text_of(msgs[-1])
 
 
 # ---------------------------------------------------------------- T9, T10, T11: errors, deadlines, barge-in

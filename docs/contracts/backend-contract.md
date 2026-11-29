@@ -53,7 +53,7 @@ All arguments and results are serpent-safe (`str`, `int`, `float`, `bool`, `list
 
 | Method | Arguments | Returns | Notes |
 |---|---|---|---|
-| `open_session` | `persona_id: str, client_id: str, options: dict = None` | `{session_id, resumed, last_seq}` | Per D1: if a live session already exists for `(persona_id, client_id)`, it is returned with `resumed: True`. Otherwise a new one is created. |
+| `open_session` | `persona_id: str, client_id: str, options: dict = None` | `{session_id, resumed, last_seq}` | Per D1: if a live session already exists for `(persona_id, client_id)`, it is returned with `resumed: True` and `options` are applied to it (Luther, 2026-11-29). Otherwise a new one is created. |
 | `resume_session` | `session_id: str` | `{session_id, resumed: True, last_seq, status}` | Loads from the store if not in memory. Raises `[SessionNotFound]`. |
 | `get_session_status` | `session_id` | `{state, last_seq, inflight_turns, token_telemetry}` | `token_telemetry` is the last `prepare_budgeted_payload` result. |
 | `clear_session` | `session_id` | `{cleared: int}` | Replaces the "erase chat history" voice command. Keeps the config. |

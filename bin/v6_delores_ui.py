@@ -30,6 +30,20 @@ try:
         required=True,
         help="Pyro5 URI for the voice2face LivePortrait server",
     )
+    parser.add_argument(
+        "-conv",
+        "--conversation_host",
+        type=str,
+        default="",
+        help="Pyro5 URI of the conversation service (default: PYRO:conversation@ the same host as --pyro_host)",
+    )
+    parser.add_argument(
+        "-cid",
+        "--client_id",
+        type=str,
+        default="",
+        help="name of this device; each device has its own conversation (default: <hostname>-v6)",
+    )
     parser.add_argument("-i", "--instruction_path", type=str, required=True, help="pyro instruction path")
     parser.add_argument("-mxt", "--max_output_tokens", type=int, default=150, help="max_output_tokens")
     parser.add_argument("-temp", "--temperature", type=float, default=0.55, help="temperature")
@@ -59,6 +73,8 @@ from io import BytesIO
 import _audio
 import mimetypes
 from _face_utils_v2 import FaceIDService
+from conversation.client import ConversationClient, conversation_uri
+import socket
 from _webcam_utils import stream
 import fitz
 import numpy as np
@@ -143,30 +159,63 @@ def collect_audio_stream_to_bytes(
     return wav_buf.getvalue()
 
 
-id_service: FaceIDService = FaceIDService()
+class SceneFaceIDService(FaceIDService):
+    """FaceIDService that also remembers who was recognised, for the conversation's [scene] line."""
+
+    def __init__(self, *args, **kwargs):
+        self._seen: set[str] = set()
+        self._seen_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def _match_face(self, *args, **kwargs):
+        name, color = super()._match_face(*args, **kwargs)
+        if name != "Unknown":
+            with self._seen_lock:
+                self._seen.add(str(name))
+        return name, color
+
+    def take_present(self) -> list[str]:
+        """Names recognised since the last call."""
+        with self._seen_lock:
+            names = sorted(self._seen)
+            self._seen.clear()
+            return names
+
+
+id_service: SceneFaceIDService = SceneFaceIDService()
 
 system_online = True
-messagingInProgress: bool = False
-chat_history_file = "/python/chat_history/history_0.json"
-
-if do_inference and Path(chat_history_file).is_file():
-    with open(
-            chat_history_file, "r", encoding="utf-8"
-    ) as file:
-        chat.clear()
-        chat.extend(json.load(file))
+# One voice turn at a time in this client. The camera also pauses while a turn is running.
+turn_lock: threading.Lock = threading.Lock()
 
 
-def persist_chat():
-    global system_online
-    print_cyan("chatdb_persist_thread_started")
-    while system_online:
-        print(json.dumps(chat, indent=4), file=open(chat_history_file, "w"))
-        time.sleep(2)
+def persona_for_broker() -> dict:
+    """The persona file as it is now, with this client's settings. The file is the source of truth: it is
+    read again before every turn, so slider and hand edits reach the model before it answers.
+    No timestamp here: the broker adds the time to each message and keeps this block cacheable."""
+    _s = _load_instructions(args.instruction_path)
+    _s.setdefault("your_designation", args.voice)
+    _s.setdefault("max_output_tokens", args.max_output_tokens)
+    _s.setdefault(
+        "conversation_format",
+        "Your system_memory and chat_history are the conversation that follows. "
+        "Your LIVE_VIDEO_FEED_DATA are its [perception camera ...] lines.",
+    )
+    return _s
 
 
-chatdb_update_thread: threading.Thread = threading.Thread(target=persist_chat, daemon=True)
-chatdb_update_thread.start()
+# The broker keeps the chat history (custom_libs/conversation); this client only sends new input.
+conversation: ConversationClient = ConversationClient(
+    args.conversation_host or conversation_uri(args.pyro_host),
+    client_id=args.client_id or f"{socket.gethostname().lower()}-v6",
+    persona=persona_for_broker,
+    options={
+        "assistant_name": args.voice,
+        "user_name": args.user_name,
+        "max_new_tokens": args.max_output_tokens,
+        "temperature": args.temperature,
+    },
+)
 EMOTION_PRESETS = {
     "neutral": {"temperature": 0.72, "speed": 1.00, "top_p": 0.85},
     "happy": {"temperature": 0.85, "speed": 1.08, "top_p": 0.90},
@@ -600,6 +649,24 @@ class UIModelClient(QMainWindow):
         self.sig_camera_frame.connect(self.webcam_viewport.set_frame)
         self.sig_avatar_frame.connect(self.avatar_viewport.set_frame)
 
+        self.video_inflight = threading.Lock()
+        if do_inference:
+            threading.Thread(target=self._restore_chat_pane, daemon=True).start()
+
+    def _restore_chat_pane(self, limit: int = 40) -> None:
+        """Opens (or resumes) this device's conversation and shows its recent dialogue."""
+        try:
+            rows = [e for e in conversation.history(0, 100_000)
+                    if e["kind"] in ("UTTERANCE", "REPLY") and e["status"] in ("COMMITTED", "INTERRUPTED") and e["text"]]
+            for e in rows[-limit:]:
+                self.update_text(e["actor"], e["text"])
+        except Exception as e:
+            self.report_error("conversation service", e)
+
+    def report_error(self, what: str, e: BaseException) -> None:
+        print(f"[{what}] {type(e).__name__}: {e}", file=sys.stderr)
+        self.update_text("system", f"[{what} failed] {e}")
+
     def play_avatar_stream_buffered(
             self, wav_bytes: bytes, prebuffer_frames: int = 12
     ) -> None:
@@ -664,13 +731,16 @@ class UIModelClient(QMainWindow):
 
     def stream_sentences_to_avatar(
         self,
-        llm_payload: dict,
+        sentences,
         voice: str,
         prebuffer_seconds: float = 2.5,
     ) -> str:
         """
         Full-duplex, Pyro5 thread-safe streaming pipeline with FPS-agnostic audio-clock
         jitter buffering (compatible with both 25 FPS Ditto and 60 FPS Audio2Face-3D).
+
+        sentences: a callable that returns the reply's sentence iterator. It is called in the reader
+        thread, because Pyro5 proxies belong to the thread that uses them.
         """
         t_turn_start = time.perf_counter()
         collected_sentences: list[str] = []
@@ -688,20 +758,23 @@ class UIModelClient(QMainWindow):
         stats = {"received_frames": 0, "received_sec": 0.0}
 
         def _llm_reader():
+            reply = None
             try:
-                with Pyro5.api.Proxy(self.pyro_host) as llm_proxy:
-                    for sentence in llm_proxy.stream_sentence_inference(**llm_payload):
-                        if stop_event.is_set():
-                            break
-                        clean = sentence.strip()
-                        if not clean:
-                            continue
-                        collected_sentences.append(clean)
-                        self.update_text(voice, clean)
-                        sentence_queue.put(clean)
+                reply = sentences()
+                for sentence in reply:
+                    if stop_event.is_set():
+                        break
+                    clean = sentence.strip()
+                    if not clean:
+                        continue
+                    collected_sentences.append(clean)
+                    self.update_text(voice, clean)
+                    sentence_queue.put(clean)
             except BaseException as exc:
                 worker_errors.append(exc)
             finally:
+                if reply is not None and hasattr(reply, "close"):
+                    reply.close()
                 sentence_queue.put(None)
 
         def _sentence_queue_iter():
@@ -1019,8 +1092,12 @@ class UIModelClient(QMainWindow):
 
         self.json_data["personality"]["adopt"]["traits"] = self.personality_data
         try:
-            with open(self.json_path, "w") as f:
+            # Atomic: a turn that reads the persona mid-drag never sees a half-written file.
+            target = os.path.realpath(self.json_path)
+            tmp = f"{target}.tmp"
+            with open(tmp, "w") as f:
                 json.dump(self.json_data, f, indent=4)
+            os.replace(tmp, target)
         except IOError as e:
             print(f"Failed to update file: {e}", file=sys.stderr)
 
@@ -1264,8 +1341,7 @@ class UIModelClient(QMainWindow):
         self.personality_data[trait] = val
         if trait in self.slider_labels:
             self.slider_labels[trait].setText(f"{val}%")
-        self.save_data()
-        self.traits_modified = True  # <-- Flag that EQ sliders were adjusted
+        self.save_data()  # the next turn compares the file with what the broker has, and sends the change first
 
     def _on_text_received(self, text: str):
         self.chat_edit.appendPlainText(text)
@@ -1281,8 +1357,10 @@ class UIModelClient(QMainWindow):
         return list(self.dropped_files)
 
     def clear_documents(self):
+        removed = list(self.dropped_files)
         self.dropped_files.clear()
         self._refresh_doc_list()
+        self._forget_documents(removed)
 
     def _on_files_dropped(self, paths: list):
         for p in paths:
@@ -1295,76 +1373,45 @@ class UIModelClient(QMainWindow):
 
                 if do_inference:
 
-                    def obj_inference(_path):
-                        with Pyro5.api.Proxy(self.pyro_host) as proxy:
+                    def obj_inference(_path, mime_type=mime_type):
+                        name = os.path.basename(_path)
+                        try:
                             if mime_type and "image" in mime_type:
                                 input_image = Image.open(_path)
                                 input_image.thumbnail(
                                     (512, 512), Image.Resampling.LANCZOS
                                 )
-                                image_type = (
-                                    input_image.format
-                                    if input_image.format
-                                    else "JPEG"
-                                )
+                                image_type = input_image.format
+                                if image_type not in ("JPEG", "PNG", "WEBP"):
+                                    image_type = "PNG"
 
                                 buffer = BytesIO()
                                 input_image.save(buffer, format=image_type)
-                                image_bytes = buffer.getvalue()
-                                print(
-                                    "Propagating image payload format:"
-                                    f" {image_type.lower()}"
+                                out = conversation.image(
+                                    buffer.getvalue(),
+                                    "Describe the photo you see in detail.",
+                                    args.user_name,
+                                    {"max_new_tokens": 512, "temperature": 0.25},
                                 )
-                                model_output = proxy.image_inference(
-                                    prompt=(
-                                        "Describe the photo you see in detail."
-                                    ),
-                                    image_bytes=image_bytes,
-                                )
-                                description = model_output["choices"][0][
-                                    "message"
-                                ]["content"]
-                                add_vision_entry(
-                                    model_output["choices"][0]["message"]
-                                )
-                                self.update_text(args.voice, description)
+                                self.update_text(args.voice, out["entry"]["text"])
 
                             elif mime_type and "pdf" in mime_type:
-                                pdf_text = extract_pdf_text(_path)
-
-                                payload = [
-                                    {
-                                        "role": "developer",
-                                        "content": (
-                                            "The user has loaded reference"
-                                            f" document: {os.path.basename(_path)}\n\nDOCUMENT"
-                                            f" CONTENTS:\n{pdf_text}"
-                                        ),
-                                    },
-                                    {
-                                        "role": "user",
-                                        "content": (
-                                            "Read and analyze this document."
-                                        ),
-                                    },
-                                ]
-
-                                add_chat_entry(
-                                    "reference_document",
-                                    {
-                                        "file_path": os.path.basename(_path),
-                                        "content": f" CONTENTS:\n{pdf_text}",
-                                    },
+                                out = conversation.document(
+                                    name,
+                                    extract_pdf_text(_path),
+                                    args.user_name,
+                                    {"summarize": True, "max_new_tokens": 250},
                                 )
-                                model_output = (
-                                    proxy.inference_and_get_response_object(
-                                        payload, 250
+                                if out["accepted"]:
+                                    summary = out.get("summary_entry")
+                                    self.update_text(
+                                        args.voice,
+                                        summary["text"] if summary else out["entry"]["text"],
                                     )
-                                )
-                                response = model_output["choices"][0]["message"]
-                                response["content"] = f'<VIDEO_FEED_DATA<{response["content"]}>>'
-                                # self.update_text(args.voice, description)
-                                add_chat_entry(args.voice, response)
+                                else:
+                                    self.update_text("system", out.get("message") or f"{name} was not accepted.")
+                        except Exception as e:
+                            self.report_error(name, e)
 
                     threading.Thread(
                         target=obj_inference, args=(norm,), daemon=True
@@ -1416,6 +1463,23 @@ class UIModelClient(QMainWindow):
         if filepath in self.dropped_files:
             self.dropped_files.remove(filepath)
             self._refresh_doc_list()
+            self._forget_documents([filepath])
+
+    def _forget_documents(self, paths: list) -> None:
+        """Documents live in the broker's Context Bank; removing one here takes it out of there too."""
+        names = [os.path.basename(p) for p in paths if p.lower().endswith(".pdf")]
+        if not (do_inference and names):
+            return
+
+        def work():
+            try:
+                with Pyro5.api.Proxy(self.pyro_host) as proxy:
+                    for name in names:
+                        proxy.remove_from_context_bank(name)
+            except Exception as e:
+                self.report_error("remove document", e)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def build_mjpeg(self, frame: bytes, duration: float = 5.0) -> bytes | None:
         now = time.time()
@@ -1461,76 +1525,28 @@ class UIModelClient(QMainWindow):
                     frame_bytes = id_service.label_img_bytes(frame_bytes)
                     self.sig_camera_frame.emit(frame_bytes)
 
-                    global do_inference, messagingInProgress
+                    global do_inference
 
-                    if do_inference and not messagingInProgress:
+                    if do_inference and not turn_lock.locked():
                         mjpeg = self.build_mjpeg(
                             frame=frame_bytes, duration=5.0
                         )
                         if mjpeg is not None:
 
                             def mjpeg_inference(mjpeg):
-                                with Pyro5.api.Proxy(self.pyro_host) as proxy:
-                                    print(
-                                        f"video inferencing [mjpeg size:"
-                                        f" {len(mjpeg)} bytes] ->"
-                                        f" {self.pyro_host}"
+                                # One clip at a time: the broker drops extra ones, so don't send them.
+                                if not self.video_inflight.acquire(blocking=False):
+                                    return
+                                try:
+                                    out = conversation.video(
+                                        mjpeg, id_service.take_present(), {"max_frames": 30}
                                     )
-
-                                    _payload_ = get_instructions(args.instruction_path)
-
-                                    _payload_.append({
-                                        "role": "developer",
-                                        "content": json.dumps({
-                                            "current_time": (
-                                                get_llm_readable_timestamp_cleaned()
-                                            )
-                                        }),
-                                    })
-
-                                    system_memory: dict = {
-                                        "chat_history": chat
-                                    }
-                                    _payload_.append({
-                                        "role": "developer",
-                                        "content": json.dumps({"system_memory": system_memory}),
-                                    })
-
-                                    _payload_.append({
-                                        "role": "developer",
-                                        "content": json.dumps({"system_memory": system_memory}),
-                                    })
-
-                                    _payload_.append({
-                                        "role": "developer",
-                                        "content": (
-                                            "Andy, Joziah (pronounced joh-ZY-uh), and Rhiannon (pronounced ree-AN-uhn) are the members of the household."
-                                            "Andy and Rhiannon are Joziah's parents. Joziah is 5 years old.\n"
-
-                                        ),
-                                    })
-
-                                    model_output = proxy.video_inference_payload(
-                                        _payload_
-                                        , mjpeg
-                                        , 30
-                                    )
-
-                                    response = model_output["choices"][0]["message"]
-                                    model_text_response = response["content"]
-                                    response["content"] = {"source": "CAMERA FEED",
-                                                           "description": "This is what you have seen using your camera feed",
-                                                           "comment": model_text_response}
-                                    if "no output generated" in model_text_response.lower():
-                                        print("ignored", model_text_response)
-                                    else:
-                                        add_chat_entry(args.voice, response)
-                                        # self.update_text(args.voice, model_text_response)
-                                        # clear_console()
-                                        # print("playing", model_text_response)
-                                        # _audio.mute(True)
-                                        # self.speakers.play_audio(text=model_text_response,voice=args.voice)
-                                        # _audio.mute(False)
+                                    entry = out.get("entry")
+                                    print("camera:", entry["text"] if entry else "no change")
+                                except Exception as e:
+                                    print(f"[camera] {type(e).__name__}: {e}", file=sys.stderr)
+                                finally:
+                                    self.video_inflight.release()
 
                             threading.Thread(
                                 target=mjpeg_inference,
@@ -1656,102 +1672,62 @@ class UIModelClient(QMainWindow):
         if args.no_inference:
             pass
         else:
-            global chat_enabled, do_inference, messagingInProgress
+            global do_inference
             user_input = user_input.lower().strip()
-            print_blue("user_input = user_input.lower().strip()")
-            while messagingInProgress:
-                time.sleep(1)
-            messagingInProgress = True
-            _audio.mute(True)
-            try:
-                if len(user_input.strip()) > 0:
-                    if remove_punctuations(user_input).lower().strip() == "exit":
-                        self.shutdown("Voice command 'exit'")
+            with turn_lock:
+                _audio.mute(True)
+                try:
+                    if len(user_input) > 0:
+                        if remove_punctuations(user_input).lower().strip() == "exit":
+                            self.shutdown("Voice command 'exit'")
 
-                    if "erase chat history" in remove_punctuations(user_input):
-                        chat.clear()
-                        print("[]", file=open(chat_history_file, "w"))
-                        return
+                        if "erase chat history" in remove_punctuations(user_input):
+                            conversation.clear()
+                            return
 
-                    if "pause listening" in remove_punctuations(user_input):
-                        _audio.mute(True)
-                        return
+                        if "pause listening" in remove_punctuations(user_input):
+                            _audio.mute(True)
+                            return
 
-                    if not filter_system.should_discard_stt(user_input):
-                        _payload_ = get_instructions(args.instruction_path)
+                        if not filter_system.should_discard_stt(user_input):
+                            self.update_text(args.user_name, user_input)
 
-                        _payload_.append({
-                            "role": "developer",
-                            "content": json.dumps({
-                                "current_time": (
-                                    get_llm_readable_timestamp_cleaned()
-                                )
-                            }),
-                        })
-
-                        system_memory: dict = {
-                            "chat_history": chat
-                        }
-                        _payload_.append({
-                            "role": "developer",
-                            "content": json.dumps({"system_memory": system_memory}),
-                        })
-
-                        # ---> PASTE HERE <---
-                        if getattr(self, "traits_modified", False):
-                            _payload_.append({
-                                "role": "developer",
-                                "content": (
-                                    "SYSTEM NOTICE: Your personality trait sliders were just adjusted to: "
-                                    f"{json.dumps(self.personality_data)}. Reflect this shift naturally."
-                                ),
-                            })
-                            self.traits_modified = False
-
-                        self.update_text(args.user_name, user_input)
-                        user_input_json = user_message(user_input)
-                        _payload_.append(user_input_json)
-
-
-                        if do_inference:
-                            user_input_json = add_chat_entry(args.user_name, user_input_json)
-                            _i = time.time()
-                            _load_: dict = {
-                                "messages": _payload_,
-                                "max_new_tokens": args.max_output_tokens,
-                                "temperature": args.temperature,
-                            }
-
-                            if face_enabled:
-                                clear_console()
-                                print("FACE ENABLED")
-                                full_reply = self.stream_sentences_to_avatar(
-                                    llm_payload=_load_,
-                                    voice=args.voice,
-                                    prebuffer_seconds=args.prebuffer_seconds,
-                                )
-                            else:
-                                with Pyro5.api.Proxy(self.pyro_host) as proxy:
-                                    sentence_gen = proxy.stream_sentence_inference(**_load_)
-                                    full_reply = self.tts_streamer.stream_audio(
-                                        sentence_gen, voice=args.voice
+                            if do_inference:
+                                # Only the new input goes out: the broker has the history, and gets any
+                                # persona or trait change from the file before it answers.
+                                def reply():
+                                    return conversation.sentences(
+                                        user_input,
+                                        args.user_name,
+                                        {
+                                            "modality": "speech",
+                                            "max_new_tokens": args.max_output_tokens,
+                                            "temperature": args.temperature,
+                                        },
                                     )
-                                if full_reply:
-                                    self.update_text(args.voice, full_reply)
 
-                            if full_reply:
-                                add_chat_entry(
-                                    args.voice,
-                                    {"role": "assistant", "content": full_reply},
-                                )
+                                if face_enabled:
+                                    clear_console()
+                                    print("FACE ENABLED")
+                                    self.stream_sentences_to_avatar(
+                                        sentences=reply,
+                                        voice=args.voice,
+                                        prebuffer_seconds=args.prebuffer_seconds,
+                                    )
+                                else:
+                                    full_reply = self.tts_streamer.stream_audio(
+                                        reply(), voice=args.voice
+                                    )
+                                    if full_reply:
+                                        self.update_text(args.voice, full_reply)
 
-                    else:
-                        print(in_red(f"[system echo <<{user_input}>> is ignored]."))
-            except Exception as e:
-                raise e
-            finally:
-                _audio.mute(False)
-                messagingInProgress = False
+                        else:
+                            print(in_red(f"[system echo <<{user_input}>> is ignored]."))
+                except Exception as e:
+                    self.report_error("reply", e)
+                    raise e
+                finally:
+                    _audio.mute(False)
 
 
 # Register with TranscriptionEndpoint to eliminate metaclass conflicts

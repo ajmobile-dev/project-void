@@ -28,7 +28,8 @@ from .embeddings import MemoryIndexer
 from .gateway import IInferenceGateway, IStreamHandle
 from .media import audio_part, image_part, jpeg_frames
 from .model import (ConversationError, EntryKind, EntryStatus, Modality, SessionConfig, SessionRecord,
-                    TimelineEntry, ev_committed, ev_error, ev_sentence, ev_started, ev_token, new_id)
+                    TimelineEntry, embedded_traits, ev_committed, ev_error, ev_sentence, ev_started, ev_token,
+                    new_id, with_traits)
 from .store import IConversationStore
 
 RECENT_WINDOW = 24          # entries this recent are assumed to be in the prompt; recall looks further back
@@ -147,9 +148,20 @@ class ConversationSession:
         found = [by_id[i] for i, _ in hits if i in by_id]
         return sorted(found, key=lambda e: e.seq)
 
+    def _prompt_entries(self, upto_seq: int, cameras: int) -> list[TimelineEntry]:
+        """The visible entries, with only the newest `cameras` video descriptions of each camera."""
+        entries, seen, out = self._visible(upto_seq), {}, []
+        for e in reversed(entries):
+            if e.kind is EntryKind.PERCEPTION and e.modality is Modality.VIDEO:
+                seen[e.actor] = seen.get(e.actor, 0) + 1
+                if seen[e.actor] > cameras:
+                    continue
+            out.append(e)
+        return out[::-1]
+
     def _prompt(self, upto_seq: int, new_lines: list[str], media: Optional[list[dict]], scene: Optional[dict],
-                query: str, max_new_tokens: int) -> tuple[list[dict], int]:
-        visible = self._visible(upto_seq)
+                query: str, max_new_tokens: int, cameras: Optional[int] = None) -> tuple[list[dict], int]:
+        visible = self._prompt_entries(upto_seq, int(self.config.camera_entries_in_prompt if cameras is None else cameras))
         recalled = self._recall(query, visible)
         messages = self.assembler.assemble(self.config, visible, new_lines, media, scene, recalled, now=self.clock(),
                                            persona=self._persona_text())
@@ -169,7 +181,9 @@ class ConversationSession:
         if block == cached_block:
             return cached
         limit = int(self.gateway.context_tokens() * frac)
-        text, info = self.condenser.fit(block, int(limit * 0.8), mode="instructions")
+        text, info = block, {}
+        if self.condenser.count(block) > limit:
+            text, info = self.condenser.fit(block, int(limit * 0.8), mode="instructions")
         if info:
             print(f"[conversation] {self.session_id}: persona condensed {info['from_tokens']} -> {info['to_tokens']} tokens",
                   flush=True)
@@ -182,6 +196,8 @@ class ConversationSession:
         if not self.condenser or frac <= 0 or not entry.text:
             return
         limit = int(self.gateway.context_tokens() * frac)
+        if self.condenser.count(entry.text) <= limit:
+            return
         text, info = self.condenser.fit(entry.text, int(limit * 0.8), mode="input", who=entry.actor)
         if info:
             entry.meta.update(prompt_text=text, condensed=info)
@@ -349,7 +365,7 @@ class ConversationSession:
         entry = TimelineEntry(session_id=self.session_id, kind=EntryKind.UTTERANCE, modality=Modality.AUDIO,
                               actor=speaker or self.config.user_name, text=transcript or "[spoke; audio attached]",
                               meta={"sample_rate": int(sample_rate),
-                                    "seconds": round(numpy.prod(tuple(shape)) / max(1, int(sample_rate)), 2)})
+                                    "seconds": round(float(numpy.prod(tuple(shape))) / max(1, int(sample_rate)), 2)})
         return self.speak(entry, [], [part], options, options.get("scene"), query=transcript)
 
     def submit_tool_request(self, text: str, speaker: str = "", options: Optional[dict] = None) -> dict:
@@ -395,7 +411,7 @@ class ConversationSession:
     # Perceiving lane (never blocks speech; extra camera input is dropped, not queued)
     # =========================================================================
     def _perceive(self, new_lines: list[str], media: list[dict], scene: Optional[dict], options: dict,
-                  make_entry: Callable[[str], TimelineEntry]) -> tuple[Optional[TimelineEntry], bool]:
+                  make_entry: Callable[[str], Optional[TimelineEntry]], cameras: Optional[int] = None) -> tuple[Optional[TimelineEntry], bool]:
         """(entry or None, ran). ran is False when another perception was in flight (the input is dropped)."""
         with self._lock:
             self._check_open()
@@ -405,29 +421,44 @@ class ConversationSession:
             upto = self._seq
         try:
             max_new = int(options.get("max_new_tokens", 160))
-            messages, safe_max = self._prompt(upto, new_lines, media, scene, "", max_new)
+            messages, safe_max = self._prompt(upto, new_lines, media, scene, "", max_new, cameras)
             text = self.gateway.complete(messages, safe_max, "vision", self._sampling(
                 {"temperature": options.get("temperature", 0.2), **options}, penalties="media"),
                 float(options.get("turn_timeout_s", self.config.turn_timeout_s)))
             if not text:
                 return None, True
-            return self._append(make_entry(text)), True
+            entry = make_entry(text)
+            return (self._append(entry) if entry is not None else None), True
         finally:
             with self._lock:
                 self._perceiving = False
+
+    def _frame_cap(self, wanted: int) -> int:
+        """budget() charges a fixed estimate per image. Too many frames would drop the whole history and
+        leave 16 tokens for the answer (8 frames on an 8,192 context), so frames get a share of the context."""
+        if not hasattr(self.gateway, "image_tokens"):
+            return max(1, wanted)
+        room = int(self.gateway.context_tokens() * float(self.config.media_context_fraction))
+        return max(1, min(wanted, room // max(1, self.gateway.image_tokens())))
+
+    def _ignorable(self, text: str) -> bool:
+        t = text.lower().strip(" \t\n.!\"'*`[]()")
+        return any(t == p or (p in t and len(t) <= len(p) + 12) for p in
+                   (str(x).lower() for x in self.config.perception_ignore))
 
     def submit_video(self, motion_jpeg: bytes, scene: Optional[dict] = None, options: Optional[dict] = None) -> dict:
         options = dict(options or {})
         if not self.gateway.supports("vision"):
             raise ConversationError("ModalityUnsupported", "the model has no vision input")
-        frames = jpeg_frames(motion_jpeg, int(options.get("max_frames", self.config.max_video_frames)))
+        frames = jpeg_frames(motion_jpeg, self._frame_cap(int(options.get("max_frames", self.config.max_video_frames))))
         media = [image_part(f, "jpeg") for f in frames]
         prompt = str(options.get("prompt") or self.config.perception_prompt)
         lines = [f"[camera] {len(frames)} frames from the camera, in order, oldest first.", prompt]
         source = str(options.get("source", "camera"))
-        entry, ran = self._perceive(lines, media, scene, options, lambda text: TimelineEntry(
-            session_id=self.session_id, kind=EntryKind.PERCEPTION, modality=Modality.VIDEO, actor=source,
-            text=text, meta={"frames": len(frames), "scene": scene or {}}))
+        entry, ran = self._perceive(lines, media, scene, options, lambda text: None if self._ignorable(text) else
+            TimelineEntry(session_id=self.session_id, kind=EntryKind.PERCEPTION, modality=Modality.VIDEO, actor=source,
+                          text=text, meta={"frames": len(frames), "scene": scene or {}}),
+            cameras=0)         # a clip is described on its own, so an old description can't be repeated
         # speak: a hint for the client that something changed enough to talk about. Today that is the
         # client's own scene["arrived"]; a perception filter (Steve's PresenceTracker) plugs in here.
         speak = bool(entry and scene and scene.get("arrived"))
@@ -472,14 +503,44 @@ class ConversationSession:
     # =========================================================================
     # Configuration, reading, lifecycle
     # =========================================================================
+    def update_config(self, overrides: Optional[dict]) -> bool:
+        """Applies client settings (contract: open_session options) to a live session. True if anything changed."""
+        with self._lock:
+            new = self.config.merged(overrides)
+            new.persona_id, new.client_id = self.record.persona_id, self.record.client_id
+            if new == self.config:
+                return False
+            self.record.config = new
+            self.store.update_config(self.session_id, new)
+            return True
+
     def set_traits(self, traits: dict) -> TimelineEntry:
+        """The persona's trait values changed. The persona JSON is the source of truth, so the values are
+        updated inside it (one set of numbers in the prompt), and a notice tells the model what moved."""
         traits = {str(k): v for k, v in dict(traits or {}).items()}
         with self._lock:
-            self.config.traits = traits
+            self._check_open()
+            current = embedded_traits(self.config.instructions)
+            old = dict(current if current is not None else self.config.traits)
+            if current is not None:
+                self.config.instructions, self.config.traits = with_traits(self.config.instructions, traits), {}
+            else:
+                self.config.traits = traits
             self.store.update_config(self.session_id, self.config)
-        return self.add(EntryKind.NOTICE, Modality.SYSTEM, "system",
-                        "Personality sliders changed: " + ", ".join(f"{k} {v}" for k, v in traits.items()) +
-                        ". Reflect this shift naturally.", {"traits": traits})
+            moved = [f"{k} {old[k]} -> {v}" if k in old else f"{k} {v}" for k, v in traits.items() if old.get(k) != v]
+            moved += [f"{k} removed" for k in old if k not in traits]
+            return self.add(EntryKind.NOTICE, Modality.SYSTEM, "system",
+                            "Your personality trait values just changed: " + (", ".join(moved) or "none") +
+                            ". Reflect this shift naturally.", {"traits": traits})
+
+    def set_instructions(self, instructions: Any) -> TimelineEntry:
+        """The persona file changed: replaces the whole persona from the next inference on."""
+        with self._lock:
+            self._check_open()
+            self.config.instructions, self.config.traits = instructions, {}
+            self.store.update_config(self.session_id, self.config)
+            return self.add(EntryKind.NOTICE, Modality.SYSTEM, "system",
+                            "Your persona instructions were updated. Follow the current version.")
 
     def set_facts(self, facts: list) -> TimelineEntry:
         facts = [str(f).strip() for f in (facts or []) if str(f).strip()]
