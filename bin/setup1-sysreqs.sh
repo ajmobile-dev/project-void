@@ -12,7 +12,7 @@
 # Then reboot and run part 2:  bash /python/bin/setup2-projectreqs.sh
 #
 # Options (environment variables):
-#   REPO_URL, REPO_BRANCH  repo to check out (default: ai-python, version-2)
+#   REPO_URL, REPO_BRANCH  repo to check out (default: project-void, master)
 #   VOICE_DATA=1           also check out voice_training/ (about 4.8 GB)
 #   GITHUB_TOKEN=...       read-only fine-grained token (skips the prompt)
 #   GITHUB_TOKEN_SSM=name  SSM SecureString holding the token (unattended runs)
@@ -49,8 +49,8 @@ if [[ ! -e /etc/selinux/targeted/contexts/files/file_contexts ]]; then
 fi
 
 # ---------------------------------------------------------------- repository
-REPO_URL="${REPO_URL:-https://github.com/ajmobile-dev/ai-python.git}"
-REPO_BRANCH="${REPO_BRANCH:-version-2}"
+REPO_URL="${REPO_URL:-https://github.com/ajmobile-dev/project-void.git}"
+REPO_BRANCH="${REPO_BRANCH:-master}"
 
 if [[ -z "${GITHUB_TOKEN:-}" && -n "${GITHUB_TOKEN_SSM:-}" ]]; then
     say "Reading the GitHub token from SSM parameter $GITHUB_TOKEN_SSM"
@@ -78,7 +78,7 @@ if ! git_auth ls-remote --heads "$REPO_URL" "$REPO_BRANCH" >/dev/null 2>&1; then
 
 The repository is private. GitHub does not accept your account password for git;
 paste a personal access token instead (Settings > Developer settings >
-Fine-grained tokens; repository ai-python only, Contents: Read-only).
+Fine-grained tokens; repository project-void only, Contents: Read-only).
 It is used for this checkout only and is not saved anywhere.
 EOF
     for attempt in 1 2 3; do
