@@ -382,7 +382,7 @@ def test_document_survives_a_dead_embedder_and_is_backfilled(bank):
     bank.text.down = False
     assert bank.recall("puppy") == []
     assert bank.backfill()["chunks"] == 1 and bank.recall("puppy")[0].actor == "dog.txt"
-    assert bank.backfill() == {"entries": 0, "chunks": 0, "images": 0}
+    assert bank.backfill() == {"entries": 0, "chunks": 0, "images": 0, "unspoken": 0}
 
 
 def test_pictures_are_kept_found_and_forgotten(bank):
@@ -625,3 +625,114 @@ def test_a_conversation_goes_on_while_the_database_is_down(abank, monkeypatch):
     out.on = False
     assert abank.store.writer.flush(5) and indexer.wait_idle()
     assert abank.recall("puppy") == [] and len(abank.recall("roses")) >= 1
+
+
+# ------------------------------------------------------------------ barge-in
+REST = "The labrador is brown and sleeps in the hall."
+
+
+def cut(b, reply="The garden is nice. " + REST, persona="default", client="pc", recall_k=4):
+    gw, indexer = FakeGateway(reply=reply), BankIndexer(b)
+    reg = SessionRegistry(b.store, gw, lambda p, c: SessionConfig(user_name="Andy", assistant_name="alba", recall_k=recall_k), indexer=indexer)
+    s, _ = reg.open(persona, client)
+    turn = list(s.submit_text("hello", "Andy"))[0]["turn_id"]
+    s.interrupt(turn, "The garden is nice.")
+    assert indexer.wait_idle()
+    return s, gw, indexer, reg, turn
+
+
+def flags(b):
+    if b.store.writer:
+        assert b.store.writer.flush()
+    with b.db.tx() as c:
+        return c.execute("SELECT spoken, unspoken, was_revisited, revisited_by, client_id FROM memory.interrupted ORDER BY at").fetchall()
+
+
+@pytest.mark.parametrize("kind", ["bank", "abank"])
+def test_interrupted_speech_is_kept_apart_from_what_was_said(kind, request):
+    b = request.getfixturevalue(kind)
+    s, _, indexer, _, turn = cut(b, recall_k=0)
+    [m] = [x for x in b.recall("puppy") if x.source != "document"]
+    assert m.source == "unspoken" and m.text == REST and "nobody has heard" in m.line()
+    assert [x.text for x in b.recall("roses") if x.source == "entry"] == ["The garden is nice."]
+    [f] = flags(b)
+    assert (f["spoken"], f["unspoken"], f["was_revisited"], f["revisited_by"]) == ("The garden is nice.", REST, False, None)
+    s.interrupt(turn, "")                                       # nothing was said at all: everything is unspoken
+    assert indexer.wait_idle()
+    assert [x.source for x in b.recall("roses")] == ["unspoken"] and flags(b)[0]["unspoken"].startswith("The garden")
+
+
+@pytest.mark.parametrize("kind", ["bank", "abank"])
+def test_revisited_in_the_same_conversation(kind, request):
+    b = request.getfixturevalue(kind)
+    s, gw, indexer, _, _ = cut(b)
+    gw.reply = "As I was saying: " + REST
+    list(s.submit_text("what were you saying?", "Andy"))
+    assert indexer.wait_idle()
+    reply = [e for e in s.history(0, 50) if e["kind"] == "REPLY"][-1]
+    [f] = flags(b)
+    assert f["was_revisited"] is True and f["revisited_by"] == reply["entry_id"] and f["spoken"] == "The garden is nice."
+    assert "unspoken" not in [m.source for m in b.recall("puppy")] and b.latest_unspoken() is None
+
+
+@pytest.mark.parametrize("question", ["what were you saying before I cut you off?", "tell me about the puppy"])
+@pytest.mark.parametrize("kind", ["bank", "abank"])
+def test_revisited_from_another_device_by_asking_or_by_topic(kind, question, request):
+    b = request.getfixturevalue(kind)
+    _, gw, indexer, reg, _ = cut(b, client="phone")
+    laptop, _ = reg.open("default", "laptop")
+    gw.reply = REST
+    list(laptop.submit_text(question, "Andy"))
+    seen = text_of(gw.requests[-1]["messages"][-1])
+    assert "was interrupted here, and nobody has heard the rest" in seen and REST in seen
+    [f] = flags(b)
+    assert f["was_revisited"] is True and f["client_id"] == "phone"
+
+
+def test_other_topics_do_not_bring_it_up(bank):
+    _, gw, _, reg, _ = cut(bank, client="phone")
+    laptop, _ = reg.open("default", "laptop")
+    list(laptop.submit_text("quantum chromodynamics", "Andy"))
+    assert "nobody has heard" not in text_of(gw.requests[-1]["messages"][-1]) and flags(bank)[0]["was_revisited"] is False
+
+
+def test_the_same_rest_is_not_offered_twice(bank):
+    s, gw, _, _, _ = cut(bank)
+    list(s.submit_text("tell me about the puppy labrador", "Andy"))
+    seen = text_of(gw.requests[-1]["messages"][-1])
+    assert seen.count(REST) == 1
+
+
+def test_scope_and_erase(bank):
+    s, _, _, _, _ = cut(bank, persona="p1")
+    assert bank.latest_unspoken("p1").text == REST and bank.latest_unspoken("p2") is None
+    assert bank.recall("puppy", persona_id="p2") == []
+    s.clear()
+    assert bank.latest_unspoken() is None and bank.recall("puppy") == [] and flags(bank) == []
+
+
+def test_unspoken_is_backfilled(bank):
+    bank.text.down = True
+    cut(bank, recall_k=0)
+    bank.text.down = False
+    assert [m.source for m in bank.recall("puppy")] == []
+    assert bank.backfill()["unspoken"] == 1 and [m.source for m in bank.recall("puppy")] == ["unspoken"]
+    assert bank.backfill()["unspoken"] == 0
+
+
+def test_cut_off_before_a_word_was_heard_while_still_writing(bank):
+    gw, indexer = FakeGateway(reply="The labrador sleeps. Nothing else to say here at all.", delay=0.02), BankIndexer(bank)
+    s, _ = SessionRegistry(bank.store, gw, lambda p, c: SessionConfig(recall_k=0), indexer=indexer).open("default", "pc")
+    for ev in s.submit_text("hello", "Andy"):
+        if ev["type"] == "sentence":
+            s.interrupt(ev["turn_id"], "")
+    assert indexer.wait_idle()
+    assert [m.source for m in bank.recall("puppy")] == ["unspoken"] and flags(bank)[0]["spoken"] == ""
+
+
+def test_ordinary_replies_have_no_flag(bank):
+    r = session(bank.store)
+    put(bank, r.session_id, 1, "hello", kind=EntryKind.REPLY)
+    with bank.db.tx() as c:
+        row = c.execute("SELECT unspoken, was_revisited FROM memory.entries").fetchone()
+    assert (row["unspoken"], row["was_revisited"]) == ("", None)

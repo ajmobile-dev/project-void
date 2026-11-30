@@ -117,6 +117,9 @@ class PostgresConversationStore:
                       "WHERE session_id = %s AND archived_at IS NULL AND seq <= %s", (op["at"], op["session_id"], op["upto_seq"]))
             c.execute("UPDATE memory.entries SET archive_reason = 'cleared' "
                       "WHERE session_id = %s AND archive_reason = 'retention' AND seq <= %s", (op["session_id"], op["upto_seq"]))
+        elif kind == "revisit":     # interrupted speech of another conversation was said after all (or taken back)
+            c.execute("UPDATE memory.entries SET meta = meta || %s WHERE entry_id = %s AND session_id = %s",
+                      (Jsonb(clean(op["meta"])), op["entry_id"], op["session_id"]))
         else:
             raise ValueError(f"unknown op {kind!r}")
 
@@ -171,6 +174,9 @@ class PostgresConversationStore:
             known = self._live.get(session_id, {})
             if entry_id in known:
                 known[entry_id] = (known[entry_id][0], status is not EntryStatus.PENDING, committed_at)
+
+    def mark_revisited(self, session_id: str, entry_id: str, meta: dict) -> None:
+        self._write({"op": "revisit", "session_id": session_id, "entry_id": entry_id, "meta": dict(meta)})
 
     def load_entries(self, session_id: str) -> list[TimelineEntry]:
         self._settle()

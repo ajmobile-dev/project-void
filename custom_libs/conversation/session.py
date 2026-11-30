@@ -30,6 +30,7 @@ from .media import audio_part, image_part, jpeg_frames
 from .model import (ConversationError, EntryKind, EntryStatus, Modality, SessionConfig, SessionRecord,
                     TimelineEntry, embedded_traits, ev_committed, ev_error, ev_sentence, ev_started, ev_token,
                     new_id, with_traits)
+from .revisit import asks_to_resume, was_said
 from .store import IConversationStore
 
 RECENT_WINDOW = 24          # entries this recent are assumed to be in the prompt; recall looks further back
@@ -72,6 +73,8 @@ class ConversationSession:
         self._speaker: Optional[str] = None          # turn_id that owns the speaking lane
         self._turns: dict[str, Turn] = {}
         self._ended_turns: dict[str, TimelineEntry] = {}
+        self._offered: list[dict] = []               # interrupted speech in the latest prompt: what a reply may revisit
+        self._watch: dict[str, list[dict]] = {}      # reply entry id -> what was offered to it (the last few replies)
         self._perceiving = False
         self._scopes: set[CancelScope] = set()       # condensing outside a speaking turn (tool requests)
         self._client_gone = client_gone
@@ -160,15 +163,25 @@ class ConversationSession:
         found = [by_id[i] for i, _ in hits if i in by_id]
         return sorted(found, key=lambda e: e.seq)
 
-    def _memories(self, query: str, visible: list[TimelineEntry]) -> list[str]:
+    def _memories(self, query: str, visible: list[TimelineEntry], cut_off: Optional[TimelineEntry] = None) -> list[str]:
         """Lines from the memory bank, when the broker has one (memory_bank.BankIndexer): other conversations,
         documents, and this one beyond its recent window."""
         k = int(self.config.recall_k)
         if not (hasattr(self.indexer, "recall_memories") and k > 0 and query.strip()):
             return []
         recent = {e.entry_id for e in visible[-RECENT_WINDOW:]}
-        return [m.line() for m in self.indexer.recall_memories(self.session_id, self.record.persona_id, query, k, recent,
-                                                               self.config.recall_min_score)]
+        if cut_off is not None:
+            recent.add("u:" + cut_off.entry_id)     # its unspoken rest is in the prompt already
+        found = self.indexer.recall_memories(self.session_id, self.record.persona_id, query, k, recent,
+                                             self.config.recall_min_score)
+        if cut_off is None and asks_to_resume(query) and hasattr(self.indexer, "latest_unspoken"):
+            latest = self.indexer.latest_unspoken(self.session_id, self.record.persona_id)
+            if latest is not None and latest.id not in {m.id for m in found if m.source == "unspoken"}:
+                found = [latest, *found]
+        with self._lock:
+            self._offered += [{"session_id": m.session_id, "entry_id": m.id, "unspoken": m.text}
+                              for m in found if m.source == "unspoken"]
+        return [m.line() for m in found]
 
     def _prompt_entries(self, upto_seq: int, cameras: int) -> list[TimelineEntry]:
         """The visible entries, with only the newest `cameras` video descriptions of each camera."""
@@ -186,9 +199,17 @@ class ConversationSession:
                 scope: Optional[CancelScope] = None) -> tuple[list[dict], int]:
         visible = self._prompt_entries(upto_seq, int(self.config.camera_entries_in_prompt if cameras is None else cameras))
         recalled = self._recall(query, visible)
-        memories = self._memories(query, visible)
+        # Only when asked for: with it always in view, E4B answered unrelated questions with it (1 of 18, 2026-11-30).
+        cut_off = next((e for e in reversed(visible) if e.kind is EntryKind.REPLY and e.meta.get("unspoken")
+                        and not e.meta.get("was_revisited") and e.status is EntryStatus.INTERRUPTED), None) \
+            if asks_to_resume(query) else None
+        if query.strip():
+            with self._lock:
+                self._offered = [{"session_id": self.session_id, "entry_id": cut_off.entry_id,
+                                  "unspoken": cut_off.meta["unspoken"]}] if cut_off is not None else []
+        memories = self._memories(query, visible, cut_off)
         messages = self.assembler.assemble(self.config, visible, new_lines, media, scene, recalled, memories,
-                                           now=self.clock(), persona=self._persona_text(scope))
+                                           now=self.clock(), persona=self._persona_text(scope), cut_off=cut_off)
         budgeted, safe_max, telemetry = self.gateway.budget(messages, max_new_tokens)
         telemetry = dict(telemetry or {}, recalled=len(recalled) + len(memories))
         with self._lock:
@@ -275,8 +296,9 @@ class ConversationSession:
         if first:
             meta = {"error": code} if code else None
             if status is EntryStatus.INTERRUPTED:
-                meta = {"interrupted_at_char": len(text)}
+                meta = {"interrupted_at_char": len(text), **self._unspoken(turn.emitted, text)}
             self._finalize(turn.reply, status, text, meta)
+            self._note_revisits(turn.reply)
             turn.scope.cancel()
             if turn.handle is not None:
                 turn.handle.cancel()
@@ -324,6 +346,7 @@ class ConversationSession:
             if condense and input_entry is not None:
                 self._condense_entry(input_entry, turn.scope)
             messages, safe_max = self._prompt(upto, new_lines, media, scene, query, max_new, scope=turn.scope)
+            self._watch_reply(reply)
             timeout = float(options.get("turn_timeout_s", self.config.turn_timeout_s))
             timer = threading.Timer(timeout, lambda: self._end_turn(
                 turn, EntryStatus.FAILED, turn.emitted.strip(), "InferenceFailed",
@@ -377,13 +400,14 @@ class ConversationSession:
             yield ev_committed(turn_id, turn.reply)
 
     def interrupt(self, turn_id: str, spoken_text: str) -> TimelineEntry:
-        """Barge-in: keep only what was actually spoken. Idempotent."""
+        """Barge-in: keep only what was actually spoken. Idempotent. Also for a reply that is already finished
+        (the model writes faster than anyone speaks), if it is the newest one."""
         with self._lock:
             turn = self._turns.get(turn_id)
             done = self._ended_turns.get(turn_id)
         if turn is None:
             if done is not None:
-                return done
+                return self._shorten(done, spoken_text)
             raise ConversationError("TurnNotFound", turn_id)
         return self._end_turn(turn, EntryStatus.INTERRUPTED, str(spoken_text or "").strip())
 
@@ -408,6 +432,70 @@ class ConversationSession:
                                   meta={"model": str(options["heard_by"])} if options.get("heard_by") else {})
         return self.speak(entry, [], None, options, options.get("scene"), query=text[:2000],
                           condense=entry.kind is EntryKind.UTTERANCE)
+
+    @staticmethod
+    def _unspoken(generated: str, spoken: str) -> dict:
+        """{"generated", "unspoken"} for an interrupted reply's meta: everything the model wrote, and the part that
+        was never said aloud. {} when all of it was, or when the spoken text isn't its beginning."""
+        words, said = str(generated or "").split(), str(spoken or "").split()
+        if len(said) >= len(words) or words[:len(said)] != said:
+            return {}
+        return {"generated": str(generated).strip(), "unspoken": " ".join(words[len(said):]), "was_revisited": False}
+
+    def _watch_reply(self, reply: TimelineEntry) -> None:
+        with self._lock:
+            self._watch[reply.entry_id] = [dict(o) for o in self._offered]
+            while len(self._watch) > 8:
+                self._watch.pop(next(iter(self._watch)))
+
+    def _note_revisits(self, reply: TimelineEntry) -> None:
+        """Sets was_revisited on the interrupted speech this reply really says, by its words; and takes it back if the
+        reply is itself cut before saying it. Never breaks a turn."""
+        try:
+            with self._lock:
+                watched = list(self._watch.get(reply.entry_id, ()))
+            for o in watched:
+                said = reply.rendered and was_said(o["unspoken"], reply.text)
+                if said == o.get("said", False):
+                    continue
+                o["said"] = said
+                meta = {"was_revisited": said, "revisited_by": reply.entry_id if said else "",
+                        "revisited_at": self.clock() if said else 0}
+                with self._lock:
+                    entry = next((e for e in self._entries if e.entry_id == o["entry_id"]), None)
+                    if entry is not None:
+                        entry.meta.update(meta)
+                        self.store.update_status(self.session_id, entry.entry_id, entry.status, entry.text,
+                                                 entry.committed_at, meta)
+                if entry is None and hasattr(self.indexer, "mark_revisited"):
+                    self.indexer.mark_revisited(o["session_id"], o["entry_id"], meta)
+        except Exception as e:
+            print(f"[conversation] WARN {self.session_id}: was_revisited not recorded: {type(e).__name__}: {e}", flush=True)
+
+    def _shorten(self, reply: TimelineEntry, spoken_text: str) -> TimelineEntry:
+        """Cuts a finished reply down to its beginning that was spoken. It can only get shorter, never be rewritten;
+        meta keeps everything the model wrote ("generated") and the part never said aloud ("unspoken")."""
+        spoken = str(spoken_text or "").split()
+        with self._lock:
+            newest = next((e for e in reversed(self._entries) if e.kind is EntryKind.REPLY), None)
+            if newest is not reply or not reply.rendered:        # an older reply, erased, or failed
+                return reply
+            words = reply.text.split()
+            if words[:len(spoken)] != spoken:
+                if reply.status is EntryStatus.INTERRUPTED:     # cut before: that stands
+                    return reply
+                raise ConversationError("InvalidArgument", "spoken_text is not the beginning of the reply")
+            if len(spoken) == len(words):
+                return reply
+            text = " ".join(spoken)
+            meta = {"interrupted_at_char": len(text), **self._unspoken(reply.meta.get("generated", reply.text), text)}
+            reply.status, reply.text = EntryStatus.INTERRUPTED, text
+            reply.meta.update(meta)
+            self.store.update_status(self.session_id, reply.entry_id, reply.status, text, reply.committed_at, meta)
+        if hasattr(self.indexer, "amend"):
+            self.indexer.amend(reply)
+        self._note_revisits(reply)
+        return reply
 
     def submit_audio(self, raw: bytes, sample_rate: int, dtype: str, shape, speaker: str = "",
                      options: Optional[dict] = None) -> Iterator[dict]:
@@ -463,6 +551,8 @@ class ConversationSession:
                 actor=self.config.assistant_name, text=response, turn_id=turn_id, context_upto_seq=utt.seq,
                 meta=self._made_by(),
                 status=EntryStatus.COMMITTED if response else EntryStatus.FAILED)))
+            self._watch_reply(entries[-1])
+            self._note_revisits(entries[-1])
             return {"turn_id": turn_id, "entries": [e.to_dict() for e in entries], "response": response}
         except Cancelled:
             raise ConversationError("SessionClosed", f"{self.session_id}: the tool request was stopped while condensing")

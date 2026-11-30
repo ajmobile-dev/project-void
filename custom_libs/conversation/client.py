@@ -44,6 +44,7 @@ class ConversationClient:
         self._lock = threading.RLock()
         self._session_id: Optional[str] = None
         self._sent_persona: Any = None
+        self._turn: Optional[tuple[str, str]] = None        # (session, turn) of the latest reply, for interrupt()
         self.resumed = False
 
     # ------------------------------------------------------------------ plumbing
@@ -112,6 +113,7 @@ class ConversationClient:
     def sentences(self, text: str, speaker: str = "", options: Optional[dict] = None) -> Iterator[str]:
         """One turn: yields sentences for TTS. Closing the iterator early keeps only what was generated so
         far. Raises RuntimeError("[Code] message") if the turn fails."""
+        self._turn = None
         self.sync_persona()
         for attempt in (1, 2):
             sid, retry, spoke = self.open(), False, False
@@ -120,7 +122,9 @@ class ConversationClient:
                 try:
                     events = p.submit_text(sid, text, speaker, dict(options or {}))
                     for ev in events:
-                        if ev["type"] == "sentence":
+                        if ev["type"] == "turn_started":
+                            self._turn = (sid, ev["turn_id"])
+                        elif ev["type"] == "sentence":
                             spoke = True
                             yield ev["text"]
                         elif ev["type"] == "error":
@@ -140,6 +144,20 @@ class ConversationClient:
             if not retry:
                 return
             self._forget(sid)
+
+    def interrupt(self, spoken_text: str = "") -> Optional[dict]:
+        """Barge-in, from any thread: ends the latest reply and keeps only the beginning that was spoken, also when
+        the model had finished writing it. Returns the reply's entry, or None if there is nothing to interrupt."""
+        turn = self._turn
+        if turn is None:
+            return None
+        try:
+            with self._proxy() as p:
+                return p.interrupt(turn[0], turn[1], spoken_text)["entry"]
+        except RuntimeError as e:
+            if str(e).startswith(("[TurnNotFound]", *REOPEN_CODES)):        # the broker restarted, or was erased
+                return None
+            raise
 
     # ------------------------------------------------------------------ what the model should know
     def video(self, motion_jpeg: bytes, present: Optional[list] = None, options: Optional[dict] = None) -> dict:

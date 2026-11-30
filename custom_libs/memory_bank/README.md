@@ -51,6 +51,11 @@ prompt gets up to `recall_k` lines under `[long-term memory ...]`, each with its
 - Older than the 12-hour prompt window is still remembered.
 - Camera clips are remembered as text. Frames are not stored; pictures you share are.
 
+## Interrupted speech
+
+`memory.interrupted` lists every reply that was cut off: what was heard, what wasn't, and `was_revisited` (with the
+reply that said it, `revisited_by`). These columns follow the entry's `meta`; change them there.
+
 ## Turning it on
 
 In the broker's init config (or `$VOID_DATABASE`, `$VOID_EMBED_URL`, `$VOID_VISION_URL`):
@@ -67,6 +72,7 @@ Without `database` the broker keeps its JSONL logs, as before. Without the embed
 | File | What |
 |---|---|
 | `migrations/001_memory_bank.sql` | The schema. Applied files are never edited: add `002_...sql` |
+| `migrations/002_...`, `003_...` | Recall ranking; interrupted speech |
 | `db.py` | Connections, migrations |
 | `provenance.py` | Model names and first-sight trust |
 | `writer.py` | Write-behind with callbacks |

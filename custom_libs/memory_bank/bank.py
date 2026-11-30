@@ -50,7 +50,7 @@ class IVisionEmbedder(Protocol):
 
 @dataclass
 class Memory:
-    source: str            # 'entry' or 'document'
+    source: str            # 'entry', 'document', or 'unspoken' (what an interrupted reply never got to say)
     id: str
     session_id: Optional[str]
     actor: str             # who said it; the file name for a document
@@ -70,6 +70,8 @@ class Memory:
         origin = ""
         if self.model:
             origin = f" (by {self.model}, {'unreviewed' if not self.verdict else f'{self.verdict} by {self.reviewer}'})"
+        if self.source == "unspoken":
+            return f"{when} {who}{origin} was interrupted here, and nobody has heard the rest, which was: \"{self.text}\""
         return f"{when} {who}{origin}: {self.text}"
 
 
@@ -128,7 +130,7 @@ class MemoryBank:
         with self.db.tx() as c:
             emb = self._embedder_id(c, embedder, space)
             for i, lit in rows:     # the row may have been forgotten since it was embedded: then there is nothing to index
-                c.execute(f"INSERT INTO memory.{table}_vectors ({key}, embedder_id, v) SELECT {key}, %s, %s::vector FROM memory.{ {'entry': 'entries', 'chunk': 'chunks', 'image': 'images'}[table] } "
+                c.execute(f"INSERT INTO memory.{table}_vectors ({key}, embedder_id, v) SELECT {key}, %s, %s::vector FROM memory.{ {'entry': 'entries', 'chunk': 'chunks', 'image': 'images', 'unspoken': 'entries'}[table] } "
                           f"WHERE {key} = %s ON CONFLICT DO NOTHING", (emb, lit, i))
         return len(rows)
 
@@ -145,6 +147,40 @@ class MemoryBank:
             return 0
         vectors = self.text.embed([f"{e.actor}: {e.text}" for e in entries])
         return self._put_vectors("entry", "entry_id", self.text.model, "text", [e.entry_id for e in entries], vectors)
+
+    def index_unspoken(self, entries: list[TimelineEntry]) -> int:
+        """What interrupted replies never got to say, searchable on its own (recall source 'unspoken')."""
+        entries = [e for e in entries if str(e.meta.get("unspoken") or "").strip()]
+        if not self.text or not entries:
+            return 0
+        with self.db.tx() as c:
+            known = {r["entry_id"] for r in c.execute(
+                "SELECT v.entry_id FROM memory.unspoken_vectors v JOIN memory.embedders b USING (embedder_id) "
+                "WHERE b.name = %s AND v.entry_id = ANY (%s)", (self.text.model, [e.entry_id for e in entries])).fetchall()}
+        entries = [e for e in entries if e.entry_id not in known]
+        if not entries:
+            return 0
+        vectors = self.text.embed([f"{e.actor}: {e.meta['unspoken']}" for e in entries])
+        return self._put_vectors("unspoken", "entry_id", self.text.model, "text", [e.entry_id for e in entries], vectors)
+
+    def amend_entry(self, entry: TimelineEntry) -> None:
+        """The entry's text was cut (barge-in): its vectors, of every embedder, are replaced."""
+        with self.db.tx() as c:
+            c.execute("DELETE FROM memory.entry_vectors WHERE entry_id = %s", (entry.entry_id,))
+            c.execute("DELETE FROM memory.unspoken_vectors WHERE entry_id = %s", (entry.entry_id,))
+        if entry.text.strip():
+            self.index_entries([entry])
+        self.index_unspoken([entry])
+
+    def latest_unspoken(self, persona_id: Optional[str] = None, session_id: Optional[str] = None) -> Optional[Memory]:
+        """The newest interrupted speech that has not been revisited."""
+        with self.db.tx() as c:
+            r = c.execute("SELECT 'unspoken' AS source, entry_id AS id, session_id, actor, at, unspoken AS text, 1.0 AS score, "
+                          "NULL AS similarity, model, trust, NULL AS verdict, NULL AS reviewer FROM memory.interrupted "
+                          "WHERE NOT was_revisited AND (%(p)s::text IS NULL OR persona_id = %(p)s) "
+                          "AND (%(s)s::text IS NULL OR session_id = %(s)s) ORDER BY at DESC LIMIT 1",
+                          {"p": persona_id, "s": session_id}).fetchone()
+        return Memory(**r) if r else None
 
     def remember_document(self, filename: str, text: str, shared_by: str = "", session_id: Optional[str] = None,
                           mime: str = "text/plain", meta: Optional[dict] = None) -> int:
@@ -250,13 +286,16 @@ class MemoryBank:
     # ------------------------------------------------------------------ upkeep
     def backfill(self, batch: int = 32) -> dict:
         """Adds the vectors that are missing (embedder was off, new, or down). Safe to rerun."""
-        done = {"entries": 0, "chunks": 0, "images": 0}
+        done = {"entries": 0, "chunks": 0, "images": 0, "unspoken": 0}
         jobs = []
         if self.text:
             kinds = "('" + "','".join(sorted(k.value for k in INDEXED_KINDS)) + "')"
             jobs += [("entries", "entry", "entry_id", "text", self.text.model,
                       "SELECT entry_id AS id, actor || ': ' || text AS item FROM memory.entries t WHERE status IN ('COMMITTED','INTERRUPTED') "
                       f"AND text <> '' AND kind IN {kinds} AND archive_reason IS DISTINCT FROM 'cleared'", self.text.embed),
+                     ("unspoken", "unspoken", "entry_id", "text", self.text.model,
+                      "SELECT entry_id AS id, actor || ': ' || unspoken AS item FROM memory.entries t WHERE status = 'INTERRUPTED' "
+                      "AND unspoken <> '' AND archive_reason IS DISTINCT FROM 'cleared'", self.text.embed),
                      ("chunks", "chunk", "chunk_id", "text", self.text.model,
                       "SELECT t.chunk_id AS id, d.filename || ': ' || t.text AS item FROM memory.chunks t JOIN memory.documents d USING (document_id) WHERE true",
                       self.text.embed)]
@@ -343,8 +382,11 @@ class BankIndexer:
             start(None)
 
     def submit(self, entry: TimelineEntry) -> None:
-        if entry.rendered and entry.kind in INDEXED_KINDS and entry.text.strip() and self.bank.text:
+        if entry.rendered and entry.kind in INDEXED_KINDS and (entry.text.strip() or entry.meta.get("unspoken")) and self.bank.text:
             self._put(("entry", entry), entry.entry_id)
+
+    def amend(self, entry: TimelineEntry) -> None:
+        self._put(("amend", entry), entry.entry_id)
 
     def remember_document(self, filename: str, text: str, shared_by: str, session_id: str) -> None:
         self._put(("document", filename, text, shared_by, session_id), f"session:{session_id}")
@@ -361,7 +403,10 @@ class BankIndexer:
                 except queue.Empty:
                     break
             entries = [j[1] for j in jobs if j[0] == "entry"]
-            work = ([lambda: self.bank.index_entries(entries)] if entries else [])
+            spoken = [e for e in entries if e.text.strip()]
+            work = ([lambda: self.bank.index_entries(spoken)] if spoken else [])
+            work += ([lambda: self.bank.index_unspoken(entries)] if entries else [])
+            work += [lambda j=j: self.bank.amend_entry(j[1]) for j in jobs if j[0] == "amend"]
             work += [self.bank.backfill for j in jobs if j[0] == "backfill"]
             work += [lambda j=j: self.bank.remember_document(*j[1:]) for j in jobs if j[0] == "document"]
             work += [lambda j=j: self.bank.remember_image(*j[1:]) for j in jobs if j[0] == "image"]
@@ -381,6 +426,18 @@ class BankIndexer:
 
     def recall(self, *a, **k) -> list:
         return []           # recall_memories covers this session too
+
+    def mark_revisited(self, session_id: str, entry_id: str, meta: dict) -> None:
+        self.bank.store.mark_revisited(session_id, entry_id, meta)
+
+    def latest_unspoken(self, session_id: str, persona_id: str) -> Optional[Memory]:
+        try:
+            return self.bank.latest_unspoken(persona_id if self.recall_scope == "persona" else None,
+                                             session_id if self.recall_scope == "session" else None)
+        except Exception as e:
+            self.errors += 1
+            print(f"[memory] WARN interrupted speech not found: {type(e).__name__}: {e}", flush=True)
+            return None
 
     def recall_memories(self, session_id: str, persona_id: str, query: str, k: int, exclude: set,
                         min_score: float) -> list[Memory]:

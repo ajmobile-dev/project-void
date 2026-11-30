@@ -17,6 +17,7 @@ Pure functions of their inputs: no locks, no I/O.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Iterable, Optional
 
@@ -108,6 +109,7 @@ class PromptAssembler:
         scene: Optional[dict] = None,
         recalled: Optional[list[TimelineEntry]] = None,
         memories: Optional[list[str]] = None,
+        cut_off: Optional[TimelineEntry] = None,
         now: Optional[float] = None,
         persona: Optional[str] = None,
     ) -> list[dict[str, Any]]:
@@ -131,6 +133,15 @@ class PromptAssembler:
                 role, text = self.render(e)
                 who = config.assistant_name if role == "assistant" else ""
                 current.append(f"  {stamp(e.observed_at)} {who + ': ' if who else ''}{text}")
+        if cut_off is not None:
+            said = " ".join(cut_off.text.split())
+            rest = " ".join(str(cut_off.meta.get("unspoken", "")).split())[:1500]
+            begun = re.split(r"(?<=[.!?])\s+", said)[-1] if said and said[-1] not in ".!?" else ""    # the sentence it was cut in
+            current.append(f"[notice] At {clock(cut_off.observed_at)} {config.assistant_name} was interrupted"
+                           + (f' after saying "{said[-300:]}"' if said else " before saying anything")
+                           + f'. Nobody has heard the rest, which was: "{rest}" If you are asked what you were saying, or told '
+                           f'to go on, say exactly this, word for word, without rewording it: "{(begun + " " + rest).strip()}" '
+                           "Otherwise answer what is said now and leave it out.")
         if memories:
             current.append("[long-term memory: may help, may be wrong; what a model wrote is named, and is only as "
                            "good as that model unless confirmed or corrected]")

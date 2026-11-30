@@ -110,6 +110,13 @@ class InMemoryVectorIndex:
                 break
         return out
 
+    def remove(self, session_id, entry_id) -> None:
+        with self._lock:
+            for ids, seqs, vecs in self._data.get(session_id, {}).values():
+                while entry_id in ids:
+                    i = ids.index(entry_id)
+                    del ids[i], seqs[i], vecs[i]
+
     def drop_session(self, session_id) -> None:
         with self._lock:
             self._data.pop(session_id, None)
@@ -137,6 +144,12 @@ class MemoryIndexer:
                 self._pending += 1
             self._q.put(entry)
 
+    def amend(self, entry: TimelineEntry) -> None:
+        """The entry's text was cut (barge-in): what was never said must not be found."""
+        with self._cv:
+            self._pending += 1
+        self._q.put(entry)
+
     def _run(self):
         while True:
             items = [self._q.get()]
@@ -146,8 +159,12 @@ class MemoryIndexer:
                 except queue.Empty:
                     break
             try:
-                vectors = self.embedder.embed([f"{e.actor}: {e.text}" for e in items])
-                for e, v in zip(items, vectors):
+                for e in items:         # a new text replaces the old one
+                    if hasattr(self.index, "remove"):
+                        self.index.remove(e.session_id, e.entry_id)
+                items_now = [e for e in {e.entry_id: e for e in items}.values() if self.wants(e)]
+                vectors = self.embedder.embed([f"{e.actor}: {e.text}" for e in items_now]) if items_now else []
+                for e, v in zip(items_now, vectors):
                     self.index.add(e.session_id, e.entry_id, e.seq, self.embedder.model, v)
             except Exception as ex:  # never let the indexer die; recall just finds less
                 self.errors += 1
