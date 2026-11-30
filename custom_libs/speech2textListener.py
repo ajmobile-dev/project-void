@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 
+import collections
 import queue
 import threading
 import contextlib
@@ -101,8 +102,12 @@ class realtimeSTTModel(threading.Thread):
 class SentenceIsolatedTranscriber(threading.Thread):
 
 
-    def __init__(self, model_name: str, endpoint: TranscriptionEndpoint, n_threads: int = 2):
-
+    def __init__(self, model_name: str, endpoint: TranscriptionEndpoint, n_threads: int = 2,
+                 silence_duration_sec: float = 3, silence_threshold: float = 0.015, preroll_sec: float = 0.0, on_block=None):
+        """
+        preroll_sec: sound from just before the first loud block that is kept, so a first word isn't clipped
+        on_block: called with every microphone block (float32, 16 kHz) in the audio thread; must return at once
+        """
 
         with silence_annoying_logging():
             # Core Configuration
@@ -114,8 +119,8 @@ class SentenceIsolatedTranscriber(threading.Thread):
             super().__init__()
 
             # Silence / Phrase tuning parameters
-            self.silence_threshold = 0.015  # Energy below this value is treated as quiet air
-            self.silence_duration_sec = 3  # Length of pause needed to signify the end of a sentence
+            self.silence_threshold = silence_threshold  # Energy below this value is treated as quiet air
+            self.silence_duration_sec = silence_duration_sec  # Length of pause needed to signify the end of a sentence
             self.min_phrase_duration_sec = 0.4  # Ignores pops, mic bumps, or coughs
 
             self.model = Model(
@@ -129,11 +134,20 @@ class SentenceIsolatedTranscriber(threading.Thread):
 
             # Audio block buffers
             self.speech_buffer = []
+            self.preroll_used = 0
             self.silent_chunks_count = 0
-            self.silence_limit = int(self.silence_duration_sec / self.block_duration_sec)
+            self.silence_limit = max(1, round(self.silence_duration_sec / self.block_duration_sec))
+            self.preroll = collections.deque(maxlen=round(preroll_sec / self.block_duration_sec))
+            self.on_block = on_block
 
     def _audio_callback(self, indata, frames, time_info, status):
-        self.audio_queue.put(indata.copy())
+        block = indata.copy()
+        self.audio_queue.put(block)
+        if self.on_block is not None:
+            try:
+                self.on_block(block)
+            except Exception as e:      # the microphone goes on whatever listens to it
+                print(f"[microphone] WARN {type(e).__name__}: {e}")
 
     def _process_isolated_phrase(self):
         """Helper to run the standalone audio block through the engine once."""
@@ -141,7 +155,7 @@ class SentenceIsolatedTranscriber(threading.Thread):
             return
 
         total_duration = len(self.speech_buffer) * self.block_duration_sec
-        if total_duration < self.min_phrase_duration_sec:
+        if total_duration - self.preroll_used * self.block_duration_sec < self.min_phrase_duration_sec:
             self.speech_buffer.clear()
             return
 
@@ -184,6 +198,10 @@ class SentenceIsolatedTranscriber(threading.Thread):
 
             if rms > self.silence_threshold:
                 # Active speech detected
+                if not self.speech_buffer:
+                    self.preroll_used = len(self.preroll)
+                    self.speech_buffer.extend(self.preroll)
+                    self.preroll.clear()
                 self.speech_buffer.append(flattened)
                 self.silent_chunks_count = 0
             else:
@@ -196,6 +214,8 @@ class SentenceIsolatedTranscriber(threading.Thread):
                     if self.silent_chunks_count >= self.silence_limit:
                         self._process_isolated_phrase()
                         self.silent_chunks_count = 0
+                else:
+                    self.preroll.append(flattened)
 
             self.audio_queue.task_done()
 

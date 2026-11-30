@@ -64,6 +64,8 @@ class SpeechPlayer:
         self._hidden = 0                        # samples written but not yet out of the speaker
         self._gain = 1.0
         self._spoken = ""
+        self.replies = 0                        # how many replies were begun: tells one from the next
+        self.was_stopped = False                # did stop() end the last reply?
 
     # ------------------------------------------------------------------ from any thread
     @property
@@ -121,31 +123,53 @@ class SpeechPlayer:
             ahead = threading.Semaphore(int(MAX_AHEAD_S / BLOCK_S))
             with self._lock:
                 self._stop, self._done, self._parts, self._hidden, self._gain = stop, done, [], 0, 1.0
-            worker = threading.Thread(target=self._synthesize, args=(sentences, voice, q, ahead, stop, errors),
-                                      name="speech-synthesis", daemon=True)
-            worker.start()
+                self.replies += 1
+            texts: "queue.Queue[Optional[str]]" = queue.Queue()
+            workers = [threading.Thread(target=self._read, args=(sentences, texts, stop, errors), name="speech-reader", daemon=True),
+                       threading.Thread(target=self._synthesize, args=(texts, voice, q, ahead, stop, errors),
+                                        name="speech-synthesis", daemon=True)]
+            for w in workers:
+                w.start()
             try:
                 self._play(q, ahead, stop, on_sentence, on_audio)
             finally:
-                stopped = stop.is_set()
                 with self._lock:
+                    self.was_stopped = stopped = stop.is_set()
                     self._spoken = spoken = self._spoken_locked()
                     self._stop = None
                 stop.set()
                 done.set()
             if not stopped:
-                worker.join()
+                for w in workers:
+                    w.join()
                 if errors:
                     raise errors[0]
             return spoken
 
-    def _synthesize(self, sentences, voice, q, ahead, stop, errors) -> None:
+    def _read(self, sentences, texts, stop, errors) -> None:
+        """Reads the reply as fast as the model writes it. Pyro5 streams are pulled: waiting for the voice here would
+        hold the model's text back, and an interruption would lose what it hadn't been asked for yet."""
         reply = None
-        size = max(1, int(self.sample_rate * BLOCK_S))
         try:
             reply = sentences()
             for sentence in reply:
-                text = str(sentence or "").strip()
+                if stop.is_set():
+                    break
+                texts.put(str(sentence or "").strip())
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            texts.put(None)
+            if reply is not None and hasattr(reply, "close"):
+                try:
+                    reply.close()
+                except Exception:
+                    pass
+
+    def _synthesize(self, texts, voice, q, ahead, stop, errors) -> None:
+        size = max(1, int(self.sample_rate * BLOCK_S))
+        try:
+            while (text := texts.get()) is not None:
                 if stop.is_set():
                     break
                 if not text:
@@ -178,11 +202,6 @@ class SpeechPlayer:
             errors.append(e)
         finally:
             q.put(None)
-            if reply is not None and hasattr(reply, "close"):
-                try:
-                    reply.close()
-                except Exception:
-                    pass
 
     def _stream(self):
         if self._open is not None:

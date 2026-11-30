@@ -57,6 +57,14 @@ try:
         default=2.5,
         help="Client-side RAM avatar jitter buffer in seconds (2.0 to 4.0)",
     )
+    parser.add_argument(
+        "-bi",
+        "--barge_in",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help="talk over the voice to stop it. auto: only when microphone and speaker are one USB device that cancels its "
+        "own echo (a speakerphone or headset); otherwise the microphone is muted while the voice speaks, as before. Voice only.",
+    )
     args = parser.parse_args()
     args.voice = args.voice.lower()
 
@@ -73,6 +81,8 @@ from io import BytesIO
 import _audio
 import mimetypes
 from _face_utils_v2 import FaceIDService
+from barge_in import BargeIn, cancels_its_own_echo
+from speech_player import SpeechPlayer
 from conversation.client import ConversationClient, conversation_uri
 import socket
 from _webcam_utils import stream
@@ -635,6 +645,12 @@ class UIModelClient(QMainWindow):
         self.stream_active_index = -1
         self.stream_paused = False
         self.is_muted = _audio.is_mic_muted()
+        self.player = SpeechPlayer(self.tts_streamer)
+        self.barge: BargeIn | None = None
+        if not face_enabled and use_barge_in():
+            self.barge = BargeIn(self.player, conversation.interrupt,
+                                 notify=lambda text: self.update_text("system", f"[{text}]"))
+        print(f"barge-in: {'on' if self.barge else 'off'}")
 
         self.slider_labels: dict[str, QLabel] = {}
         self.slider_widgets: dict[str, QSlider] = {}
@@ -1669,14 +1685,36 @@ class UIModelClient(QMainWindow):
         event.accept()
         self.shutdown("Window close triggered")
 
+    def _say(self, reply) -> None:
+        """Speaks a reply, sentence by sentence on the screen as each begins to sound. With barge-in the microphone
+        stays open, and the broker learns what was spoken if the reply is interrupted."""
+        def on_sentence(sentence: str) -> None:
+            filter_system.register_tts_output(sentence)
+            self.update_text(args.voice, sentence)
+
+        speak = self.barge.speak if self.barge else self.player.say
+        speak(reply, args.voice, on_sentence, self.sig_audio_chunk.emit)
+        if self.player.was_stopped:
+            self.update_text("system", "[interrupted]")
+
     def process(self, user_input: str, audio_data: AudioData) -> None:
         if args.no_inference:
             pass
         else:
             global do_inference
             user_input = user_input.lower().strip()
+            if not user_input:
+                return
+            # While a reply is spoken, its own echo is not an interruption; anything else is.
+            echo = filter_system.should_discard_stt(user_input)
+            if self.barge and not echo and self.barge.heard(user_input):
+                self.update_text(args.user_name, user_input)        # "stop": quiet, and nothing to answer
+                return
             with turn_lock:
-                _audio.mute(True)
+                open_mic = bool(self.barge and self.barge.enabled)
+                if not open_mic:
+                    _audio.mute(True)
+                muted_on_purpose = False
                 try:
                     if len(user_input) > 0:
                         if remove_punctuations(user_input).lower().strip() == "exit":
@@ -1688,9 +1726,10 @@ class UIModelClient(QMainWindow):
 
                         if "pause listening" in remove_punctuations(user_input):
                             _audio.mute(True)
+                            muted_on_purpose = True
                             return
 
-                        if not filter_system.should_discard_stt(user_input):
+                        if not echo:
                             self.update_text(args.user_name, user_input)
 
                             if do_inference:
@@ -1717,11 +1756,7 @@ class UIModelClient(QMainWindow):
                                         prebuffer_seconds=args.prebuffer_seconds,
                                     )
                                 else:
-                                    full_reply = self.tts_streamer.stream_audio(
-                                        reply(), voice=args.voice
-                                    )
-                                    if full_reply:
-                                        self.update_text(args.voice, full_reply)
+                                    self._say(reply)
 
                         else:
                             print(in_red(f"[system echo <<{user_input}>> is ignored]."))
@@ -1729,7 +1764,22 @@ class UIModelClient(QMainWindow):
                     self.report_error("reply", e)
                     raise e
                 finally:
-                    _audio.mute(False)
+                    if not open_mic and not muted_on_purpose:
+                        _audio.mute(False)
+
+
+def use_barge_in() -> bool:
+    """-bi on/off, or (auto) whether the default microphone and speaker are one echo-cancelling USB device."""
+    if args.barge_in != "auto":
+        return args.barge_in == "on"
+    try:
+        import pulsectl
+        with pulsectl.Pulse("v6-barge-in") as pulse:
+            info = pulse.server_info()
+            return cancels_its_own_echo(info.default_source_name, info.default_sink_name)
+    except Exception as e:
+        print(f"barge-in: devices unknown ({type(e).__name__}: {e})", file=sys.stderr)
+        return False
 
 
 # Register with TranscriptionEndpoint to eliminate metaclass conflicts
@@ -1758,8 +1808,11 @@ if __name__ == "__main__":
     sigint_timer.start(200)
     sigint_timer.timeout.connect(lambda: None)
 
+    # With barge-in the microphone is open all the time and hears you over the voice in pieces: a lower threshold,
+    # the moment before the first word, and every block to the detector. The wait after your last word: 1.2 s.
     transcriber = SentenceIsolatedTranscriber(
-        model_name="tiny.en", endpoint=_app
+        model_name="tiny.en", endpoint=_app, silence_duration_sec=1.2, preroll_sec=0.6,
+        **({"silence_threshold": 0.008, "on_block": _app.barge.feed} if _app.barge else {}),
     )
     _app.transcriber = transcriber
 

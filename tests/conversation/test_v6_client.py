@@ -70,6 +70,11 @@ class FakeOut:
     def __enter__(self): return self
     def __exit__(self, *a): return False
     def write(self, x): pass
+    def start(self): pass
+    def stop(self): pass
+    def abort(self): pass
+    def close(self): pass
+    latency = 0.0
 
 
 @pytest.fixture(scope="module")
@@ -97,12 +102,13 @@ def v6(tmp_path_factory):
 
     class TTS:
         sample_rate = 24000
-        spoken = []
+        spoken, wait = [], None
         def stream_audio(self, texts, voice="alba", **k):
             out = list(texts); self.spoken.append(out); return " ".join(out)
         def stream(self, texts, voice, **k):
             for t in texts:
                 self.spoken.append(t); yield np.zeros(2400, "float32")
+                if self.wait: self.wait.wait(5)     # a voice that is still speaking
 
     class Face:
         def _match_face(self, emb, threshold=0.45):
@@ -112,7 +118,9 @@ def v6(tmp_path_factory):
 
     class Filter:
         def __init__(self, **k): pass
+        told = []
         def should_discard_stt(self, t): return "echo" in t
+        def register_tts_output(self, t): self.told.append(t)
 
     muted = []
     import re as _re
@@ -144,7 +152,8 @@ def v6(tmp_path_factory):
     sys.argv = argv
     qt = m.QApplication.instance() or m.QApplication([])
     win = m.UIModelClient(str(persona), gemma_uri)
-    yield types.SimpleNamespace(m=m, win=win, qt=qt, g=gateway, face=face, gemma=gemma, persona=persona, muted=muted, tts=TTS)
+    yield types.SimpleNamespace(m=m, win=win, qt=qt, g=gateway, face=face, gemma=gemma, persona=persona, muted=muted, tts=TTS,
+                                filter=Filter)
     win.window_is_open = False
     daemon.shutdown()
     Pyro5.api.config.SERIALIZER = before
@@ -173,7 +182,7 @@ def test_voice_turn_through_tts(v6):
     v6.m.face_enabled = False
     v6.win.process("My name is ANDY", None)
     v6.win.process("What is my name?", None)
-    assert v6.tts.spoken[-1] == ["Hello there.", "How are you today?"]
+    assert v6.tts.spoken[-2:] == ["Hello there.", "How are you today?"]
     joined = "\n".join(text_of(x) for x in v6.g.last()["messages"])
     assert "my name is andy" in joined and "what is my name?" in joined and "Hello there." in joined
     assert "Joziah" not in joined
@@ -205,7 +214,7 @@ def test_no_face_turn_never_touches_the_face_host_and_the_panel_is_blank(v6, mon
     monkeypatch.setattr(v6.m.args, "face_pyro_host", None)      # any use of it would raise
     v6.face.pushed.clear()
     v6.win.process("Are you there without a face?", None)
-    assert v6.tts.spoken[-1] == ["Hello there.", "How are you today?"] and not v6.face.pushed
+    assert v6.tts.spoken[-2:] == ["Hello there.", "How are you today?"] and not v6.face.pushed
     assert "Are you there without a face?".lower() in pane(v6) and "failed]" not in pane(v6)
 
     def shot():
@@ -215,6 +224,136 @@ def test_no_face_turn_never_touches_the_face_host_and_the_panel_is_blank(v6, mon
     blank = shot()
     monkeypatch.setattr(v6.m, "face_enabled", True)
     assert shot() != blank                                      # the standby text is only for a face host
+
+
+def test_the_reply_appears_sentence_by_sentence_and_the_echo_filter_knows_it(v6):
+    v6.m.face_enabled = False
+    v6.filter.told.clear()
+    v6.win.process("say something", None)
+    assert v6.filter.told == ["Hello there.", "How are you today?"]
+
+
+@pytest.fixture()
+def barge(v6, monkeypatch):
+    """v6 with barge-in on, and a detector that only does what a test tells it."""
+    v6.m.face_enabled = False
+    b = v6.m.BargeIn(v6.win.player, v6.m.conversation.interrupt, notify=lambda t: v6.win.update_text("system", t),
+                     is_speech=lambda pcm: True)
+    monkeypatch.setattr(v6.win, "barge", b)
+    v6.muted.clear()
+    yield b
+    v6.tts.wait = None
+
+
+def talking(v6, text="tell me a story"):
+    """A reply that is being spoken, in a thread as the transcriber does it."""
+    v6.tts.wait = threading.Event()
+    t = threading.Thread(target=v6.win.process, args=(text, None), daemon=True)
+    t.start()
+    assert wait(lambda: v6.win.player.speaking and any(p.written for p in v6.win.player._parts))
+    return t
+
+
+def newest_reply(v6):
+    return [e for e in v6.m.conversation.history() if e["kind"] == "REPLY"][-1]
+
+
+def test_barge_in_stops_the_voice_and_the_broker_keeps_what_was_spoken(v6, barge):
+    t = talking(v6)
+    barge._on_stop()                                            # what the detector calls
+    t.join(5)
+    assert not t.is_alive() and not v6.m.turn_lock.locked()
+    r = newest_reply(v6)
+    assert r["status"] == "INTERRUPTED" and "today?" not in r["text"] and r["meta"]["unspoken"].endswith("today?")
+    assert r["meta"]["was_revisited"] is False and "[interrupted]" in pane(v6)
+    assert v6.muted == []                                       # the microphone was never touched
+
+
+def test_the_detector_hears_the_microphone(v6, barge):
+    import numpy as np
+    t = talking(v6)
+    loud = (np.random.default_rng(1).normal(size=(1600, 1)) * 0.1).astype("float32")
+    for _ in range(4):
+        barge.feed(loud)
+    t.join(5)
+    assert not t.is_alive() and newest_reply(v6)["status"] == "INTERRUPTED"
+
+
+def test_stop_is_not_answered(v6, barge):
+    t = talking(v6)
+    before = len(v6.g.requests)
+    v6.win.process("Stop.", None)
+    t.join(5)
+    assert not t.is_alive() and len(v6.g.requests) == before and "stop." in pane(v6).lower()
+
+
+def test_talking_over_it_with_a_question_stops_it_and_is_answered(v6, barge):
+    t = talking(v6)
+    v6.tts.wait, old = None, v6.tts.wait
+    v6.win.process("what about tomorrow?", None)
+    t.join(5)
+    replies = [e for e in v6.m.conversation.history() if e["kind"] == "REPLY"][-2:]
+    assert [r["status"] for r in replies] == ["INTERRUPTED", "COMMITTED"]
+    assert "what about tomorrow?" in "\n".join(text_of(m) for m in v6.g.last()["messages"])
+
+
+def test_its_own_echo_does_not_stop_it(v6, barge):
+    t = talking(v6)
+    threading.Thread(target=v6.win.process, args=("an echo of itself", None), daemon=True).start()
+    time.sleep(0.3)
+    assert v6.win.player.speaking
+    v6.tts.wait.set()
+    t.join(5)
+
+
+def test_without_barge_in_the_microphone_is_muted_as_before(v6, monkeypatch):
+    v6.m.face_enabled = False
+    monkeypatch.setattr(v6.win, "barge", None)
+    v6.muted.clear()
+    v6.win.process("hello", None)
+    assert v6.muted == [True, False]
+
+
+def test_when_barge_in_turned_itself_off_the_microphone_is_muted_again(v6, barge):
+    barge.enabled = False
+    v6.win.process("hello", None)
+    assert v6.muted == [True, False]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_pause_listening_stays_muted(v6, barge, monkeypatch, on):
+    if not on:
+        monkeypatch.setattr(v6.win, "barge", None)
+    v6.win.process("pause listening", None)
+    assert v6.muted[-1] is True
+
+
+def test_the_face_keeps_the_old_muting(v6, barge):
+    v6.m.face_enabled = True
+    v6.win.barge = None
+    v6.win.process("Say hi with a face", None)
+    v6.m.face_enabled = False
+    assert v6.muted == [True, False]
+
+
+@pytest.mark.parametrize("flag, same, want", [("on", False, True), ("off", True, False), ("auto", True, True), ("auto", False, False)])
+def test_when_it_is_used(v6, monkeypatch, flag, same, want):
+    monkeypatch.setattr(v6.m.args, "barge_in", flag)
+    monkeypatch.setattr(v6.m, "cancels_its_own_echo", lambda a, b: same)
+
+    class Pulse:
+        def __init__(self, n): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def server_info(self): return types.SimpleNamespace(default_source_name="a", default_sink_name="b")
+    monkeypatch.setitem(sys.modules, "pulsectl", types.SimpleNamespace(Pulse=Pulse))
+    assert v6.m.use_barge_in() is want
+
+
+def test_auto_is_off_when_the_devices_are_unknown(v6, monkeypatch):
+    monkeypatch.setattr(v6.m.args, "barge_in", "auto")
+    monkeypatch.setitem(sys.modules, "pulsectl", None)
+    assert v6.m.use_barge_in() is False
 
 
 def test_slider_saves_the_file_and_the_model_knows_before_it_answers(v6):

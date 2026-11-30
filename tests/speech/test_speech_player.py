@@ -265,6 +265,21 @@ def test_empty_and_blank_sentences():
     assert p.say(lambda: iter([]), "alba") == "" and len(cards) == 1
 
 
+def test_the_reply_is_read_as_fast_as_it_is_written():
+    read = []
+
+    def reply():
+        for s in ["y" * 60] * 5:
+            read.append(s)
+            yield s
+    p, _ = player(Voice(delay=0.2))         # a voice much slower than the model
+    t, _ = in_thread(p.say, reply, "alba")
+    time.sleep(0.3)
+    assert len(read) == 5
+    p.stop()
+    t.join(1)
+
+
 def test_synthesis_does_not_run_away():
     p, cards = player()
     v = p.tts
