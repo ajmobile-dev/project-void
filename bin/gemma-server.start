@@ -43,7 +43,9 @@ daemon.register(obj_or_class=model, objectId=_config.server_name)
 # session calls Gemma4Server in-process. Optional init-config keys:
 #   "conversation": {SessionConfig defaults, e.g. "assistant_name", "max_new_tokens", "facts": [...]},
 #   "conversation_dir": "/path/for/session/logs", "embed_url": "http://host:port" (memory search)
-# $VOID_DATA_DIR and $VOID_EMBED_URL work too.
+#   "database": "host=zeus user=void dbname=void" (PostgreSQL memory bank instead of logs, custom_libs/memory_bank),
+#   "vision_url": "http://host:port" (image search), "recall_scope": "all" | "persona" | "session"
+# $VOID_DATA_DIR, $VOID_EMBED_URL, $VOID_DATABASE and $VOID_VISION_URL work too.
 from pathlib import Path as _Path
 from conversation.service import create_service
 
@@ -56,6 +58,9 @@ conversation = create_service(
     defaults=_config.extra.get("conversation") or {},
     embed_url=_config.extra.get("embed_url") or os.environ.get("VOID_EMBED_URL"),
     embed_model=_config.extra.get("embed_model", "embedding"),
+    database=_config.extra.get("database") or os.environ.get("VOID_DATABASE"),
+    vision_url=_config.extra.get("vision_url") or os.environ.get("VOID_VISION_URL"),
+    recall_scope=_config.extra.get("recall_scope", "all"),
 )
 daemon.register(obj_or_class=conversation, objectId="conversation")
 

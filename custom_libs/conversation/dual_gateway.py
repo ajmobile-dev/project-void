@@ -9,7 +9,7 @@ holds the words and the brain answers them. Duck typing on the server, like Gemm
 
 from __future__ import annotations
 
-from .gateway import GemmaGateway
+from .gateway import GemmaGateway, _served_model
 
 EYES = (
     "You are the eyes of an assistant. In one or two short sentences for all the images together, say what is "
@@ -61,6 +61,10 @@ class DualGateway(GemmaGateway):
     def image_tokens(self) -> int:
         senses = self._senses()
         return int((senses or self.server).budget.estimated_tokens_per_image)
+
+    def model_name(self, media: bool = False) -> str:
+        senses = self._senses() if media else None
+        return _served_model(senses if senses is not None else self.server)
 
     def transcribe(self, part: dict) -> str:
         return self.server._transcribe_part(part)

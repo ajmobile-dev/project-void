@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from typing import Any, Iterator, Optional, Protocol
 
 
@@ -119,6 +120,21 @@ class _GemmaStream:
         yield from self._g.server._sentence_chunks(self._deltas(), self._min)
 
 
+def _served_model(server: Any, max_age: float = 30.0) -> str:
+    now = time.monotonic()
+    name, asked = getattr(server, "_conversation_model", ("", float("-inf")))
+    if now - asked < max_age:
+        return name
+    try:
+        props = server.client.props()
+        name = str(props.get("model_path") or props.get("model_alias") or name)
+    except Exception:
+        name = name or str(getattr(server, "server_model", "") or "")
+    name = "" if name == "unknown" else name.replace("\\", "/").rsplit("/", 1)[-1]
+    server._conversation_model = (name, now)
+    return name
+
+
 class GemmaGateway:
     def __init__(self, server: Any):
         self.server = server
@@ -166,3 +182,8 @@ class GemmaGateway:
 
     def tool_call(self, messages, max_new_tokens) -> dict:
         return self.server.function_inference(messages, max_new_tokens=int(max_new_tokens))
+
+    def model_name(self, media: bool = False) -> str:
+        """The model file llama-server is serving now (asked again every 30 s: it can be swapped under a running
+        broker), or '' if unknown. Recorded on everything the model writes."""
+        return _served_model(self.server)

@@ -107,6 +107,7 @@ class PromptAssembler:
         media_parts: Optional[list[dict]] = None,
         scene: Optional[dict] = None,
         recalled: Optional[list[TimelineEntry]] = None,
+        memories: Optional[list[str]] = None,
         now: Optional[float] = None,
         persona: Optional[str] = None,
     ) -> list[dict[str, Any]]:
@@ -130,6 +131,10 @@ class PromptAssembler:
                 role, text = self.render(e)
                 who = config.assistant_name if role == "assistant" else ""
                 current.append(f"  {stamp(e.observed_at)} {who + ': ' if who else ''}{text}")
+        if memories:
+            current.append("[long-term memory: may help, may be wrong; what a model wrote is named, and is only as "
+                           "good as that model unless confirmed or corrected]")
+            current.extend("  " + " ".join(m.split())[:600] for m in memories)
         current.extend(line for line in new_lines if line)
 
         text = "\n".join(current)

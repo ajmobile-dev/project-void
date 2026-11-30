@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+Picture embeddings for the memory bank: SigLIP 2, pictures and texts into one 768-number space.
+
+    void-vision-embed-server [--model DIR] [--host 127.0.0.1] [--port 8091] [--threads N]
+
+    POST /embed   {"images": [base64, ...]} or {"texts": [...]}  ->  {"model": name, "vectors": [[...], ...]}
+    GET  /health  {"ok": true, "model": name}
+
+Runs where torch and transformers are, so the broker needs neither (custom_libs/memory_bank/embedders.py is its
+client). One request at a time, because it is CPU work. It has no login: keep it on 127.0.0.1 unless Andy says otherwise.
+
+Author: Luther (Claude, Claude Code), 2026-11-30.
+"""
+
+import argparse
+import base64
+import io
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MAX_BODY = 64 * 1024 * 1024
+MAX_ITEMS = 64
+
+
+class Siglip:
+    def __init__(self, path: str, threads: int):
+        import torch
+        from PIL import Image
+        from transformers import AutoModel, AutoProcessor
+        Image.MAX_IMAGE_PIXELS = 100_000_000        # a small file that unpacks to a huge picture is refused
+        if threads:
+            torch.set_num_threads(threads)
+        self.torch, self.Image = torch, Image
+        self.device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        self.processor = AutoProcessor.from_pretrained(path, local_files_only=True)
+        self.model = AutoModel.from_pretrained(path, local_files_only=True).eval().to(self.device)
+        self.name = Path(path).name
+        self.lock = threading.Lock()
+
+    def _unit(self, out):
+        v = out if self.torch.is_tensor(out) else out.pooler_output
+        return (v / v.norm(dim=-1, keepdim=True)).float().cpu().tolist()
+
+    def images(self, blobs: list) -> list:
+        pictures = [self.Image.open(io.BytesIO(b)).convert("RGB") for b in blobs]
+        with self.lock, self.torch.inference_mode():
+            return self._unit(self.model.get_image_features(**self.processor(images=pictures, return_tensors="pt").to(self.device)))
+
+    def texts(self, texts: list) -> list:
+        # SigLIP 2 was trained on lowercase text padded to 64 tokens; without that its scores are wrong
+        with self.lock, self.torch.inference_mode():
+            batch = self.processor(text=[t.lower() for t in texts], padding="max_length", max_length=64, truncation=True,
+                                   return_tensors="pt").to(self.device)
+            return self._unit(self.model.get_text_features(**batch))
+
+
+def handler(engine):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 60
+
+        def _reply(self, code: int, body: dict) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            if code >= 400:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self._reply(*((200, {"ok": True, "model": engine.name}) if self.path == "/health" else (404, {"error": "not found"})))
+
+        def do_POST(self):
+            if self.path != "/embed":
+                return self._reply(404, {"error": "not found"})
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                if not 0 < size <= MAX_BODY:
+                    return self._reply(413, {"error": f"body must be 1 to {MAX_BODY} bytes"})
+                body = json.loads(self.rfile.read(size))
+                images, texts = body.get("images"), body.get("texts")
+                items = images if images is not None else texts
+                if (images is None) == (texts is None) or not isinstance(items, list) or not 0 < len(items) <= MAX_ITEMS \
+                        or not all(isinstance(i, str) for i in items):
+                    raise ValueError(f"send either images or texts: a list of 1 to {MAX_ITEMS} strings")
+                vectors = engine.images([base64.b64decode(i, validate=True) for i in images]) if images else engine.texts(texts)
+            except Exception as e:
+                return self._reply(400, {"error": f"{type(e).__name__}: {e}"})
+            self._reply(200, {"model": engine.name, "vectors": vectors})
+
+        def log_message(self, fmt, *args):
+            if args and str(args[-2] if len(args) > 1 else "").startswith(("4", "5")):
+                super().log_message(fmt, *args)
+    return Handler
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--model", default="/python/core_models/siglip2-base-patch16-224")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8091)
+    p.add_argument("--threads", type=int, default=0)
+    a = p.parse_args()
+    t = time.time()
+    engine = Siglip(a.model, a.threads)
+    print(f"{engine.name} on {engine.device}, loaded in {time.time() - t:.1f} s; http://{a.host}:{a.port}/embed", flush=True)
+    ThreadingHTTPServer((a.host, a.port), handler(engine)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

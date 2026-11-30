@@ -1,0 +1,75 @@
+-- Recall ranking. 001 merged meaning and words by rank, but neighbouring ranks differ by under 2%, so one shared
+-- common word, or the trust factor, outweighed meaning: 7 of 36 paraphrased questions got the wrong memory first
+-- (EmbeddingGemma, 2026-11-30), and what Andy says aloud (heard by whisper-tiny, trust 10) would have sunk below less
+-- relevant model replies. Now the similarity itself is the score; a match of every word of the question adds 0.15, and
+-- trust (up to 0.04) and single words (up to 0.02) only settle close calls. Otherwise identical to 001.
+--
+-- Author: Luther (Claude, Claude Code), 2026-11-30.
+
+CREATE OR REPLACE FUNCTION memory.recall(
+    p_text text, p_vec vector(768), p_embedder text, p_k integer DEFAULT 5, p_min_score real DEFAULT 0.35,
+    p_exclude text[] DEFAULT '{}', p_persona text DEFAULT NULL, p_session text DEFAULT NULL)
+RETURNS TABLE (source text, id text, session_id text, actor text, at double precision, text text,
+               score double precision, similarity double precision, model text, trust smallint,
+               verdict text, reviewer text)
+LANGUAGE sql STABLE
+SET hnsw.iterative_scan = 'relaxed_order'
+AS $$
+WITH q AS (
+    SELECT plainto_tsquery('english', coalesce(p_text, '')) AS every_word,
+           replace(plainto_tsquery('english', coalesce(p_text, ''))::text, ' & ', ' | ')::tsquery AS any_word,
+           (SELECT embedder_id FROM memory.embedders WHERE name = p_embedder AND space = 'text') AS emb
+),
+ok AS (
+    SELECT e.entry_id FROM memory.entries e JOIN memory.sessions s USING (session_id)
+     WHERE e.status IN ('COMMITTED','INTERRUPTED') AND e.text <> '' AND e.kind <> 'TOOL_CALL'
+       AND e.archive_reason IS DISTINCT FROM 'cleared' AND e.entry_id <> ALL (p_exclude)
+       AND (p_persona IS NULL OR s.persona_id = p_persona) AND (p_session IS NULL OR s.session_id = p_session)
+),
+ev AS (
+    SELECT 'entry' AS source, v.entry_id AS id, 1 - (v.v <=> p_vec) AS sim
+      FROM memory.entry_vectors v, q
+     WHERE p_vec IS NOT NULL AND v.embedder_id = q.emb AND v.entry_id IN (SELECT entry_id FROM ok)
+     ORDER BY v.v <=> p_vec LIMIT 60
+),
+cv AS (
+    SELECT 'document' AS source, v.chunk_id::text AS id, 1 - (v.v <=> p_vec) AS sim
+      FROM memory.chunk_vectors v, q
+     WHERE p_vec IS NOT NULL AND v.embedder_id = q.emb AND p_session IS NULL
+     ORDER BY v.v <=> p_vec LIMIT 60
+),
+vec AS (SELECT u.*, row_number() OVER (ORDER BY sim DESC, id) AS r FROM (TABLE ev UNION ALL TABLE cv) u),
+words AS (
+    SELECT u.*, row_number() OVER (ORDER BY rank DESC, id) AS r FROM (
+        (SELECT 'entry' AS source, e.entry_id AS id, ts_rank_cd(e.tsv, q.any_word) AS rank, e.tsv @@ q.every_word AS every
+           FROM memory.entries e, q WHERE e.tsv @@ q.any_word AND e.entry_id IN (SELECT entry_id FROM ok)
+          ORDER BY 3 DESC LIMIT 60)
+        UNION ALL
+        (SELECT 'document', c.chunk_id::text, ts_rank_cd(c.tsv, q.any_word), c.tsv @@ q.every_word
+           FROM memory.chunks c, q WHERE c.tsv @@ q.any_word AND p_session IS NULL
+          ORDER BY 3 DESC LIMIT 60)) u
+),
+hits AS (
+    SELECT coalesce(v.source, w.source) AS source, coalesce(v.id, w.id) AS id, v.sim,
+           coalesce(v.sim, 0) + CASE WHEN w.every THEN 0.15 ELSE 0 END + coalesce(0.02 / w.r, 0) AS base
+      FROM vec v FULL JOIN words w ON w.source = v.source AND w.id = v.id
+     WHERE coalesce(v.sim, 0) >= p_min_score OR coalesce(w.every, false)
+),
+shown AS (
+    SELECT h.source, h.id, e.session_id, e.actor, e.observed_at AS at,
+           CASE WHEN s.verdict = 'corrected' THEN s.correction ELSE e.text END AS text,
+           h.base + 0.04 * coalesce(m.trust, 100) / 100.0
+                  - CASE WHEN s.verdict = 'disputed' THEN 0.25 ELSE 0 END
+                  - CASE WHEN e.kind = 'PERCEPTION' AND e.modality = 'VIDEO' THEN 0.03 ELSE 0 END AS score,
+           h.sim, m.name AS model, m.trust, s.verdict, s.reviewer
+      FROM hits h JOIN memory.entries e ON h.source = 'entry' AND e.entry_id = h.id
+      LEFT JOIN memory.models m USING (model_id)
+      LEFT JOIN memory.standing_reviews s ON s.entry_id = e.entry_id
+    UNION ALL
+    SELECT h.source, h.id, d.session_id, d.filename, d.created_at, c.text, h.base + 0.04, h.sim, NULL, NULL, NULL, NULL
+      FROM hits h JOIN memory.chunks c ON h.source = 'document' AND c.chunk_id::text = h.id
+      JOIN memory.documents d USING (document_id)
+)
+SELECT source, id, session_id, actor, at, text, score::double precision, sim, model, trust, verdict, reviewer
+  FROM shown ORDER BY score DESC, at DESC LIMIT p_k
+$$;

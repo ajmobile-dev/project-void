@@ -197,14 +197,30 @@ def _persona_loader(default_instruction_path: Optional[str], persona_dir: Option
 def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_instruction_path: Optional[str] = None,
                    persona_dir: Optional[str] = None, defaults: Optional[dict] = None,
                    store: Optional[IConversationStore] = None, embed_url: Optional[str] = None,
-                   embed_model: str = "embedding", gateway: Any = None) -> ConversationService:
+                   embed_model: str = "embedding", gateway: Any = None, database: Optional[str] = None,
+                   vision_url: Optional[str] = None, recall_scope: str = "all") -> ConversationService:
     """
     Builds the conversation stack on top of a live Gemma4Server.
       data_dir      JSONL logs (default $VOID_DATA_DIR or $DELORES_DATA_DIR + /conversations, else /python/data/conversations)
       defaults      SessionConfig fields for every new session (assistant_name, max_new_tokens, facts, ...)
       embed_url     an OpenAI-compatible embeddings endpoint; enables memory recall (recall_k defaults to 4)
+      database      a PostgreSQL DSN: conversations and long-term memory go there (memory_bank) instead of JSONL;
+                    writes are handed off through a local journal in data_dir.
+                    embed_url then adds search by meaning; without it memories are found by words
+      vision_url    an image-embedding endpoint for the memory bank (memory_bank.embedders)
+      recall_scope  what the memory bank recalls from: 'all' conversations, the same 'persona', or this 'session'
       gateway       another IInferenceGateway, e.g. DualGateway(dual_server) (default: GemmaGateway(gemma_server))
     """
+    gateway = gateway or GemmaGateway(gemma_server)
+    bank = None
+    if store is None and database:
+        from memory_bank import MemoryBank                    # psycopg is needed only with a database
+        from memory_bank.embedders import TextEmbedder, VisionEmbedder
+        bank = MemoryBank(database, TextEmbedder(embed_url, embed_model) if embed_url else None,
+                          VisionEmbedder(vision_url) if vision_url else None,
+                          journal=str(Path(data_dir or os.environ.get("VOID_DATA_DIR") or "/python/data") / "memory-journal.jsonl"))
+        store = bank.store
+        store.current_model = getattr(gateway, "model_name", None)
     if store is None:
         if not data_dir:
             root = os.environ.get("VOID_DATA_DIR") or os.environ.get("DELORES_DATA_DIR")
@@ -213,7 +229,11 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
     instructions_for = _persona_loader(default_instruction_path, persona_dir)
     base_defaults = dict(defaults or {})
     indexer = None
-    if embed_url:
+    if bank is not None:
+        from memory_bank import BankIndexer
+        indexer = BankIndexer(bank, recall_scope)
+        base_defaults.setdefault("recall_k", 4)
+    elif embed_url:
         indexer = MemoryIndexer(HttpEmbedder(embed_url, embed_model), InMemoryVectorIndex())
         base_defaults.setdefault("recall_k", 4)
 
@@ -222,6 +242,6 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
         cfg.instructions = instructions_for(persona_id)
         return cfg
 
-    registry = SessionRegistry(store, gateway or GemmaGateway(gemma_server), config_for, PromptAssembler(), indexer)
+    registry = SessionRegistry(store, gateway, config_for, PromptAssembler(), indexer)
     registry.client_gone = client_gone
     return ConversationService(registry)

@@ -93,6 +93,14 @@ class ConversationSession:
         if self.closed:
             raise ConversationError("SessionClosed", self.session_id)
 
+    def _made_by(self, media: bool = False) -> dict:
+        """{"model": name} of the model answering now, for an entry's meta; {} if the gateway can't tell."""
+        try:
+            name = self.gateway.model_name(media) if hasattr(self.gateway, "model_name") else ""
+        except Exception:
+            name = ""
+        return {"model": name} if name else {}
+
     def _append(self, entry: TimelineEntry) -> TimelineEntry:
         with self._lock:
             self._check_open()
@@ -152,6 +160,16 @@ class ConversationSession:
         found = [by_id[i] for i, _ in hits if i in by_id]
         return sorted(found, key=lambda e: e.seq)
 
+    def _memories(self, query: str, visible: list[TimelineEntry]) -> list[str]:
+        """Lines from the memory bank, when the broker has one (memory_bank.BankIndexer): other conversations,
+        documents, and this one beyond its recent window."""
+        k = int(self.config.recall_k)
+        if not (hasattr(self.indexer, "recall_memories") and k > 0 and query.strip()):
+            return []
+        recent = {e.entry_id for e in visible[-RECENT_WINDOW:]}
+        return [m.line() for m in self.indexer.recall_memories(self.session_id, self.record.persona_id, query, k, recent,
+                                                               self.config.recall_min_score)]
+
     def _prompt_entries(self, upto_seq: int, cameras: int) -> list[TimelineEntry]:
         """The visible entries, with only the newest `cameras` video descriptions of each camera."""
         entries, seen, out = self._visible(upto_seq), {}, []
@@ -168,10 +186,11 @@ class ConversationSession:
                 scope: Optional[CancelScope] = None) -> tuple[list[dict], int]:
         visible = self._prompt_entries(upto_seq, int(self.config.camera_entries_in_prompt if cameras is None else cameras))
         recalled = self._recall(query, visible)
-        messages = self.assembler.assemble(self.config, visible, new_lines, media, scene, recalled, now=self.clock(),
-                                           persona=self._persona_text(scope))
+        memories = self._memories(query, visible)
+        messages = self.assembler.assemble(self.config, visible, new_lines, media, scene, recalled, memories,
+                                           now=self.clock(), persona=self._persona_text(scope))
         budgeted, safe_max, telemetry = self.gateway.budget(messages, max_new_tokens)
-        telemetry = dict(telemetry or {}, recalled=len(recalled))
+        telemetry = dict(telemetry or {}, recalled=len(recalled) + len(memories))
         with self._lock:
             self.last_telemetry = telemetry
         return budgeted, safe_max
@@ -295,7 +314,7 @@ class ConversationSession:
             reply = self._append(TimelineEntry(
                 session_id=self.session_id, kind=EntryKind.REPLY, modality=Modality.TEXT,
                 actor=self.config.assistant_name, status=EntryStatus.PENDING, turn_id=turn_id,
-                context_upto_seq=upto, meta={"input_modality": input_entry.modality.value if input_entry else "NONE"}))
+                context_upto_seq=upto, meta={"input_modality": input_entry.modality.value if input_entry else "NONE", **self._made_by()}))
             turn = Turn(turn_id=turn_id, reply=reply, scope=CancelScope(self._client_gone))
             with self._lock:
                 self._turns[turn_id] = turn
@@ -384,7 +403,9 @@ class ConversationSession:
             entry = TimelineEntry(session_id=self.session_id, kind=EntryKind.UTTERANCE,
                                   modality=Modality.SPEECH if modality == "speech" else Modality.TEXT,
                                   actor=speaker or self.config.user_name, text=text,
-                                  observed_at=float(options.get("observed_at") or self.clock()))
+                                  observed_at=float(options.get("observed_at") or self.clock()),
+                                  # heard_by: the speech-to-text model that wrote these words down
+                                  meta={"model": str(options["heard_by"])} if options.get("heard_by") else {})
         return self.speak(entry, [], None, options, options.get("scene"), query=text[:2000],
                           condense=entry.kind is EntryKind.UTTERANCE)
 
@@ -395,14 +416,14 @@ class ConversationSession:
             raise ConversationError("ModalityUnsupported", "the model has no audio input")
         part = audio_part(raw, sample_rate, dtype, shape)
         transcript = str(options.get("transcript") or "").strip()
-        media = [part]
+        media, heard = [part], {}
         if not transcript and hasattr(self.gateway, "transcribe"):   # two models: the words go to the brain
-            transcript = str(self.gateway.transcribe(part)).strip()
+            transcript, heard = str(self.gateway.transcribe(part)).strip(), self._made_by(True)
         if transcript and hasattr(self.gateway, "transcribe"):
             media = None
         entry = TimelineEntry(session_id=self.session_id, kind=EntryKind.UTTERANCE, modality=Modality.AUDIO,
                               actor=speaker or self.config.user_name, text=transcript or "[spoke; audio attached]",
-                              meta={"sample_rate": int(sample_rate),
+                              meta={**heard, "sample_rate": int(sample_rate),
                                     "seconds": round(float(numpy.prod(tuple(shape))) / max(1, int(sample_rate)), 2)})
         return self.speak(entry, [], media, options, options.get("scene"), query=transcript)
 
@@ -429,7 +450,7 @@ class ConversationSession:
                 entries.append(self._append(TimelineEntry(
                     session_id=self.session_id, kind=EntryKind.TOOL_CALL, modality=Modality.TOOL,
                     actor=f"tool:{fn}", text=f"Executed `{fn}({json.dumps(args, default=str)})`.",
-                    turn_id=turn_id, meta={"function": fn, "arguments": args})))
+                    turn_id=turn_id, meta={"function": fn, "arguments": args, **self._made_by()})))
                 body = result.get("result")
                 body = body if isinstance(body, str) else json.dumps(body, default=str)
                 entries.append(self._append(TimelineEntry(
@@ -440,6 +461,7 @@ class ConversationSession:
             entries.append(self._append(TimelineEntry(
                 session_id=self.session_id, kind=EntryKind.REPLY, modality=Modality.TEXT,
                 actor=self.config.assistant_name, text=response, turn_id=turn_id, context_upto_seq=utt.seq,
+                meta=self._made_by(),
                 status=EntryStatus.COMMITTED if response else EntryStatus.FAILED)))
             return {"turn_id": turn_id, "entries": [e.to_dict() for e in entries], "response": response}
         except Cancelled:
@@ -472,6 +494,8 @@ class ConversationSession:
             if not text:
                 return None, True
             entry = make_entry(text)
+            if entry is not None:
+                entry.meta.update(self._made_by(bool(media)))
             return (self._append(entry) if entry is not None else None), True
         finally:
             with self._lock:
@@ -523,6 +547,8 @@ class ConversationSession:
             raise ConversationError("SessionBusy", "a camera or image description is already running")
         if entry is None:
             raise ConversationError("InferenceFailed", "the model returned no description")
+        if hasattr(self.indexer, "remember_image"):
+            self.indexer.remember_image(image, entry)
         return {"entry": entry.to_dict()}
 
     def submit_document(self, filename: str, text: str, speaker: str = "", options: Optional[dict] = None) -> dict:
@@ -535,6 +561,8 @@ class ConversationSession:
         entry = self.add(EntryKind.DOCUMENT, Modality.DOCUMENT, who,
                          f"{who} shared {filename} ({int(bank.get('file_tokens', 0)):,} tokens, in the Context Bank).",
                          {"filename": filename, "file_tokens": int(bank.get("file_tokens", 0))})
+        if hasattr(self.indexer, "remember_document"):
+            self.indexer.remember_document(filename, text, who, self.session_id)
         summary = None
         if options.get("summarize"):
             summary, _ = self._perceive([f"Summarize {filename} from the Context Bank in three sentences."], [], None,
