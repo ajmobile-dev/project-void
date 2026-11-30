@@ -141,6 +141,10 @@ class GemmaGateway:
             raise RuntimeError(f"[InferenceFailed] llama-server HTTP {resp.status_code}: {resp.text[:500]}")
         return str(resp.json()["choices"][0]["message"].get("content") or "").strip()
 
+    def open_completion(self, messages, max_new_tokens, slot_key, sampling, timeout=120.0) -> IStreamHandle:
+        """complete() as a handle that can be cancelled while it runs (condensing)."""
+        return self.stream(messages, max_new_tokens, slot_key, sampling, 18, timeout)
+
     def stream(self, messages, max_new_tokens, slot_key, sampling, min_sentence_chars=18, timeout=120.0):
         return _GemmaStream(self, self._payload(messages, max_new_tokens, slot_key, sampling),
                             min_sentence_chars, timeout)

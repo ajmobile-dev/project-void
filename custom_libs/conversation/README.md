@@ -43,6 +43,10 @@ and fed back into every inference. Built 2026-11-28 by Luther from Jules's agree
   - Measured on E4B, 2026-11-29: 30 distinct rules, 3,061 tokens to 800-940, 30 of 30 rules kept and the right answer
     in 5 of 5 runs, about 22 s. With 24 rules that contain no numbers: 23 of 24 kept. **It can still lose a rule that
     has no number or name to check.** The first version (41d1382) kept 19 of 30 and lost the question.
+  - Condensing belongs to its turn (2026-11-30): `turn_started` arrives first, and `interrupt`, `close_session` or a client that
+    closes its connection stops it, also in the middle of a rewrite. The timeline keeps the whole message; the prompt gets a
+    short cut of it. A client that vanishes without closing (a dead network) is not noticed until TCP gives up. A camera
+    call that has to condense the persona is not covered.
 - **Camera:** every clip is described and stored, but only the newest 3 descriptions per camera go into the prompt, and
   frames take at most half the context. `Gemma4Server` budgets 1,024 tokens per image, so 8 frames on an 8,192 context
   would drop the whole history and leave 16 tokens for the answer.
@@ -130,7 +134,7 @@ The vector index today is in memory (`InMemoryVectorIndex`). A `PgVectorIndex` o
 
 ## Tests
 
-- `tests/conversation/`: 76 offline tests: a fake gateway that records every prompt, real in-process Pyro5 daemons
+- `tests/conversation/`: 86 offline tests: a fake gateway that records every prompt, real in-process Pyro5 daemons
   (serpent and marshal), and `bin/v6_delores_ui.py` itself headless (offscreen Qt, hardware modules stubbed).
   Run: `PYTHONPATH=custom_libs .venv/bin/python -m pytest tests/conversation -q`
 - `bin/gemma4_server_harness.py --only conversation`: 9 live cases. 2026-11-29, E4B on the MacBook: full harness 42 of 42.

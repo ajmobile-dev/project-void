@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
 from .assembler import PromptAssembler
-from .condense import Condenser
+from .condense import CancelScope, Cancelled, Condenser
 from .embeddings import MemoryIndexer
 from .gateway import IInferenceGateway, IStreamHandle
 from .media import audio_part, image_part, jpeg_frames
@@ -48,13 +48,15 @@ class Turn:
     end_code: str = ""                      # error code when FAILED
     end_message: str = ""
     ended: threading.Event = field(default_factory=threading.Event)
+    scope: CancelScope = field(default_factory=CancelScope)      # ends the turn's condensing
 
 
 class ConversationSession:
     def __init__(self, record: SessionRecord, store: IConversationStore, gateway: IInferenceGateway,
                  assembler: Optional[PromptAssembler] = None, indexer: Optional[MemoryIndexer] = None,
                  entries: Optional[list[TimelineEntry]] = None, seq_floor: int = 0,
-                 clock: Callable[[], float] = time.time, condenser: Optional[Condenser] = None):
+                 clock: Callable[[], float] = time.time, condenser: Optional[Condenser] = None,
+                 client_gone: Optional[Callable[[], bool]] = None):
         self.record = record
         self.session_id = record.session_id
         self.store, self.gateway = store, gateway
@@ -71,6 +73,8 @@ class ConversationSession:
         self._turns: dict[str, Turn] = {}
         self._ended_turns: dict[str, TimelineEntry] = {}
         self._perceiving = False
+        self._scopes: set[CancelScope] = set()       # condensing outside a speaking turn (tool requests)
+        self._client_gone = client_gone
         self.closed = False
         self.last_used = clock()
         self.last_telemetry: dict = {}
@@ -160,18 +164,19 @@ class ConversationSession:
         return out[::-1]
 
     def _prompt(self, upto_seq: int, new_lines: list[str], media: Optional[list[dict]], scene: Optional[dict],
-                query: str, max_new_tokens: int, cameras: Optional[int] = None) -> tuple[list[dict], int]:
+                query: str, max_new_tokens: int, cameras: Optional[int] = None,
+                scope: Optional[CancelScope] = None) -> tuple[list[dict], int]:
         visible = self._prompt_entries(upto_seq, int(self.config.camera_entries_in_prompt if cameras is None else cameras))
         recalled = self._recall(query, visible)
         messages = self.assembler.assemble(self.config, visible, new_lines, media, scene, recalled, now=self.clock(),
-                                           persona=self._persona_text())
+                                           persona=self._persona_text(scope))
         budgeted, safe_max, telemetry = self.gateway.budget(messages, max_new_tokens)
         telemetry = dict(telemetry or {}, recalled=len(recalled))
         with self._lock:
             self.last_telemetry = telemetry
         return budgeted, safe_max
 
-    def _persona_text(self) -> Optional[str]:
+    def _persona_text(self, scope: Optional[CancelScope] = None) -> Optional[str]:
         """The persona block, condensed once (and cached) when it takes too much of the context."""
         frac = float(self.config.condense_persona_fraction)
         if not self.condenser or frac <= 0:
@@ -183,24 +188,45 @@ class ConversationSession:
         limit = int(self.gateway.context_tokens() * frac)
         text, info = block, {}
         if self.condenser.count(block) > limit:
-            text, info = self.condenser.fit(block, int(limit * 0.8), mode="instructions")
+            text, info = self.condenser.fit(block, int(limit * 0.8), mode="instructions", scope=scope)
         if info:
             print(f"[conversation] {self.session_id}: persona condensed {info['from_tokens']} -> {info['to_tokens']} tokens",
                   flush=True)
         self._persona_cache = (block, text)
         return text
 
-    def _condense_input(self, entry: TimelineEntry) -> None:
-        """A message too big for the context is streamlined for the prompt; the timeline keeps the original."""
+    def _condense_input(self, entry: TimelineEntry, scope: CancelScope) -> dict:
+        """A message too big for the context is streamlined for the prompt; the timeline keeps the original.
+        Returns the meta that changed. Cancelled: the prompt gets a short cut instead, without the model."""
         frac = float(self.config.condense_input_fraction)
         if not self.condenser or frac <= 0 or not entry.text:
-            return
+            return {}
         limit = int(self.gateway.context_tokens() * frac)
         if self.condenser.count(entry.text) <= limit:
-            return
-        text, info = self.condenser.fit(entry.text, int(limit * 0.8), mode="input", who=entry.actor)
-        if info:
-            entry.meta.update(prompt_text=text, condensed=info)
+            return {}
+        try:
+            text, info = self.condenser.fit(entry.text, int(limit * 0.8), mode="input", who=entry.actor, scope=scope)
+        except Cancelled:
+            meta = {"prompt_text": self.condenser.cut(entry.text, max(64, limit // 10)), "condense_cancelled": True}
+            entry.meta.update(meta)
+            raise
+        meta = {"prompt_text": text, "condensed": info} if info else {}
+        entry.meta.update(meta)
+        return meta
+
+    def _condense_entry(self, entry: TimelineEntry, scope: CancelScope) -> None:
+        """_condense_input for an entry that is already in the timeline: what changed is stored too."""
+        meta: dict = {}
+        try:
+            meta = self._condense_input(entry, scope)
+        except Cancelled:
+            meta = {k: entry.meta[k] for k in ("prompt_text", "condense_cancelled")}
+            raise
+        finally:
+            if meta:
+                with self._lock:
+                    self.store.update_status(self.session_id, entry.entry_id, entry.status, entry.text,
+                                             entry.committed_at, meta)
 
     def _sampling(self, options: dict, penalties: str = "chat") -> dict:
         return {"temperature": float(options.get("temperature", self.config.temperature)),
@@ -232,6 +258,7 @@ class ConversationSession:
             if status is EntryStatus.INTERRUPTED:
                 meta = {"interrupted_at_char": len(text)}
             self._finalize(turn.reply, status, text, meta)
+            turn.scope.cancel()
             if turn.handle is not None:
                 turn.handle.cancel()
             with self._cv:
@@ -246,7 +273,8 @@ class ConversationSession:
         return turn.reply
 
     def speak(self, input_entry: Optional[TimelineEntry], new_lines: list[str], media: Optional[list[dict]] = None,
-              options: Optional[dict] = None, scene: Optional[dict] = None, query: str = "") -> Iterator[dict]:
+              options: Optional[dict] = None, scene: Optional[dict] = None, query: str = "",
+              condense: bool = False) -> Iterator[dict]:
         """One speaking turn. Yields TurnEvent dicts; always ends with turn_committed or error."""
         options = dict(options or {})
         turn_id = new_id()
@@ -268,13 +296,15 @@ class ConversationSession:
                 session_id=self.session_id, kind=EntryKind.REPLY, modality=Modality.TEXT,
                 actor=self.config.assistant_name, status=EntryStatus.PENDING, turn_id=turn_id,
                 context_upto_seq=upto, meta={"input_modality": input_entry.modality.value if input_entry else "NONE"}))
-            turn = Turn(turn_id=turn_id, reply=reply)
+            turn = Turn(turn_id=turn_id, reply=reply, scope=CancelScope(self._client_gone))
             with self._lock:
                 self._turns[turn_id] = turn
             yield ev_started(turn_id, input_entry.entry_id if input_entry else "", reply.entry_id, upto)
 
             max_new = int(options.get("max_new_tokens", self.config.max_new_tokens))
-            messages, safe_max = self._prompt(upto, new_lines, media, scene, query, max_new)
+            if condense and input_entry is not None:
+                self._condense_entry(input_entry, turn.scope)
+            messages, safe_max = self._prompt(upto, new_lines, media, scene, query, max_new, scope=turn.scope)
             timeout = float(options.get("turn_timeout_s", self.config.turn_timeout_s))
             timer = threading.Timer(timeout, lambda: self._end_turn(
                 turn, EntryStatus.FAILED, turn.emitted.strip(), "InferenceFailed",
@@ -298,6 +328,9 @@ class ConversationSession:
                     index += 1
             if turn.end_status is None:
                 self._end_turn(turn, EntryStatus.COMMITTED, turn.emitted.strip())
+        except Cancelled:                        # the turn ended, or its client left, while condensing
+            if turn is not None:
+                self._end_turn(turn, EntryStatus.INTERRUPTED, turn.emitted.strip())
         except GeneratorExit:
             # The client stopped reading (closed the iterator): keep what was generated, as interrupted.
             if turn is not None:
@@ -352,8 +385,8 @@ class ConversationSession:
                                   modality=Modality.SPEECH if modality == "speech" else Modality.TEXT,
                                   actor=speaker or self.config.user_name, text=text,
                                   observed_at=float(options.get("observed_at") or self.clock()))
-            self._condense_input(entry)
-        return self.speak(entry, [], None, options, options.get("scene"), query=text[:2000])
+        return self.speak(entry, [], None, options, options.get("scene"), query=text[:2000],
+                          condense=entry.kind is EntryKind.UTTERANCE)
 
     def submit_audio(self, raw: bytes, sample_rate: int, dtype: str, shape, speaker: str = "",
                      options: Optional[dict] = None) -> Iterator[dict]:
@@ -378,13 +411,16 @@ class ConversationSession:
         options = dict(options or {})
         turn_id = new_id()
         self._take_lane(turn_id, float(options.get("speech_wait_s", self.config.speech_wait_s)))
+        scope = CancelScope(self._client_gone)
+        with self._lock:
+            self._scopes.add(scope)
         try:
             utt = TimelineEntry(session_id=self.session_id, kind=EntryKind.UTTERANCE, modality=Modality.TEXT,
                                 actor=speaker or self.config.user_name, text=str(text or "").strip(), turn_id=turn_id)
-            self._condense_input(utt)
+            self._condense_input(utt, scope)
             utt = self._append(utt)
             max_new = int(options.get("max_new_tokens", self.config.max_new_tokens))
-            messages, safe_max = self._prompt(utt.seq, [], None, options.get("scene"), utt.text, max_new)
+            messages, safe_max = self._prompt(utt.seq, [], None, options.get("scene"), utt.text, max_new, scope=scope)
             result = self.gateway.tool_call(messages, safe_max)
             entries = [utt]
             fn = result.get("function_name")
@@ -406,8 +442,11 @@ class ConversationSession:
                 actor=self.config.assistant_name, text=response, turn_id=turn_id, context_upto_seq=utt.seq,
                 status=EntryStatus.COMMITTED if response else EntryStatus.FAILED)))
             return {"turn_id": turn_id, "entries": [e.to_dict() for e in entries], "response": response}
+        except Cancelled:
+            raise ConversationError("SessionClosed", f"{self.session_id}: the tool request was stopped while condensing")
         finally:
             with self._cv:
+                self._scopes.discard(scope)
                 if self._speaker == turn_id:
                     self._speaker = None
                     self._cv.notify_all()
@@ -595,7 +634,9 @@ class ConversationSession:
 
     def close(self) -> None:
         with self._lock:
-            turns = list(self._turns.values())
+            turns, scopes = list(self._turns.values()), list(self._scopes)
+        for scope in scopes:
+            scope.cancel()
         for t in turns:
             self._end_turn(t, EntryStatus.INTERRUPTED, t.emitted.strip())
         with self._cv:

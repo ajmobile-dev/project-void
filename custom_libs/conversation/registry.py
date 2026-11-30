@@ -32,6 +32,7 @@ class SessionRegistry:
         self.assembler = assembler or PromptAssembler()
         self.indexer = indexer
         self.clock = clock
+        self.client_gone: Optional[Callable[[], bool]] = None    # set by the transport (service.py)
         self._lock = threading.Lock()
         self._sessions: dict[str, ConversationSession] = {}
         self._last_housekeeping = clock()
@@ -41,7 +42,8 @@ class SessionRegistry:
     def _build(self, record: SessionRecord) -> ConversationSession:
         entries = self.store.load_entries(record.session_id)   # replies cut off by a crash come back FAILED
         session = ConversationSession(record, self.store, self.gateway, self.assembler, self.indexer,
-                                      entries, self.store.max_seq(record.session_id), self.clock)
+                                      entries, self.store.max_seq(record.session_id), self.clock,
+                                      client_gone=self.client_gone)
         session.apply_retention()
         return session
 

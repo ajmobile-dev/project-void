@@ -15,6 +15,8 @@ import functools
 import inspect
 import json
 import os
+import select
+import socket
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +29,24 @@ from .media import unwrap_bytes
 from .model import ConversationError, EntryKind, Modality, SessionConfig
 from .registry import SessionRegistry
 from .store import IConversationStore, JsonlConversationStore
+
+
+def client_gone() -> bool:
+    """True when the client of the Pyro5 call running on this thread has closed its connection. Looks at the
+    socket without reading from it; a client that waits for an answer sends nothing. False when unsure."""
+    sock = getattr(getattr(Pyro5.api.current_context, "client", None), "sock", None)
+    if sock is None:
+        return False
+    try:
+        if sock.fileno() < 0:
+            return True
+        poller = select.poll()
+        poller.register(sock, select.POLLIN)
+        return bool(poller.poll(0)) and sock.recv(1, socket.MSG_PEEK) == b""
+    except (ConnectionError, BrokenPipeError):
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def _as_runtime_error(e: Exception) -> RuntimeError:
@@ -203,4 +223,5 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
         return cfg
 
     registry = SessionRegistry(store, gateway or GemmaGateway(gemma_server), config_for, PromptAssembler(), indexer)
+    registry.client_gone = client_gone
     return ConversationService(registry)
