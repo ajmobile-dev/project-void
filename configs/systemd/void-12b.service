@@ -1,0 +1,22 @@
+# EC2: the broker (Gemma4Server + conversation service) on port 3180, 12B only.
+# The port is open to any address (Andy, 2026-11-29: connects from different places while building and testing).
+[Unit]
+Description=Void: broker on port 3180 (Gemma 4 12B only)
+Requires=void-llama-12b.service
+After=void-llama-12b.service network-online.target
+
+[Service]
+User=python
+Group=python
+WorkingDirectory=/python
+Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs DELORES_DOCUMENTS_DIR=/python/documents HF_HOME=/python/hf_repo
+EnvironmentFile=/python/.config/void/secrets.env
+UnsetEnvironment=GEMINI_API_KEY GEMINI_PRO_API_KEY HF_TOKEN
+NoNewPrivileges=yes
+ExecStart=/python/.venv/bin/python /python/bin/gemma-server.start -c /python/.config/void/init.gemma-4-12b-service.json
+TimeoutStartSec=20min
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
