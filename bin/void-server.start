@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Start the void service on this host, or forward it to the void server named in one file.
+
+    void-server.start -c config.json [other gemma4_server.py arguments]
+
+/python/config/current-void-server.instance (or $VOID_INSTANCE_FILE) is read once, at startup. Its single
+line is the full Pyro5 URI of the void server in use, for example:
+
+    PYRO:void@r-mbp:3180
+
+- File present: port 3180 here (or "port" in the -c config) is forwarded to that server, so clients keep
+  using PYRO:void@<this host>:3180 and PYRO:conversation@<this host>:3180. Edit the file and restart the
+  service to switch servers.
+- No file: the local broker (bin/gemma-server.start) is started with the same arguments.
+- A bad line stops the service with the reason, rather than quietly serving another model.
+
+Forwarding is plain TCP. A Pyro5 URI only names the address to connect to, so object names, serializers,
+streams and interrupts work unchanged, and a connection closed on one side is closed on the other.
+
+Author: Luther (Claude, Claude Code), 2026-11-30.
+"""
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import sys
+import threading
+from pathlib import Path
+
+INSTANCE_FILE = Path(os.environ.get("VOID_INSTANCE_FILE", "/python/config/current-void-server.instance"))
+OBJECT_NAME = "void"  # what clients of this host ask for; a forwarder cannot rename it
+
+
+class InstanceError(ValueError):
+    pass
+
+
+def parse_instance(text: str) -> tuple[str, int]:
+    """'PYRO:void@host:port' -> (host, port). Exactly one non-empty line."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise InstanceError(f"expected exactly one line, found {len(lines)}")
+    m = re.fullmatch(r"PYRO:([^@\s]+)@([A-Za-z0-9._-]+):(\d{1,5})", lines[0])
+    if not m or not 0 < int(m[3]) < 65536:
+        raise InstanceError(f"not a PYRO:<object>@<host>:<port> URI: {lines[0]!r}")
+    if m[1] != OBJECT_NAME:
+        raise InstanceError(f"the object must be {OBJECT_NAME!r}, not {m[1]!r}")
+    return m[2], int(m[3])
+
+
+def is_this_host(host: str) -> bool:
+    """True if `host` is one of this machine's own addresses (it can be bound here)."""
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None, socket.AF_INET)}
+    except OSError:
+        return False  # not resolvable now (the server may be down): not us
+    for address in addresses:
+        if ipaddress.ip_address(address).is_loopback:
+            return True
+        with socket.socket() as s:
+            try:
+                s.bind((address, 0))
+                return True
+            except OSError:
+                pass
+    return False
+
+
+def _keepalive(s: socket.socket) -> None:
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for name, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+        if hasattr(socket, name):
+            s.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
+def _pump(src: socket.socket, dst: socket.socket) -> None:
+    """Copies src to dst until either side closes, then closes both."""
+    try:
+        while data := src.recv(65536):
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)  # wakes the other direction's recv
+            except OSError:
+                pass
+
+
+def _serve(client: socket.socket, peer, target: tuple[str, int]) -> None:
+    with client:
+        try:
+            upstream = socket.create_connection(target, timeout=10)  # the name is resolved every time
+        except OSError as e:
+            print(f"[void relay] {peer[0]}: cannot reach {target[0]}:{target[1]}: {e}", file=sys.stderr, flush=True)
+            return
+        with upstream:
+            upstream.settimeout(None)
+            _keepalive(client)
+            _keepalive(upstream)
+            back = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+            back.start()
+            _pump(client, upstream)
+            back.join()
+
+
+def relay(listener: socket.socket, target: tuple[str, int]) -> None:
+    while True:
+        client, peer = listener.accept()
+        threading.Thread(target=_serve, args=(client, peer, target), daemon=True).start()
+
+
+def local_port(argv: list[str]) -> int:
+    """The "port" of the -c config, so forwarding listens exactly where the local broker would."""
+    for flag, value in zip(argv, argv[1:]):
+        if flag in ("-c", "--config_json_filepath"):
+            return int(json.loads(Path(value).read_text())["port"])
+    return 3180
+
+
+def main(argv: list[str]) -> None:
+    if not INSTANCE_FILE.exists():
+        launcher = str(Path(__file__).resolve().parent / "gemma-server.start")
+        print(f"[void] no {INSTANCE_FILE}: starting the local broker", flush=True)
+        os.execv(sys.executable, [sys.executable, launcher, *argv])
+    try:
+        target = parse_instance(INSTANCE_FILE.read_text())
+        port = local_port(argv)
+        if target[1] == port and is_this_host(target[0]):
+            raise InstanceError(f"{target[0]}:{port} is this service itself")
+    except (OSError, ValueError, KeyError) as e:
+        sys.exit(f"[void] {INSTANCE_FILE}: {e}")
+    listener = socket.create_server(("0.0.0.0", port), backlog=64)
+    print(f"[void] port {port} -> {target[0]}:{target[1]} (from {INSTANCE_FILE})", flush=True)
+    relay(listener, target)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
