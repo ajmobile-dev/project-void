@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
 from .assembler import PromptAssembler
+from .clean import without_event_lines
 from .condense import CancelScope, Cancelled, Condenser
 from .embeddings import MemoryIndexer
 from .gateway import IInferenceGateway, IStreamHandle
@@ -181,7 +182,7 @@ class ConversationSession:
         with self._lock:
             self._offered += [{"session_id": m.session_id, "entry_id": m.id, "unspoken": m.text}
                               for m in found if m.source == "unspoken"]
-        return [m.line() for m in found]
+        return [m.prompt_line() for m in found]
 
     def _prompt_entries(self, upto_seq: int, cameras: int) -> list[TimelineEntry]:
         """The visible entries, with only the newest `cameras` video descriptions of each camera."""
@@ -296,7 +297,7 @@ class ConversationSession:
         if first:
             meta = {"error": code} if code else None
             if status is EntryStatus.INTERRUPTED:
-                meta = {"interrupted_at_char": len(text), **self._unspoken(turn.emitted, text)}
+                meta = {"interrupted_at_char": len(text), **self._unspoken(without_event_lines(turn.emitted), text)}
             self._finalize(turn.reply, status, text, meta)
             self._note_revisits(turn.reply)
             turn.scope.cancel()
@@ -349,7 +350,7 @@ class ConversationSession:
             self._watch_reply(reply)
             timeout = float(options.get("turn_timeout_s", self.config.turn_timeout_s))
             timer = threading.Timer(timeout, lambda: self._end_turn(
-                turn, EntryStatus.FAILED, turn.emitted.strip(), "InferenceFailed",
+                turn, EntryStatus.FAILED, without_event_lines(turn.emitted).strip(), "InferenceFailed",
                 f"no complete reply within turn_timeout_s ({timeout:g} s)"))
             timer.daemon = True
             timer.start()
@@ -365,30 +366,30 @@ class ConversationSession:
                     turn.emitted += text
                     if emit_tokens:
                         yield ev_token(turn_id, text)
-                elif kind == "sentence":
+                elif kind == "sentence" and (text := without_event_lines(text).strip()):
                     yield ev_sentence(turn_id, index, text)
                     index += 1
             if turn.end_status is None:
-                self._end_turn(turn, EntryStatus.COMMITTED, turn.emitted.strip())
+                self._end_turn(turn, EntryStatus.COMMITTED, without_event_lines(turn.emitted).strip())
         except Cancelled:                        # the turn ended, or its client left, while condensing
             if turn is not None:
-                self._end_turn(turn, EntryStatus.INTERRUPTED, turn.emitted.strip())
+                self._end_turn(turn, EntryStatus.INTERRUPTED, without_event_lines(turn.emitted).strip())
         except GeneratorExit:
             # The client stopped reading (closed the iterator): keep what was generated, as interrupted.
             if turn is not None:
-                self._end_turn(turn, EntryStatus.INTERRUPTED, turn.emitted.strip())
+                self._end_turn(turn, EntryStatus.INTERRUPTED, without_event_lines(turn.emitted).strip())
             raise
         except Exception as e:
             code = getattr(e, "code", "InferenceFailed")
             if turn is not None and turn.end_status is None:
-                self._end_turn(turn, EntryStatus.FAILED, turn.emitted.strip(), code, f"{type(e).__name__}: {e}")
+                self._end_turn(turn, EntryStatus.FAILED, without_event_lines(turn.emitted).strip(), code, f"{type(e).__name__}: {e}")
             yield ev_error(turn_id, code, f"{type(e).__name__}: {e}")
             return
         finally:
             if timer is not None:
                 timer.cancel()
             if turn is not None and turn.end_status is None:
-                self._end_turn(turn, EntryStatus.FAILED, turn.emitted.strip(), "InferenceFailed", "turn ended unexpectedly")
+                self._end_turn(turn, EntryStatus.FAILED, without_event_lines(turn.emitted).strip(), "InferenceFailed", "turn ended unexpectedly")
             with self._cv:                       # never leave the lane held by this turn
                 if self._speaker == turn_id:
                     self._speaker = None
@@ -545,7 +546,7 @@ class ConversationSession:
                     session_id=self.session_id, kind=EntryKind.TOOL_RESULT, modality=Modality.TOOL,
                     actor=f"tool:{fn}", text=body[:4000], turn_id=turn_id,
                     meta={"function": fn, "status": result.get("status", "success"), "truncated": len(body) > 4000})))
-            response = str(result.get("response") or "").strip()
+            response = without_event_lines(str(result.get("response") or "")).strip()
             entries.append(self._append(TimelineEntry(
                 session_id=self.session_id, kind=EntryKind.REPLY, modality=Modality.TEXT,
                 actor=self.config.assistant_name, text=response, turn_id=turn_id, context_upto_seq=utt.seq,
@@ -581,6 +582,7 @@ class ConversationSession:
             text = self.gateway.complete(messages, safe_max, "vision", self._sampling(
                 {"temperature": options.get("temperature", 0.2), **options}, penalties="media"),
                 float(options.get("turn_timeout_s", self.config.turn_timeout_s)))
+            text = without_event_lines(text or "").strip()
             if not text:
                 return None, True
             entry = make_entry(text)
@@ -646,6 +648,13 @@ class ConversationSession:
         who = speaker or self.config.user_name
         bank = self.gateway.add_document(filename, text)
         if not bank.get("accepted"):
+            if hasattr(self.indexer, "remember_document"):      # too big to hold whole: searchable in long-term memory
+                entry = self.add(EntryKind.DOCUMENT, Modality.DOCUMENT, who, f"{who} shared {filename}, too big to read at once; "
+                                 "the parts that matter are recalled from long-term memory.", {"filename": filename})
+                self.indexer.remember_document(filename, text, who, self.session_id)
+                return {"accepted": False, "remembered": True, "file_tokens": int(bank.get("file_tokens", 0)),
+                        "entry": entry.to_dict(), "summary_entry": None,
+                        "message": f"{filename} is too big to read at once; it is kept in long-term memory, searchable."}
             return {"accepted": False, "file_tokens": int(bank.get("file_tokens", 0)), "entry": None,
                     "summary_entry": None, "message": bank.get("message", "")}
         entry = self.add(EntryKind.DOCUMENT, Modality.DOCUMENT, who,
@@ -756,7 +765,7 @@ class ConversationSession:
         for scope in scopes:
             scope.cancel()
         for t in turns:
-            self._end_turn(t, EntryStatus.INTERRUPTED, t.emitted.strip())
+            self._end_turn(t, EntryStatus.INTERRUPTED, without_event_lines(t.emitted).strip())
         with self._cv:
             self.closed = True
             self.record.closed_at = self.clock()

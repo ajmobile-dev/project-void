@@ -450,6 +450,20 @@ def extract_pdf_text(pdf_path: str, max_chars: int = 30000) -> str:
     return full_document[:max_chars]
 
 
+def read_text_file(path: str, max_bytes: int = 2_000_000) -> str | None:
+    """The text of a plain-text file of any name (.spec, .log, .md, code ...) or a Word .docx; None if it isn't text.
+    Longer than max_bytes: the beginning."""
+    if path.lower().endswith(".docx"):
+        import docx
+        return "\n".join(p.text for p in docx.Document(path).paragraphs)
+    with open(path, "rb") as f:
+        data = f.read(max_bytes)
+    if b"\x00" in data[:8192]:
+        return None
+    text = data.decode("utf-8", "replace")
+    return None if text.count("\ufffd") > max(8, len(text) // 100) else text
+
+
 # ---------------------------------------------------------
 # Webcam, Avatar & Drop Target Widgets
 # ---------------------------------------------------------
@@ -1412,10 +1426,15 @@ class UIModelClient(QMainWindow):
                                 )
                                 self.update_text(args.voice, out["entry"]["text"])
 
-                            elif mime_type and "pdf" in mime_type:
+                            else:
+                                text = (extract_pdf_text(_path) if mime_type and "pdf" in mime_type
+                                        else read_text_file(_path))
+                                if not (text or "").strip():
+                                    self.update_text("system", f"{name}: no readable text; send a text file, PDF, Word file or image.")
+                                    return
                                 out = conversation.document(
                                     name,
-                                    extract_pdf_text(_path),
+                                    text,
                                     args.user_name,
                                     {"summarize": True, "max_new_tokens": 250},
                                 )
@@ -1484,7 +1503,7 @@ class UIModelClient(QMainWindow):
 
     def _forget_documents(self, paths: list) -> None:
         """Documents live in the broker's Context Bank; removing one here takes it out of there too."""
-        names = [os.path.basename(p) for p in paths if p.lower().endswith(".pdf")]
+        names = [os.path.basename(p) for p in paths if not (mimetypes.guess_type(p)[0] or "").startswith("image")]
         if not (do_inference and names):
             return
 

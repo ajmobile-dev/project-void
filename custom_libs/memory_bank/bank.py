@@ -63,6 +63,13 @@ class Memory:
     verdict: Optional[str]
     reviewer: Optional[str]
 
+    def prompt_line(self) -> str:
+        """For the model while it talks: no model names or review states (a small model talks about them instead)."""
+        when, text = time.strftime("%Y-%m-%d", time.localtime(self.at)), _prompt_text(self.text)
+        if self.source == "unspoken":
+            return f'{when}: {self.actor} was interrupted here, and nobody has heard the rest, which was: "{text}"'
+        return f"From the document {self.actor}: {text}" if self.source == "document" else f"{when}, {self.actor}: {text}"
+
     def line(self) -> str:
         """One prompt line: when, who, what, and how far to believe it."""
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.at))
@@ -73,6 +80,11 @@ class Memory:
         if self.source == "unspoken":
             return f"{when} {who}{origin} was interrupted here, and nobody has heard the rest, which was: \"{self.text}\""
         return f"{when} {who}{origin}: {self.text}"
+
+
+def _prompt_text(text: str) -> str:
+    from conversation.clean import without_event_lines
+    return without_event_lines(text)
 
 
 def vector_literal(v: Any) -> Optional[str]:
@@ -243,7 +255,8 @@ class MemoryBank:
 
     # ------------------------------------------------------------------ recall
     def recall(self, query: str, k: int = 5, min_score: float = 0.35, exclude: Optional[set] = None,
-               persona_id: Optional[str] = None, session_id: Optional[str] = None) -> list[Memory]:
+               persona_id: Optional[str] = None, session_id: Optional[str] = None, own_replies: bool = True) -> list[Memory]:
+        """own_replies=False leaves out what a model said or saw on camera, unless someone confirmed or corrected it."""
         query = clean(query or "").strip()
         if not query or k <= 0:
             return []
@@ -254,9 +267,13 @@ class MemoryBank:
             except Exception as e:
                 print(f"[memory] WARN recalling by words only: {type(e).__name__}: {e}", flush=True)
         with self.db.tx() as c:
-            rows = c.execute("SELECT * FROM memory.recall(%s, %s::vector, %s, %s, %s::real, %s::text[], %s, %s)",
-                             (query, vec, self.text.model if self.text else None, k, min_score, list(exclude or ()),
-                              persona_id, session_id)).fetchall()
+            rows = c.execute("SELECT r.* FROM memory.recall(%s, %s::vector, %s, %s, %s::real, %s::text[], %s, %s) r "
+                             "LEFT JOIN memory.entries e ON r.source = 'entry' AND e.entry_id = r.id "
+                             "WHERE %s OR coalesce(r.verdict IN ('confirmed','corrected'), false) OR r.source <> 'entry' "
+                             "OR NOT (e.kind = 'REPLY' OR (e.kind = 'PERCEPTION' AND e.modality = 'VIDEO')) "
+                             "ORDER BY r.score DESC, r.at DESC LIMIT %s",
+                             (query, vec, self.text.model if self.text else None, k if own_replies else k + 60, min_score,
+                              list(exclude or ()), persona_id, session_id, own_replies, k)).fetchall()
         return [Memory(**r) for r in rows]
 
     def find_images(self, query: Any, k: int = 5) -> list[dict]:
@@ -444,7 +461,7 @@ class BankIndexer:
         try:
             return self.bank.recall(query, k, min_score, exclude,
                                     persona_id if self.recall_scope == "persona" else None,
-                                    session_id if self.recall_scope == "session" else None)
+                                    session_id if self.recall_scope == "session" else None, own_replies=False)
         except Exception as e:
             self.errors += 1
             print(f"[memory] WARN recall failed: {type(e).__name__}: {e}", flush=True)

@@ -21,6 +21,7 @@ import re
 import time
 from typing import Any, Iterable, Optional
 
+from .clean import without_event_lines
 from .model import EntryKind, EntryStatus, SessionConfig, TimelineEntry
 
 ASSISTANT_KINDS = (EntryKind.REPLY, EntryKind.TOOL_CALL)
@@ -66,7 +67,7 @@ class PromptAssembler:
         t = clock(entry.observed_at)
         k = entry.kind
         if k is EntryKind.REPLY:
-            text = entry.text
+            text = without_event_lines(entry.text)
             if entry.status is EntryStatus.INTERRUPTED:
                 text = f"{text} [interrupted]".strip()
             return "assistant", text
@@ -76,7 +77,7 @@ class PromptAssembler:
             text = entry.meta.get("prompt_text") or entry.text      # condensed version of an oversized message
             return "user", f"[{entry.actor} {t}] {text}".rstrip()
         if k is EntryKind.PERCEPTION:
-            return "user", f"[perception {entry.actor} {t}] {entry.text}".rstrip()
+            return "user", f"[perception {entry.actor} {t}] {without_event_lines(entry.text)}".rstrip()
         if k is EntryKind.DOCUMENT:
             return "user", f"[document {t}] {entry.text}".rstrip()
         if k is EntryKind.TOOL_RESULT:
@@ -143,8 +144,8 @@ class PromptAssembler:
                            f'to go on, say exactly this, word for word, without rewording it: "{(begun + " " + rest).strip()}" '
                            "Otherwise answer what is said now and leave it out.")
         if memories:
-            current.append("[long-term memory: may help, may be wrong; what a model wrote is named, and is only as "
-                           "good as that model unless confirmed or corrected]")
+            current.append("[long-term memory: what you remember about this, documents included. Use it only if it answers "
+                           "what is said now, as something you simply know; don't mention this list]")
             current.extend("  " + " ".join(m.split())[:600] for m in memories)
         current.extend(line for line in new_lines if line)
 

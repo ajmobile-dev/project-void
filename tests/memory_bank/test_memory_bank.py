@@ -435,9 +435,9 @@ def test_conversation_remembers_across_devices_with_provenance(bank):
     list(laptop.submit_text("Tell me about the puppy", "Andy"))
     prompt = text_of(gw.requests[-1]["messages"][-1])
     assert "[long-term memory" in prompt and "We adopted a labrador" in prompt
-    assert "by whisper-tiny.en, unreviewed" in prompt
+    assert "whisper" not in prompt and "unreviewed" not in prompt         # kept in the database, not shown while it talks
     list(laptop.submit_text("engine torque?", "Andy"))
-    assert "document car.txt: The engine torque is 340 Nm." in text_of(gw.requests[-1]["messages"][-1])
+    assert "From the document car.txt: The engine torque is 340 Nm." in text_of(gw.requests[-1]["messages"][-1])
     assert len(bank.find_images("red")) == 1
     list(laptop.submit_text("quantum chromodynamics", "Andy"))
     assert "[long-term memory" not in text_of(gw.requests[-1]["messages"][-1])
@@ -736,3 +736,26 @@ def test_ordinary_replies_have_no_flag(bank):
     with bank.db.tx() as c:
         row = c.execute("SELECT unspoken, was_revisited FROM memory.entries").fetchone()
     assert (row["unspoken"], row["was_revisited"]) == ("", None)
+
+
+def test_it_is_not_shown_its_own_replies_unless_someone_checked_them(bank):
+    r = session(bank.store)
+    said = put(bank, r.session_id, 1, "the labrador is ours")
+    own = put(bank, r.session_id, 2, "[now 2026-11-30 04:45 EST] the labrador is cute", kind=EntryKind.REPLY, model="gemma-4-E4B_q4_0-it.gguf")
+    put(bank, r.session_id, 3, "a labrador on the couch", kind=EntryKind.PERCEPTION, modality=Modality.VIDEO)
+    recall = BankIndexer(bank).recall_memories
+    assert [m.id for m in recall("other", "default", "puppy", 4, set(), 0.35)] == [said.entry_id]
+    bank.review(own.entry_id, "confirmed", reviewed_by="Andy")
+    found = {m.id: m for m in recall("other", "default", "puppy", 4, set(), 0.35)}
+    assert set(found) == {said.entry_id, own.entry_id} and "[now" not in found[own.entry_id].prompt_line()
+    assert len(bank.recall("puppy")) == 3                       # reviewing still sees everything
+
+
+def test_a_document_too_big_to_read_at_once_is_still_searchable(bank):
+    gw, indexer = FakeGateway(), BankIndexer(bank)
+    gw.add_document = lambda name, text: {"accepted": False, "file_tokens": 99999, "message": "Rejected"}
+    s, _ = SessionRegistry(bank.store, gw, lambda p, c: SessionConfig(recall_k=4), indexer=indexer).open("default", "pc")
+    out = s.submit_document("thinkpad.spec", "filler. " * 900 + "The engine torque is 340 Nm.", "Andy")
+    assert out["remembered"] and out["entry"] and indexer.wait_idle()
+    list(s.submit_text("engine torque?", "Andy"))
+    assert "From the document thinkpad.spec" in text_of(gw.requests[-1]["messages"][-1])

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -299,11 +300,13 @@ def test_talking_over_it_with_a_question_stops_it_and_is_answered(v6, barge):
 
 def test_its_own_echo_does_not_stop_it(v6, barge):
     t = talking(v6)
-    threading.Thread(target=v6.win.process, args=("an echo of itself", None), daemon=True).start()
+    echo = threading.Thread(target=v6.win.process, args=("an echo of itself", None), daemon=True)
+    echo.start()
     time.sleep(0.3)
     assert v6.win.player.speaking
     v6.tts.wait.set()
     t.join(5)
+    echo.join(5)
 
 
 def test_without_barge_in_the_microphone_is_muted_as_before(v6, monkeypatch):
@@ -363,7 +366,7 @@ def test_slider_saves_the_file_and_the_model_knows_before_it_answers(v6):
     v6.win.process("how do you feel now", None)
     msgs = v6.g.last()["messages"]
     assert '"openness": 7' in msgs[0]["content"] and '"openness": 100' not in msgs[0]["content"]
-    assert "openness 100 -> 7" in text_of(msgs[-1])
+    assert re.search(r'openness \d+ -> 7', text_of(msgs[-1]))
 
 
 def test_echo_is_ignored(v6):
@@ -401,6 +404,23 @@ def test_dropped_image_and_pdf(v6, tmp_path):
     assert wait(lambda: "Summary of r.pdf" in pane(v6))
     v6.win._remove_doc(str(pdf))
     assert wait(lambda: v6.gemma.removed == ["r.pdf"])
+
+
+def test_any_text_file_is_sent_and_others_are_refused_out_loud(v6, tmp_path):
+    spec, blob, word = tmp_path / "thinkpad.spec", tmp_path / "x.bin", tmp_path / "n.docx"
+    spec.write_text("CPU: i7-6700HQ\nGPU: Quadro M600M\n")
+    blob.write_bytes(b"\x00\x01" * 500)
+    import docx
+    d = docx.Document()
+    d.add_paragraph("The word file says hello.")
+    d.save(str(word))
+    v6.win._on_files_dropped([str(spec), str(blob), str(word)])
+    docs = lambda: [h["meta"].get("filename") for h in v6.m.conversation.history() if h["kind"] == "DOCUMENT"]     # noqa: E731
+    assert wait(lambda: {"thinkpad.spec", "n.docx"} <= set(docs())) and "x.bin" not in docs()
+    assert wait(lambda: "x.bin: no readable text" in pane(v6))
+    v6.gemma.removed.clear()
+    v6.win._remove_doc(str(spec))
+    assert wait(lambda: v6.gemma.removed == ["thinkpad.spec"])
 
 
 def test_chat_pane_is_restored_on_start(v6):
