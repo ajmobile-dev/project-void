@@ -362,11 +362,16 @@ class ConversationSession:
             raise ConversationError("ModalityUnsupported", "the model has no audio input")
         part = audio_part(raw, sample_rate, dtype, shape)
         transcript = str(options.get("transcript") or "").strip()
+        media = [part]
+        if not transcript and hasattr(self.gateway, "transcribe"):   # two models: the words go to the brain
+            transcript = str(self.gateway.transcribe(part)).strip()
+        if transcript and hasattr(self.gateway, "transcribe"):
+            media = None
         entry = TimelineEntry(session_id=self.session_id, kind=EntryKind.UTTERANCE, modality=Modality.AUDIO,
                               actor=speaker or self.config.user_name, text=transcript or "[spoke; audio attached]",
                               meta={"sample_rate": int(sample_rate),
                                     "seconds": round(float(numpy.prod(tuple(shape))) / max(1, int(sample_rate)), 2)})
-        return self.speak(entry, [], [part], options, options.get("scene"), query=transcript)
+        return self.speak(entry, [], media, options, options.get("scene"), query=transcript)
 
     def submit_tool_request(self, text: str, speaker: str = "", options: Optional[dict] = None) -> dict:
         """The existing tool router, with this session's history. Records UTTERANCE, TOOL_CALL, TOOL_RESULT, REPLY."""
@@ -438,7 +443,8 @@ class ConversationSession:
         leave 16 tokens for the answer (8 frames on an 8,192 context), so frames get a share of the context."""
         if not hasattr(self.gateway, "image_tokens"):
             return max(1, wanted)
-        room = int(self.gateway.context_tokens() * float(self.config.media_context_fraction))
+        media_ctx = getattr(self.gateway, "media_context_tokens", self.gateway.context_tokens)
+        room = int(media_ctx() * float(self.config.media_context_fraction))
         return max(1, min(wanted, room // max(1, self.gateway.image_tokens())))
 
     def _ignorable(self, text: str) -> bool:

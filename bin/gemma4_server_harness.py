@@ -163,6 +163,9 @@ def t_server_props(run, check, info):
     info.update(model=Path(p.get("model_path", "?")).name, total_slots=p.get("total_slots"),
                 n_ctx=(p.get("default_generation_settings") or {}).get("n_ctx"), modalities=p.get("modalities"),
                 slots_endpoint=s.status_code)
+    if getattr(run, "media_url", ""):
+        p = requests.get(run.media_url + "/props", timeout=10).json()
+        info.update(media_model=Path(p.get("model_path", "?")).name, media_modalities=p.get("modalities"))
     check("llama-server reports n_ctx", info["n_ctx"])
     check("vision available", (p.get("modalities") or {}).get("vision"))
     check("audio available", (p.get("modalities") or {}).get("audio"))
@@ -568,7 +571,7 @@ def t_conv_system_event(run, check, info):
 
 def t_conv_video(run, check, info):
     c = conv(run)
-    out = c.submit_video(run.sid, mjpeg_clip(), {"present": ["Andy"]})
+    out = c.submit_video(run.sid, mjpeg_clip(), {})      # no face in the clip, so face ID lists nobody
     info["perception"] = preview((out.get("entry") or {}).get("text"))
     check("perception entry written", out.get("entry") and out["entry"]["kind"] == "PERCEPTION", out)
     end, _, _ = say(run, run.sid, "What did the camera just show? One sentence.")
@@ -689,14 +692,15 @@ CASES = [
 
 def start_broker(args, tmp: Path, log_path: Path):
     cfg = tmp / "harness-config.json"
-    cfg.write_text(json.dumps({"instruction_path": str(PERSONA), "llama_server_url": args.llama_url,
+    cfg.write_text(json.dumps({**({"media_server_url": args.media_url} if args.media_url else {}),
+                               "instruction_path": str(PERSONA), "llama_server_url": args.llama_url,
                                "port": args.port, "server_name": args.name,
                                "conversation_dir": str(tmp / "conversations"),
                                "conversation": {"assistant_name": "Void", "user_name": "Andy"}}))
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(REPO / "custom_libs"), str(REPO / "ai_function_lib"), env.get("PYTHONPATH", "")])
     env["PYTHONUNBUFFERED"] = "1"
-    cmd = [sys.executable, str(REPO / "bin/gemma-server.start"), "-c", str(cfg), "-url", args.llama_url,
+    cmd = [sys.executable, str(REPO / ("bin/gemma-dual-server.start" if args.media_url else "bin/gemma-server.start")), "-c", str(cfg), "-url", args.llama_url,
            "-mxt", "128", "-afl", str(REPO / "ai_function_lib")]
     log = open(log_path, "w")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=REPO, text=True)
@@ -740,6 +744,7 @@ def write_reports(out: Path, meta: dict, results: list):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--llama-url", default=os.environ.get("LLAMA_SERVER_URL", "http://127.0.0.1:8080"))
+    ap.add_argument("--media-url", default="", help="second llama-server for media: tests bin/gemma-dual-server.start")
     ap.add_argument("--port", type=int, default=3091, help="broker Pyro5 port for the test")
     ap.add_argument("--name", default="void-harness")
     ap.add_argument("--out", default="")
@@ -759,6 +764,7 @@ def main():
     proc, uri = start_broker(args, tmp, out / "broker.log")
     print(f"broker ready: {uri}\n", flush=True)
     run = Run(uri, args.llama_url, tmp, out / "broker.log")
+    run.media_url = args.media_url
     only = [s.strip().lower() for s in args.only.split(",") if s.strip()]
     t0 = time.time()
     try:

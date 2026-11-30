@@ -1,0 +1,8 @@
+{
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "void",
+  "port": 3080,
+  "llama_server_url": "http://127.0.0.1:8080",
+  "media_server_url": "http://127.0.0.1:8081",
+  "spoken_input": "transcribe"
+}

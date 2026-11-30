@@ -85,6 +85,22 @@ Personas:
   `assistant_name`, `max_new_tokens`, ...).
 - Broker-wide defaults go in the init config under `"conversation": {...}`.
 
+## Two models (`gemma4_DualServer.py`)
+
+`bin/gemma-dual-server.start` runs `custom_libs/gemma4_DualServer.py`: a text model (the brain, e.g. 26B without its
+projector) and a media model (the senses, e.g. 12B with its mmproj), each on its own llama-server. The models only
+exchange text. `Gemma4DualServer` subclasses `Gemma4Server`, so the Pyro5 interface is identical; `gemma4_server.py`
+and `bin/gemma-server.start` are unchanged. Config: `configs/init.gemma-4-26b-12b-dual.json`.
+
+- `DualGateway` sends camera and image requests straight to the senses model, without persona or conversation, and keeps
+  face ID's names (`[scene] present: ...`). Spoken audio is written down first, so the timeline holds the words.
+- `"spoken_input": "transcribe"` (default): the senses model writes down what was said and the brain answers.
+  `"direct"`: the senses model answers `audio_input_inference` itself.
+- If the media server is down, text keeps working, and the media server is reconnected on the next media call.
+- 2026-11-30, EC2 g6e.xlarge (L40S): harness 40 of 42 twice (the two misses expect an 8k context), live check all passed
+  twice. `--media-url` runs `bin/gemma4_server_harness.py` and `bin/conversation_live_check.py` against a pair.
+- Tests: `tests/dual/` (14, with two fake llama-servers).
+
 ## Moving to PostgreSQL (later)
 
 `schema.sql` holds the tables:

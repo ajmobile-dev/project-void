@@ -177,12 +177,13 @@ def _persona_loader(default_instruction_path: Optional[str], persona_dir: Option
 def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_instruction_path: Optional[str] = None,
                    persona_dir: Optional[str] = None, defaults: Optional[dict] = None,
                    store: Optional[IConversationStore] = None, embed_url: Optional[str] = None,
-                   embed_model: str = "embedding") -> ConversationService:
+                   embed_model: str = "embedding", gateway: Any = None) -> ConversationService:
     """
     Builds the conversation stack on top of a live Gemma4Server.
       data_dir      JSONL logs (default $VOID_DATA_DIR or $DELORES_DATA_DIR + /conversations, else /python/data/conversations)
       defaults      SessionConfig fields for every new session (assistant_name, max_new_tokens, facts, ...)
       embed_url     an OpenAI-compatible embeddings endpoint; enables memory recall (recall_k defaults to 4)
+      gateway       another IInferenceGateway, e.g. DualGateway(dual_server) (default: GemmaGateway(gemma_server))
     """
     if store is None:
         if not data_dir:
@@ -201,5 +202,5 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
         cfg.instructions = instructions_for(persona_id)
         return cfg
 
-    registry = SessionRegistry(store, GemmaGateway(gemma_server), config_for, PromptAssembler(), indexer)
+    registry = SessionRegistry(store, gateway or GemmaGateway(gemma_server), config_for, PromptAssembler(), indexer)
     return ConversationService(registry)

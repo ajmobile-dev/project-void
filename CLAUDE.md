@@ -14,6 +14,7 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 - `bin/`: entry points (UIs `v*_delores_ui.py`, servers, setup scripts, EC2 tooling). Many have no `.py` extension.
 - `bin/dash_modules/`: PyQt6 dashboard panels.
 - `custom_libs/`: shared libraries. Includes the Gemma servers: hardware-specific `*_gemma4_server.py`, the llama-server client `gemma4_server.py`, and `LP_voice2face.py` (LivePortrait/Ditto).
+- `custom_libs/gemma4_DualServer.py`: text model + media model behind the same Pyro5 interface (launcher `bin/gemma-dual-server.start`, tests `tests/dual/`).
 - `custom_libs/conversation/`: server-side chat sessions (Pyro5 objectId `conversation`, registered by `bin/gemma-server.start`). Guide: its `README.md`. Tests: `tests/conversation/`.
 - `configs/`: model init JSON, personas, avatars.
 - `pegasus/`: Pyro5 utility services merged from ai-development (launcher, model building, RAG, LLM tools and MCP server). Guide: `pegasus/README.md`. It reads `PEGASUS_*` settings and keeps its data under `PEGASUS_DATA_ROOT`; it does not change `ai_function_lib` (tool calling stays frozen).

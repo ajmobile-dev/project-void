@@ -1,0 +1,72 @@
+#!/python/.venv/bin/python
+# Dual-model broker launcher: starts gemma4_DualServer.py (text model + media model) as a Pyro5 service.
+# The single-model launcher is gemma-server.start. Arguments are gemma4_server.py's own (-c config, -mxt,
+# -ctx, -url (text server), -afl, -d); the media server comes from the config (media_server_url).
+# The conversation service (docs/contracts/backend-contract.md) will be
+# registered in this same daemon.
+import socket
+
+from gemma4_DualServer import *
+from gemma4_DualServer import DualInitConfig, Gemma4DualServer
+
+start_time = time.time()
+_config: DualInitConfig = DualInitConfig.build(args.config_json_filepath)
+
+# make_server() applies the whole config: llama_server_url, llama_server_api_key
+# (or $LLAMA_SERVER_API_KEY), slot_map, developer_role, chat_template_kwargs and
+# the timeouts. -ctx is applied inside Gemma4Server.
+model = _config.make_server(verbose=args.verbose)
+print("[SUCCESS] Core LLM Engine Context loaded and stabilized.")
+
+with open(_config.instruction_path, "r") as f:
+    system_instructions: str = (
+        f.read().strip().replace("@_max_new_tokens", str(args.max_new_tokens))
+    )
+
+# Warm-up: plain chat, no tool routing. A failure is logged, never fatal:
+# the server still registers so clients can connect.
+init_prompts: list[str] = ["State Your full designation, the time and date please."]
+for init_prompt in init_prompts:
+    payload = Gemma4Server.basic_message(system_instructions, init_prompt)
+    print("user:", f'"{init_prompt}"')
+    _inference_time = time.time()
+    try:
+        for sentence in model.stream_sentence_inference(payload, args.max_new_tokens):
+            print(sentence, end=" ", flush=True)
+        print()
+        print("inference completed in", getTotalRuntime(_inference_time))
+    except Exception as e:
+        print(f"\n[WARN] warm-up failed, starting anyway: {type(e).__name__}: {e}", file=sys.stderr)
+
+daemon = Pyro5.api.Daemon(host="0.0.0.0", port=_config.port)
+daemon.register(obj_or_class=model, objectId=_config.server_name)
+
+# Conversation service (custom_libs/conversation): server-side chat sessions in the same daemon, so a
+# session calls Gemma4Server in-process. Optional init-config keys:
+#   "conversation": {SessionConfig defaults, e.g. "assistant_name", "max_new_tokens", "facts": [...]},
+#   "conversation_dir": "/path/for/session/logs", "embed_url": "http://host:port" (memory search)
+# $VOID_DATA_DIR and $VOID_EMBED_URL work too.
+from pathlib import Path as _Path
+from conversation.dual_gateway import DualGateway
+from conversation.service import create_service
+
+_repo = _Path(__file__).resolve().parent.parent
+conversation = create_service(
+    model,
+    data_dir=_config.extra.get("conversation_dir"),
+    default_instruction_path=_config.instruction_path,
+    persona_dir=str(_repo / "configs" / "personas"),
+    defaults=_config.extra.get("conversation") or {},
+    embed_url=_config.extra.get("embed_url") or os.environ.get("VOID_EMBED_URL"),
+    embed_model=_config.extra.get("embed_model", "embedding"),
+    gateway=DualGateway(model),
+)
+daemon.register(obj_or_class=conversation, objectId="conversation")
+
+# Pyro object names are case-sensitive: lowercase only the host name.
+_host = socket.gethostname().lower()
+print(f"conversation service: PYRO:conversation@{_host}:{_config.port}")
+print(f"startup complete: PYRO:{_config.server_name}@{_host}:{_config.port}")
+printTotalRuntime(start_time)
+print(f"kill -9 {os.getpid()}")
+daemon.requestLoop()

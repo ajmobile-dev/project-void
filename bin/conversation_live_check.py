@@ -11,6 +11,7 @@ import argparse, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, "/python/custom_libs")
 ap = argparse.ArgumentParser()
 ap.add_argument("--llama-url", default="http://127.0.0.1:8080")
+ap.add_argument("--media-url", default="", help="second llama-server for media: uses bin/gemma-dual-server.start")
 ap.add_argument("--port", type=int, default=3092)
 ap.add_argument("--condense", action="store_true")
 opts = ap.parse_args()
@@ -24,12 +25,12 @@ h = importlib.util.module_from_spec(spec); sys.argv = ["h"]; spec.loader.exec_mo
 tmp = tempfile.mkdtemp(); persona = f"{tmp}/persona.json"
 shutil.copy("/python/configs/personas/core-persona-1.json", persona)
 cfg = f"{tmp}/cfg.json"
-json.dump({"instruction_path": persona, "llama_server_url": opts.llama_url, "port": opts.port, "server_name": "void",
+json.dump({"instruction_path": persona, "llama_server_url": opts.llama_url, **({"media_server_url": opts.media_url} if opts.media_url else {}), "port": opts.port, "server_name": "void",
            "conversation_dir": f"{tmp}/conv", "conversation": {"turn_timeout_s": 900, "condense_input_fraction": 0.3}}, open(cfg, "w"))
 env = dict(os.environ, PYTHONPATH="/python/custom_libs:/python/ai_function_lib", PYTHONUNBUFFERED="1")
 def broker():
     log = open(f"{tmp}/broker.log", "a")
-    p = subprocess.Popen([sys.executable, "/python/bin/gemma-server.start", "-c", cfg, "-url", opts.llama_url, "-mxt", "40"],
+    p = subprocess.Popen([sys.executable, "/python/bin/gemma-dual-server.start" if opts.media_url else "/python/bin/gemma-server.start", "-c", cfg, "-url", opts.llama_url, "-mxt", "40"],
                          stdout=log, stderr=log, env=env, cwd="/python")
     n = open(f"{tmp}/broker.log").read().count("startup complete")
     for _ in range(600):
@@ -65,7 +66,7 @@ try:
     seen = []
     for label, clip in (("red circle (first)", scene("circle", "red")), ("red circle again", scene("circle", "red")), ("red circle again", scene("circle", "red")),
                         ("blue square (changed)", scene("rect", "blue")), ("blue square again", scene("rect", "blue")), ("red circle (changed back)", scene("circle", "red"))):
-        e = c.video(clip, ["Andy"], {"max_frames": 30})["entry"]; tel = c.status()["token_telemetry"]
+        e = c.video(clip, [], {"max_frames": 30})["entry"]; tel = c.status()["token_telemetry"]
         seen.append(e["text"] if e else None); print(f"  {label:28s} -> {(e or {}).get('text', 'NO CHANGE')!r} (frames {(e or {}).get('meta', {}).get('frames')}, dropped {tel['messages_dropped']}, reply budget {tel['safe_max_new_tokens']})", flush=True)
     res["first clip described"] = bool(seen[0] and "red" in seen[0].lower())
     res["every clip recorded"] = all(seen)
