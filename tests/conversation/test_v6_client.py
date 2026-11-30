@@ -190,6 +190,33 @@ def test_voice_turn_through_the_avatar(v6):
     v6.m.face_enabled = False
 
 
+@pytest.mark.parametrize("face_args, enabled", [([], False), (["-f", ""], False), (["-f", "PYRO:face@h:1"], True)])
+def test_face_host_is_optional(v6, monkeypatch, face_args, enabled):
+    source = (REPO / "bin/v6_delores_ui.py").read_text()
+    end = source.index("sys.exit(1)") + len("sys.exit(1)")      # only the argument block at the top
+    monkeypatch.setattr(sys, "argv", ["v6", "-u", "PYRO:void@h:1", "-i", "persona.json", *face_args])
+    scope = {}
+    exec(compile(source[:end], "v6_args", "exec"), scope)
+    assert scope["face_enabled"] is enabled
+
+
+def test_no_face_turn_never_touches_the_face_host_and_the_panel_is_blank(v6, monkeypatch):
+    monkeypatch.setattr(v6.m, "face_enabled", False)
+    monkeypatch.setattr(v6.m.args, "face_pyro_host", None)      # any use of it would raise
+    v6.face.pushed.clear()
+    v6.win.process("Are you there without a face?", None)
+    assert v6.tts.spoken[-1] == ["Hello there.", "How are you today?"] and not v6.face.pushed
+    assert "Are you there without a face?".lower() in pane(v6) and "failed]" not in pane(v6)
+
+    def shot():
+        panel = v6.win.avatar_viewport
+        monkeypatch.setattr(panel, "pixmap", None)
+        return panel.grab().toImage()
+    blank = shot()
+    monkeypatch.setattr(v6.m, "face_enabled", True)
+    assert shot() != blank                                      # the standby text is only for a face host
+
+
 def test_slider_saves_the_file_and_the_model_knows_before_it_answers(v6):
     v6.win._on_slider_changed("openness", 7)
     assert json.loads(v6.persona.read_text())["personality"]["adopt"]["traits"]["openness"] == 7     # realtime

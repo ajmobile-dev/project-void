@@ -27,8 +27,8 @@ try:
         "-f",
         "--face_pyro_host",
         type=str,
-        required=True,
-        help="Pyro5 URI for the voice2face LivePortrait server",
+        default=None,
+        help="Pyro5 URI for the voice2face LivePortrait server (default: no face; voice only, blank avatar panel)",
     )
     parser.add_argument(
         "-conv",
@@ -60,7 +60,7 @@ try:
     args = parser.parse_args()
     args.voice = args.voice.lower()
 
-    face_enabled:bool = args.face_pyro_host is not None
+    face_enabled: bool = bool(args.face_pyro_host)
     return_audio: bool = True
     do_inference: bool = not args.no_inference
     chat_enabled: bool = not args.chat_disabled
@@ -549,16 +549,17 @@ class AvatarViewportWidget(QFrame):
             for k in range(0, w + h, 25):
                 painter.drawLine(k, draw_y, k - h, h - 12)
 
-            painter.setPen(QPen(QColor(0, 229, 255, 110)))
-            painter.setFont(QFont("monospace", 10))
-            painter.drawText(
-                0,
-                draw_y,
-                w,
-                draw_h,
-                Qt.AlignmentFlag.AlignCenter,
-                "[AVATAR LINK STANDBY // AWAITING AUDIO STREAM]",
-            )
+            if face_enabled:  # without a face host nothing will ever stream: leave the panel blank
+                painter.setPen(QPen(QColor(0, 229, 255, 110)))
+                painter.setFont(QFont("monospace", 10))
+                painter.drawText(
+                    0,
+                    draw_y,
+                    w,
+                    draw_h,
+                    Qt.AlignmentFlag.AlignCenter,
+                    "[AVATAR LINK STANDBY // AWAITING AUDIO STREAM]",
+                )
 
         # Draw subtle neon cyan HUD corner brackets
         pen = QPen(QColor("#00e5ff"))
@@ -1701,6 +1702,7 @@ class UIModelClient(QMainWindow):
                                         args.user_name,
                                         {
                                             "modality": "speech",
+                                            "heard_by": "whisper-tiny.en",   # SentenceIsolatedTranscriber's model below
                                             "max_new_tokens": args.max_output_tokens,
                                             "temperature": args.temperature,
                                         },
