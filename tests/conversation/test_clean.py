@@ -38,3 +38,11 @@ def test_camera_and_old_entries_are_healed():
     list(s.submit_text("hi", "Andy"))
     old = [text_of(m) for m in gw.requests[-1]["messages"] if m["role"] == "assistant"]
     assert old == ["Old."]
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Why are you here? [inter", "Why are you here?"), ("Fine.\n[now 2026-11-30 04:4", "Fine."), ("Sure. [notice", "Sure."),
+    ("Hi. [Andy 12:0", "Hi."), ("[recalled from earlier in this conv", ""),
+    ("take list[in", "take list[in"), ("see [x", "see [x"), ("[inter] and more", "[inter] and more")])
+def test_an_unfinished_label_at_the_end_is_removed(text, want):
+    assert without_event_lines(text) == want

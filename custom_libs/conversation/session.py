@@ -51,6 +51,7 @@ class Turn:
     end_message: str = ""
     ended: threading.Event = field(default_factory=threading.Event)
     scope: CancelScope = field(default_factory=CancelScope)      # ends the turn's condensing
+    meta: dict = field(default_factory=dict)                     # stored with the reply when the turn ends
 
 
 class ConversationSession:
@@ -77,6 +78,7 @@ class ConversationSession:
         self._offered: list[dict] = []               # interrupted speech in the latest prompt: what a reply may revisit
         self._watch: dict[str, list[dict]] = {}      # reply entry id -> what was offered to it (the last few replies)
         self._perceiving = False
+        self._looking = False                        # the perception in flight is an image someone shared
         self._scopes: set[CancelScope] = set()       # condensing outside a speaking turn (tool requests)
         self._client_gone = client_gone
         self.closed = False
@@ -295,10 +297,10 @@ class ConversationSession:
             if first:
                 turn.end_status, turn.end_text, turn.end_code, turn.end_message = status, text, code, message
         if first:
-            meta = {"error": code} if code else None
+            meta = {**turn.meta, **({"error": code} if code else {})}
             if status is EntryStatus.INTERRUPTED:
-                meta = {"interrupted_at_char": len(text), **self._unspoken(without_event_lines(turn.emitted), text)}
-            self._finalize(turn.reply, status, text, meta)
+                meta = {**meta, "interrupted_at_char": len(text), **self._unspoken(without_event_lines(turn.emitted), text)}
+            self._finalize(turn.reply, status, text, meta or None)
             self._note_revisits(turn.reply)
             turn.scope.cancel()
             if turn.handle is not None:
@@ -346,6 +348,12 @@ class ConversationSession:
             max_new = int(options.get("max_new_tokens", self.config.max_new_tokens))
             if condense and input_entry is not None:
                 self._condense_entry(input_entry, turn.scope)
+            if self._wait_for_image(turn):
+                with self._lock:                 # what arrived meanwhile belongs in this prompt
+                    upto = reply.context_upto_seq = self._seq
+                turn.meta["context_upto_seq"] = upto
+            if self._looking:
+                new_lines = [*new_lines, "[notice] The image shared just now is still being looked at. You have not seen it yet."]
             messages, safe_max = self._prompt(upto, new_lines, media, scene, query, max_new, scope=turn.scope)
             self._watch_reply(reply)
             timeout = float(options.get("turn_timeout_s", self.config.turn_timeout_s))
@@ -354,21 +362,37 @@ class ConversationSession:
                 f"no complete reply within turn_timeout_s ({timeout:g} s)"))
             timer.daemon = True
             timer.start()
-            turn.handle = self.gateway.stream(messages, safe_max, "chat", self._sampling(options),
-                                              int(options.get("min_sentence_chars", self.config.min_sentence_chars)),
-                                              timeout)
             emit_tokens = bool(options.get("emit_tokens", False))
             index = 0
-            for kind, text in turn.handle:
+            proactive = bool(input_entry is not None and input_entry.meta.get("proactive"))     # may choose to say nothing
+            for attempt in range(1 if proactive else 2):         # a reply that says nothing is asked for once more
+                turn.handle = self.gateway.stream(messages, safe_max, "chat", self._sampling(options),
+                                                  int(options.get("min_sentence_chars", self.config.min_sentence_chars)),
+                                                  timeout)
                 if turn.end_status is not None:
+                    turn.handle.cancel()
                     break
-                if kind == "token":
-                    turn.emitted += text
-                    if emit_tokens:
-                        yield ev_token(turn_id, text)
-                elif kind == "sentence" and (text := without_event_lines(text).strip()):
-                    yield ev_sentence(turn_id, index, text)
-                    index += 1
+                for kind, text in turn.handle:
+                    if turn.end_status is not None:
+                        break
+                    if kind == "token":
+                        turn.emitted += text
+                        if emit_tokens:
+                            yield ev_token(turn_id, text)
+                    elif kind == "sentence" and (text := without_event_lines(text).strip()):
+                        yield ev_sentence(turn_id, index, text)
+                        index += 1
+                reason = str(getattr(turn.handle, "finish_reason", "") or "")
+                if reason:
+                    turn.meta["finish_reason"] = reason
+                if turn.end_status is not None or index or without_event_lines(turn.emitted).strip():
+                    break
+                turn.meta["empty_attempts"] = [*turn.meta.get("empty_attempts", []), {
+                    "finish_reason": reason, "raw": turn.emitted[:500],
+                    "reasoning": str(getattr(turn.handle, "reasoning", "") or "")[:500]}]
+                print(f"[conversation] WARN {self.session_id}: empty reply, attempt {attempt + 1}, finish_reason={reason or '?'}",
+                      flush=True)
+                turn.emitted = ""
             if turn.end_status is None:
                 self._end_turn(turn, EntryStatus.COMMITTED, without_event_lines(turn.emitted).strip())
         except Cancelled:                        # the turn ended, or its client left, while condensing
@@ -399,6 +423,19 @@ class ConversationSession:
             yield ev_error(turn_id, turn.end_code or "InferenceFailed", turn.end_message or "the reply failed")
         else:
             yield ev_committed(turn_id, turn.reply)
+
+    def _wait_for_image(self, turn: Turn) -> bool:
+        """A question about an image often comes before its description is ready. Waits for it, a few seconds at
+        most; interrupting the turn ends the wait. True if there was something to wait for."""
+        deadline = time.monotonic() + float(self.config.image_wait_s)
+        with self._cv:
+            if not self._looking:
+                return False
+            while self._looking and turn.end_status is None and (left := deadline - time.monotonic()) > 0:
+                turn.scope.check()
+                self._cv.wait(min(left, 0.5))
+        turn.scope.check()
+        return True
 
     def interrupt(self, turn_id: str, spoken_text: str) -> TimelineEntry:
         """Barge-in: keep only what was actually spoken. Idempotent. Also for a reply that is already finished
@@ -568,15 +605,19 @@ class ConversationSession:
     # Perceiving lane (never blocks speech; extra camera input is dropped, not queued)
     # =========================================================================
     def _perceive(self, new_lines: list[str], media: list[dict], scene: Optional[dict], options: dict,
-                  make_entry: Callable[[str], Optional[TimelineEntry]], cameras: Optional[int] = None) -> tuple[Optional[TimelineEntry], bool]:
-        """(entry or None, ran). ran is False when another perception was in flight (the input is dropped)."""
+                  make_entry: Callable[[str], Optional[TimelineEntry]], cameras: Optional[int] = None,
+                  arrived: str = "", who: str = "") -> tuple[Optional[TimelineEntry], bool]:
+        """(entry or None, ran). ran is False when another perception was in flight (the input is dropped).
+        arrived: an image someone shared; this goes into the timeline at once, and replies wait for its description."""
         with self._lock:
             self._check_open()
             if self._perceiving:
                 return None, False
-            self._perceiving = True
+            self._perceiving, self._looking = True, bool(arrived)
             upto = self._seq
         try:
+            if arrived:
+                self.add(EntryKind.NOTICE, Modality.IMAGE, who, arrived)
             max_new = int(options.get("max_new_tokens", 160))
             messages, safe_max = self._prompt(upto, new_lines, media, scene, "", max_new, cameras)
             text = self.gateway.complete(messages, safe_max, "vision", self._sampling(
@@ -590,8 +631,9 @@ class ConversationSession:
                 entry.meta.update(self._made_by(bool(media)))
             return (self._append(entry) if entry is not None else None), True
         finally:
-            with self._lock:
-                self._perceiving = False
+            with self._cv:
+                self._perceiving = self._looking = False
+                self._cv.notify_all()
 
     def _frame_cap(self, wanted: int) -> int:
         """budget() charges a fixed estimate per image. Too many frames would drop the whole history and
@@ -632,16 +674,27 @@ class ConversationSession:
         who = speaker or self.config.user_name
         prompt = str(prompt or "Describe this image.").strip()
         lines = [f"[{who} shared an image] {prompt}"]
-        entry, ran = self._perceive(lines, [image_part(image)], options.get("scene"), options, lambda text: TimelineEntry(
-            session_id=self.session_id, kind=EntryKind.PERCEPTION, modality=Modality.IMAGE, actor="image",
-            text=f"{who} shared an image ({prompt}): {text}", meta={"prompt": prompt, "shared_by": who}))
+        part = image_part(image)                 # refuses what isn't an image
+        try:
+            entry, ran = self._perceive(lines, [part], options.get("scene"), options, lambda text: TimelineEntry(
+                session_id=self.session_id, kind=EntryKind.PERCEPTION, modality=Modality.IMAGE, actor="image",
+                text=f"{who} shared an image ({prompt}): {text}", meta={"prompt": prompt, "shared_by": who}),
+                arrived=f"{who} shared an image.", who=who)
+        except Exception:
+            if not self.closed:
+                self._unseen(who)
+            raise
         if not ran:
             raise ConversationError("SessionBusy", "a camera or image description is already running")
         if entry is None:
+            self._unseen(who)
             raise ConversationError("InferenceFailed", "the model returned no description")
         if hasattr(self.indexer, "remember_image"):
             self.indexer.remember_image(image, entry)
         return {"entry": entry.to_dict()}
+
+    def _unseen(self, who: str) -> None:
+        self.add(EntryKind.NOTICE, Modality.IMAGE, who, f"The image {who} shared could not be looked at.")
 
     def submit_document(self, filename: str, text: str, speaker: str = "", options: Optional[dict] = None) -> dict:
         options = dict(options or {})

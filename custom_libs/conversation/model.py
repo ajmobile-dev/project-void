@@ -164,6 +164,7 @@ class SessionConfig:
     camera_entries_in_prompt: int = 3
     # Descriptions that are just one of these are not recorded.
     perception_ignore: list = field(default_factory=lambda: ["no change", "no output generated"])
+    image_wait_s: float = 4.0                       # a reply waits at most this long for an image being described
     media_context_fraction: float = 0.5             # camera frames may take at most this share of the context
     # Oversized text is streamlined by the model, map-reduce (condense.py). Fractions of the context; 0 = off.
     condense_input_fraction: float = 0.5        # a new message bigger than this is condensed for the prompt

@@ -61,6 +61,8 @@ class _GemmaStream:
     def __init__(self, gateway: "GemmaGateway", payload: dict, min_sentence_chars: int, timeout: float):
         self._g, self._payload, self._min, self._timeout = gateway, payload, min_sentence_chars, timeout
         self._resp = None
+        self.finish_reason = ""        # why the model stopped (stop, length, ...)
+        self.reasoning = ""            # "thinking" text: never spoken, kept to explain an empty reply
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
 
@@ -106,7 +108,10 @@ class _GemmaStream:
                 if isinstance(chunk, dict) and "error" in chunk:
                     raise RuntimeError(f"[InferenceFailed] llama-server stream error: {chunk['error']}")
                 for choice in chunk.get("choices") or []:
-                    text = (choice.get("delta") or {}).get("content")
+                    delta = choice.get("delta") or {}
+                    self.finish_reason = str(choice.get("finish_reason") or self.finish_reason)
+                    self.reasoning += str(delta.get("reasoning_content") or "")
+                    text = delta.get("content")
                     if text:
                         yield text
         except Exception:
