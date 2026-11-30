@@ -1,0 +1,17 @@
+# zeus (6 CPU cores, no CUDA): Gemma 4 12B with its projector, for void-12b.service. Not enabled at boot.
+[Unit]
+Description=Void: llama-server, Gemma 4 12B + mmproj on the CPU (127.0.0.1:8081)
+After=network-online.target
+
+[Service]
+User=python
+Group=python
+WorkingDirectory=/python
+Environment=HOME=/python
+NoNewPrivileges=yes
+ExecStart=/usr/local/bin/llama-server -m /python/core_models/gguf/gemma-4-12b-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf --mmproj /python/core_models/gguf/gemma-4-12b-it-qat-q4_0-gguf/mmproj-gemma-4-12b-it-qat-q4_0.gguf --host 127.0.0.1 --port 8081 -c 32768 -np 1 -ngl 0 -t 6 --jinja --alias 12b
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

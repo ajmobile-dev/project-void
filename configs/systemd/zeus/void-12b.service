@@ -1,0 +1,20 @@
+# zeus: the broker (Gemma4Server + conversation service) on port 3180, 12B on the CPU.
+# The port is open to any address, as on the EC2 (Andy, 2026-11-29).
+[Unit]
+Description=Void: broker on port 3180 (Gemma 4 12B on the CPU)
+Requires=void-llama-12b.service
+After=void-llama-12b.service network-online.target
+
+[Service]
+User=python
+Group=python
+WorkingDirectory=/python
+Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs DELORES_DOCUMENTS_DIR=/python/documents
+NoNewPrivileges=yes
+ExecStart=/python/.venv/bin/python /python/bin/gemma-server.start -c /python/configs/init.gemma-4-12b-service.json
+TimeoutStartSec=20min
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
