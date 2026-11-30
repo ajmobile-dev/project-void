@@ -70,6 +70,7 @@ class BargeInDetector:
         self._recent: deque[bool] = deque(maxlen=of)
         self._room: deque[float] = deque(maxlen=100)                # 10 s of windows while not speaking
         self._rest = np.zeros(0, dtype=np.float32)
+        self.level = -100.0         # of the last window, for the log
         self._ducked, self._stopped, self._quiet, self._reply = False, False, 0, None
         self._q: "queue.Queue[Optional[np.ndarray]]" = queue.Queue(200)
         self._thread = threading.Thread(target=self._run, name="barge-in", daemon=True)
@@ -101,6 +102,7 @@ class BargeInDetector:
 
     def window(self, w: np.ndarray) -> None:
         level = 20 * float(np.log10(max(float(np.sqrt(np.mean(np.square(w)))), 1e-9)))
+        self.level = level
         speaking = self.is_speaking() or None
         if speaking is not None and speaking != self._reply:
             self._recent.clear()
@@ -155,12 +157,24 @@ class BargeIn:
         self._unheard: Optional[float] = None       # when it last stopped without a transcript since
         self._stopped_at = float("-inf")
         self._false = 0
-        self.detector = BargeInDetector(lambda: player.speaking and player.replies, player.duck, player.restore,
+        self.detector = BargeInDetector(lambda: player.speaking and player.replies, self._on_duck, self._on_restore,
                                         self._on_stop, **detector)
 
     def feed(self, block) -> None:
         if self.enabled:
             self.detector.feed(block)
+
+    def _log(self, what: str) -> None:
+        print(f"[barge-in] {time.strftime('%H:%M:%S')} {what}: {self.detector.level:.0f} dBFS, bar {self.detector.threshold():.0f}",
+              flush=True)
+
+    def _on_duck(self) -> None:
+        self._log("heard something")
+        self.player.duck()
+
+    def _on_restore(self) -> None:
+        self._log("it was nothing")
+        self.player.restore()
 
     def _on_stop(self) -> None:
         """Detector thread."""
@@ -172,6 +186,7 @@ class BargeIn:
             if not self.enabled:
                 return
             self._unheard = self._stopped_at = now
+        self._log("stopped")
         self.player.stop()
 
     def _count_false(self, now: float) -> None:
@@ -188,13 +203,24 @@ class BargeIn:
         """player.say, and when it was stopped the broker learns what was spoken before this returns."""
         with self._lock:
             self._count_false(self.clock())
-        spoken = self.player.say(sentences, voice, on_sentence, on_audio)
-        if self.player.was_stopped:
+        try:
+            spoken = self.player.say(sentences, voice, on_sentence, on_audio)
+            stopped = self.player.was_stopped
+        except Exception:                   # a stuck speaker: what wasn't heard was not said
+            self._tell_broker(self.player.spoken())
+            raise
+        if stopped:
+            self._tell_broker(spoken)
+        return spoken
+
+    def _tell_broker(self, spoken: str) -> None:
+        try:
             for _ in range(15):             # stopped so early that the broker hadn't announced the turn yet
                 if self.interrupt(spoken) is not None:
                     break
                 time.sleep(0.05)
-        return spoken
+        except Exception as e:
+            print(f"[barge-in] WARN the broker was not told what was spoken: {type(e).__name__}: {e}", flush=True)
 
     def heard(self, text: str) -> bool:
         """A transcript arrived: whoever spoke was real. Stops Void if it is still talking. True when the words only

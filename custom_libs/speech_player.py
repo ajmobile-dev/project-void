@@ -24,6 +24,8 @@ import numpy as np
 BLOCK_S = 0.02              # one write; stop() is noticed within this
 MAX_AHEAD_S = 30.0          # synthesized but not yet played
 DUCK_GAIN = 0.2
+STALL_S = 3.0               # a sound card that takes nothing for this long is stuck
+GIVE_UP_S = 0.5             # after stop(), how long to wait for the card before leaving it behind
 CHARS_PER_S = 15.0          # only until the sentence being spoken is fully synthesized
 
 
@@ -50,9 +52,15 @@ class _Part:
         self.text, self.samples, self.complete, self.written = text, 0, False, 0
 
 
+class SpeakerStalled(RuntimeError):
+    """The sound card stopped taking sound (seen live on 2026-11-30: a wedged USB speakerphone)."""
+
+
 class SpeechPlayer:
     def __init__(self, tts, sample_rate: Optional[int] = None, open_stream: Optional[Callable] = None,
-                 latency: float = 0.08):
+                 latency: float = 0.2):
+        """latency: seconds of sound the card holds. 0.08 jammed a sleeping Jabra SPEAK 410 every time (its playback
+        stopped at the first buffer, 2026-11-30); 0.2 and 0.3 never did. stop() drops what it holds, so it stays quick."""
         self.tts = tts
         self.sample_rate = int(sample_rate or getattr(tts, "sample_rate", 24000))
         self._open, self._latency = open_stream, latency
@@ -115,7 +123,8 @@ class SpeechPlayer:
             on_audio: Optional[Callable[[np.ndarray], None]] = None) -> str:
         """Speaks until the reply ends or stop(). Returns what was spoken. `sentences` is called and read in one
         worker thread (Pyro5 proxies belong to the thread that uses them) and closed there. An error in the reply
-        is raised after what came before it was spoken; an error after stop() is not an error.
+        is raised after what came before it was spoken; an error after stop() is not an error. A sound card that gets
+        stuck raises SpeakerStalled; it is left behind in its own thread, so neither say() nor stop() can hang on it.
         on_sentence(text): as a sentence begins to sound. on_audio(samples): what is being played, for meters."""
         with self._turn:
             stop, done, q = threading.Event(), threading.Event(), queue.Queue()
@@ -130,21 +139,51 @@ class SpeechPlayer:
                                         name="speech-synthesis", daemon=True)]
             for w in workers:
                 w.start()
+            stalled = False
             try:
-                self._play(q, ahead, stop, on_sentence, on_audio)
+                stalled = self._watch_card(q, ahead, stop, on_sentence, on_audio)
             finally:
                 with self._lock:
-                    self.was_stopped = stopped = stop.is_set()
+                    self.was_stopped = stopped = stop.is_set() and not stalled
                     self._spoken = spoken = self._spoken_locked()
                     self._stop = None
                 stop.set()
                 done.set()
+            if stalled:
+                raise SpeakerStalled("the speaker stopped taking sound")
             if not stopped:
                 for w in workers:
                     w.join()
                 if errors:
                     raise errors[0]
             return spoken
+
+    def _watch_card(self, q, ahead, stop, on_sentence, on_audio) -> bool:
+        """Plays in a thread of its own, because a blocked write can't be interrupted. True if the card got stuck."""
+        busy: list[Optional[float]] = [None]        # since when a call into the sound card has been running
+        failed: list[BaseException] = []
+
+        def run():
+            try:
+                self._play(q, ahead, stop, on_sentence, on_audio, busy)
+            except BaseException as e:
+                failed.append(e)
+
+        card = threading.Thread(target=run, name="speech-card", daemon=True)
+        card.start()
+        stopped_at = None
+        while card.is_alive():
+            card.join(0.05)
+            now, since = time.monotonic(), busy[0]
+            if stop.is_set():
+                stopped_at = stopped_at or now
+                if now - stopped_at > GIVE_UP_S:
+                    return False
+            elif since is not None and now - since > STALL_S:
+                return True
+        if failed and not stop.is_set():
+            raise failed[0]
+        return False
 
     def _read(self, sentences, texts, stop, errors) -> None:
         """Reads the reply as fast as the model writes it. Pyro5 streams are pulled: waiting for the voice here would
@@ -209,7 +248,17 @@ class SpeechPlayer:
         import sounddevice
         return sounddevice.OutputStream(samplerate=self.sample_rate, channels=1, dtype="float32", latency=self._latency)
 
-    def _play(self, q, ahead, stop, on_sentence, on_audio) -> None:
+    def _play(self, q, ahead, stop, on_sentence, on_audio, busy) -> None:
+        def card(call, *a):                 # every call into the sound card, timed for _watch_card
+            busy[0] = time.monotonic()
+            try:
+                return call(*a)
+            finally:
+                busy[0] = None
+
+        def current() -> bool:              # (under the lock) a card left behind must not touch the next reply
+            return self._stop is stop
+
         out, gain, announced = None, 1.0, None
         starved_at = 0.0
         try:
@@ -220,7 +269,8 @@ class SpeechPlayer:
                     if out is not None:         # nothing new: what the card held is coming out
                         now = time.monotonic()
                         with self._lock:
-                            self._hidden = max(0, self._hidden - int((now - starved_at) * self.sample_rate))
+                            if current():
+                                self._hidden = max(0, self._hidden - int((now - starved_at) * self.sample_rate))
                         starved_at = now
                     continue
                 if item is None:
@@ -232,8 +282,8 @@ class SpeechPlayer:
                     continue
                 ahead.release()
                 if out is None:
-                    out = self._stream()
-                    out.start()
+                    out = card(self._stream)
+                    card(out.start)
                 if part is not announced:
                     announced = part
                     self._tell(on_sentence, part.text)
@@ -243,17 +293,19 @@ class SpeechPlayer:
                 else:                           # a ramp, so a change of volume doesn't click
                     sound = block * np.linspace(gain, target, block.size, dtype=np.float32)
                     gain = target
-                out.write(sound.reshape(-1, 1))
+                card(out.write, sound.reshape(-1, 1))
                 starved_at = time.monotonic()
                 with self._lock:
+                    if not current():
+                        return
                     part.written += block.size
                     held = int(float(getattr(out, "latency", self._latency) or 0) * self.sample_rate)
                     self._hidden = min(held, sum(p.written for p in self._parts))
                 self._tell(on_audio, sound)
         finally:
             if out is not None:
-                (out.abort if stop.is_set() else out.stop)()
-                out.close()
+                card(out.abort if stop.is_set() else out.stop)
+                card(out.close)
 
     def _drain(self, out, stop) -> None:
         """The end of the reply: let the card finish, but stay stoppable."""
@@ -261,9 +313,10 @@ class SpeechPlayer:
         while time.monotonic() < end and not stop.is_set():
             stop.wait(BLOCK_S)
             with self._lock:
-                self._hidden = int(max(0.0, end - time.monotonic()) * self.sample_rate)
-        if not stop.is_set():
-            with self._lock:
+                if self._stop is stop:
+                    self._hidden = int(max(0.0, end - time.monotonic()) * self.sample_rate)
+        with self._lock:
+            if self._stop is stop and not stop.is_set():
                 self._hidden = 0
 
     @staticmethod

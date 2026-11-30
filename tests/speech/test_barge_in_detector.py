@@ -243,6 +243,27 @@ def test_a_broker_that_never_answers_does_not_hang():
     assert time.time() - start < 2
 
 
+def test_a_stuck_speaker_tells_the_broker_nothing_was_heard():
+    b, p, sent, _, _ = make()
+
+    def say(*a):
+        raise RuntimeError("the speaker stopped taking sound")
+    p.say, p.spoken = say, lambda: ""
+    with pytest.raises(RuntimeError, match="speaker"):
+        b.speak(lambda: iter(()), "alba")
+    assert sent == [""]
+
+
+def test_a_broker_error_does_not_hide_the_reply():
+    b, p, _, _, _ = make()
+
+    def broken(t):
+        raise RuntimeError("broker down")
+    b.interrupt = broken
+    talk_over(b, p)
+    assert p.was_stopped
+
+
 def test_stop_words_are_not_answered_only_after_an_interruption():
     b, p, _, _, clock = make()
     assert b.heard("Stop.") is False                        # nothing was talking: let the model answer

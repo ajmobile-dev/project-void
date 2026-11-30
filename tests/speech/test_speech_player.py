@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_libs"))
-from speech_player import SpeechPlayer, words_spoken  # noqa: E402
+from speech_player import SpeakerStalled, SpeechPlayer, words_spoken  # noqa: E402
 
 RATE = 8000
 PER_CHAR = 80           # samples per character: 10 ms
@@ -252,6 +252,88 @@ def test_a_sound_card_error_frees_the_player():
     assert not p.speaking
     p._open = lambda **k: Card(realtime=False)
     assert p.say(lambda: iter(["Back."]), "alba") == "Back."
+
+
+class Stuck(Card):
+    """A sound card that takes a few blocks and then never returns, whatever is called."""
+
+    def __init__(self, after=3, where="write", **k):
+        super().__init__(**k)
+        self.after, self.where, self.forever = after, where, threading.Event()
+
+    def write(self, x):
+        self.after -= 1
+        if self.where == "write" and self.after < 0:
+            self.forever.wait(30)
+            return
+        super().write(x)
+
+    def start(self):
+        if self.where == "start":
+            self.forever.wait(30)
+        super().start()
+
+    def abort(self):
+        if self.where == "abort":
+            self.forever.wait(30)
+        super().abort()
+
+
+@pytest.mark.parametrize("where", ["write", "start"])
+def test_a_stuck_speaker_is_reported_and_the_next_reply_works(where, monkeypatch):
+    monkeypatch.setattr("speech_player.STALL_S", 0.5)
+    stuck, good = Stuck(where=where, latency=0.06), Card(realtime=False)
+    cards = [stuck, good]
+    p = SpeechPlayer(Voice(), open_stream=lambda **k: cards.pop(0))
+    begin = time.monotonic()
+    with pytest.raises(SpeakerStalled):
+        p.say(lambda: iter(S), "alba")
+    assert time.monotonic() - begin < 1.5 and not p.speaking and not p.was_stopped
+    assert p.spoken() == ""                                     # it never really sounded
+    assert p.say(lambda: iter(["Back."]), "alba") == "Back."
+    stuck.forever.set()                                         # the old card wakes up: it must not disturb anything
+    time.sleep(0.2)
+    assert p.spoken() == "Back."
+
+
+@pytest.mark.parametrize("where", ["write", "start", "abort"])
+def test_stop_works_on_a_stuck_speaker(where):
+    stuck = Stuck(where=where)
+    p = SpeechPlayer(Voice(), open_stream=lambda **k: stuck)
+    t, out = in_thread(p.say, lambda: iter(S), "alba")
+    time.sleep(0.4)
+    begin = time.monotonic()
+    p.stop()
+    t.join(2)
+    assert not t.is_alive() and time.monotonic() - begin < 1.0 and p.was_stopped and "error" not in out
+    stuck.forever.set()
+
+
+def test_a_slow_but_living_speaker_is_not_stuck(monkeypatch):
+    monkeypatch.setattr("speech_player.STALL_S", 0.3)
+    p, _ = player(latency=0.0)
+    assert p.say(lambda: iter(S), "alba") == " ".join(S)
+
+
+def test_a_long_silence_from_the_model_is_not_a_stuck_speaker(monkeypatch):
+    monkeypatch.setattr("speech_player.STALL_S", 0.3)
+
+    def reply():
+        yield "One."
+        time.sleep(0.8)
+        yield "Two."
+    p, _ = player(realtime=False)
+    assert p.say(reply, "alba") == "One. Two."
+
+
+def test_the_card_is_asked_for_a_buffer_that_does_not_jam_the_jabra():
+    asked = []
+
+    def open_stream(**k):
+        asked.append(k)
+        return Card(realtime=False)
+    SpeechPlayer(Voice(), open_stream=open_stream).say(lambda: iter(["Hi."]), "alba")
+    assert asked[0]["latency"] >= 0.2 and asked[0]["samplerate"] == RATE
 
 
 def test_a_broken_screen_callback_does_not_silence_the_voice():
