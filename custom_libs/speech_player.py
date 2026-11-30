@@ -1,0 +1,256 @@
+"""
+SpeechPlayer: speaks a reply and can be stopped in the middle (docs/architecture/2026-11-30-barge-in.md).
+
+    player = SpeechPlayer(tts)
+    spoken = player.say(lambda: conversation.sentences(...), "alba")     # blocks; what was actually spoken
+    ...                                                                  # from another thread:
+    player.duck(); player.restore(); spoken = player.stop()
+
+It counts the samples the sound card has really played, sentence by sentence, so the spoken text is known to about a
+word. No Qt, Pyro5 or microphone here.
+
+Author: Luther (Claude, Claude Code), 2026-11-30.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from typing import Callable, Iterable, Optional
+
+import numpy as np
+
+BLOCK_S = 0.02              # one write; stop() is noticed within this
+MAX_AHEAD_S = 30.0          # synthesized but not yet played
+DUCK_GAIN = 0.2
+CHARS_PER_S = 15.0          # only until the sentence being spoken is fully synthesized
+
+
+def words_spoken(sentence: str, fraction: float) -> str:
+    """The words of `sentence` that are complete after this fraction of its sound (by length of text)."""
+    if fraction >= 0.999:
+        return " ".join(sentence.split())
+    words = sentence.split()
+    total = len(" ".join(words))
+    out, at = [], 0
+    for w in words:
+        at += len(w)
+        if total == 0 or at > max(0.0, fraction) * total + 1e-9:
+            break
+        out.append(w)
+        at += 1
+    return " ".join(out)
+
+
+class _Part:
+    """One sentence: its text, how many samples it has (final once complete) and how many were written."""
+
+    def __init__(self, text: str):
+        self.text, self.samples, self.complete, self.written = text, 0, False, 0
+
+
+class SpeechPlayer:
+    def __init__(self, tts, sample_rate: Optional[int] = None, open_stream: Optional[Callable] = None,
+                 latency: float = 0.08):
+        self.tts = tts
+        self.sample_rate = int(sample_rate or getattr(tts, "sample_rate", 24000))
+        self._open, self._latency = open_stream, latency
+        self._lock = threading.Lock()           # guards the state below
+        self._turn = threading.Lock()           # one say() at a time
+        self._stop: Optional[threading.Event] = None
+        self._done: Optional[threading.Event] = None
+        self._parts: list[_Part] = []
+        self._hidden = 0                        # samples written but not yet out of the speaker
+        self._gain = 1.0
+        self._spoken = ""
+
+    # ------------------------------------------------------------------ from any thread
+    @property
+    def speaking(self) -> bool:
+        with self._lock:
+            return self._stop is not None and not self._stop.is_set()
+
+    def duck(self, gain: float = DUCK_GAIN) -> None:
+        self._gain = max(0.0, min(1.0, gain))
+
+    def restore(self) -> None:
+        self._gain = 1.0
+
+    def stop(self, timeout: float = 1.0) -> str:
+        """Silence now. Returns what was spoken. Harmless when nothing is playing (the last reply's text)."""
+        with self._lock:
+            stop, done = self._stop, self._done
+        if stop is not None:
+            stop.set()
+            done.wait(timeout)
+        return self.spoken()
+
+    def spoken(self) -> str:
+        """What has come out of the speaker so far in this reply, or in the last one."""
+        with self._lock:
+            if self._stop is None:
+                return self._spoken
+            return self._spoken_locked()
+
+    def _spoken_locked(self) -> str:
+        out, hidden = [], self._hidden
+        played = [p.written for p in self._parts]
+        for i in range(len(played) - 1, -1, -1):        # what is still in the sound card is the end of what was written
+            cut = min(hidden, played[i])
+            played[i] -= cut
+            hidden -= cut
+        for p, n in zip(self._parts, played):
+            total = p.samples if p.complete else max(p.samples, int(len(p.text) / CHARS_PER_S * self.sample_rate))
+            text = words_spoken(p.text, n / total) if total else ""
+            if text:
+                out.append(text)
+        return " ".join(out)
+
+    # ------------------------------------------------------------------ speaking
+    def say(self, sentences: Callable[[], Iterable[str]], voice: str,
+            on_sentence: Optional[Callable[[str], None]] = None,
+            on_audio: Optional[Callable[[np.ndarray], None]] = None) -> str:
+        """Speaks until the reply ends or stop(). Returns what was spoken. `sentences` is called and read in one
+        worker thread (Pyro5 proxies belong to the thread that uses them) and closed there. An error in the reply
+        is raised after what came before it was spoken; an error after stop() is not an error.
+        on_sentence(text): as a sentence begins to sound. on_audio(samples): what is being played, for meters."""
+        with self._turn:
+            stop, done, q = threading.Event(), threading.Event(), queue.Queue()
+            errors: list[BaseException] = []
+            ahead = threading.Semaphore(int(MAX_AHEAD_S / BLOCK_S))
+            with self._lock:
+                self._stop, self._done, self._parts, self._hidden, self._gain = stop, done, [], 0, 1.0
+            worker = threading.Thread(target=self._synthesize, args=(sentences, voice, q, ahead, stop, errors),
+                                      name="speech-synthesis", daemon=True)
+            worker.start()
+            try:
+                self._play(q, ahead, stop, on_sentence, on_audio)
+            finally:
+                stopped = stop.is_set()
+                with self._lock:
+                    self._spoken = spoken = self._spoken_locked()
+                    self._stop = None
+                stop.set()
+                done.set()
+            if not stopped:
+                worker.join()
+                if errors:
+                    raise errors[0]
+            return spoken
+
+    def _synthesize(self, sentences, voice, q, ahead, stop, errors) -> None:
+        reply = None
+        size = max(1, int(self.sample_rate * BLOCK_S))
+        try:
+            reply = sentences()
+            for sentence in reply:
+                text = str(sentence or "").strip()
+                if stop.is_set():
+                    break
+                if not text:
+                    continue
+                part = _Part(text)
+                with self._lock:
+                    if stop.is_set():
+                        break
+                    self._parts.append(part)
+                q.put((part, None))
+                pcm = self.tts.stream(iter([text]), voice, split_clauses=False)
+                try:
+                    for chunk in pcm:
+                        data = np.asarray(chunk, dtype=np.float32).ravel()
+                        with self._lock:
+                            part.samples += data.size
+                        for i in range(0, data.size, size):
+                            while not ahead.acquire(timeout=0.1):
+                                if stop.is_set():
+                                    return
+                            q.put((part, data[i:i + size]))
+                        if stop.is_set():
+                            return
+                finally:
+                    if hasattr(pcm, "close"):
+                        pcm.close()
+                with self._lock:
+                    part.complete = True
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            q.put(None)
+            if reply is not None and hasattr(reply, "close"):
+                try:
+                    reply.close()
+                except Exception:
+                    pass
+
+    def _stream(self):
+        if self._open is not None:
+            return self._open(samplerate=self.sample_rate, channels=1, dtype="float32", latency=self._latency)
+        import sounddevice
+        return sounddevice.OutputStream(samplerate=self.sample_rate, channels=1, dtype="float32", latency=self._latency)
+
+    def _play(self, q, ahead, stop, on_sentence, on_audio) -> None:
+        out, gain, announced = None, 1.0, None
+        starved_at = 0.0
+        try:
+            while not stop.is_set():
+                try:
+                    item = q.get(timeout=BLOCK_S)
+                except queue.Empty:
+                    if out is not None:         # nothing new: what the card held is coming out
+                        now = time.monotonic()
+                        with self._lock:
+                            self._hidden = max(0, self._hidden - int((now - starved_at) * self.sample_rate))
+                        starved_at = now
+                    continue
+                if item is None:
+                    if out is not None and not stop.is_set():
+                        self._drain(out, stop)
+                    return
+                part, block = item
+                if block is None:
+                    continue
+                ahead.release()
+                if out is None:
+                    out = self._stream()
+                    out.start()
+                if part is not announced:
+                    announced = part
+                    self._tell(on_sentence, part.text)
+                target = self._gain
+                if target == gain == 1.0:
+                    sound = block
+                else:                           # a ramp, so a change of volume doesn't click
+                    sound = block * np.linspace(gain, target, block.size, dtype=np.float32)
+                    gain = target
+                out.write(sound.reshape(-1, 1))
+                starved_at = time.monotonic()
+                with self._lock:
+                    part.written += block.size
+                    held = int(float(getattr(out, "latency", self._latency) or 0) * self.sample_rate)
+                    self._hidden = min(held, sum(p.written for p in self._parts))
+                self._tell(on_audio, sound)
+        finally:
+            if out is not None:
+                (out.abort if stop.is_set() else out.stop)()
+                out.close()
+
+    def _drain(self, out, stop) -> None:
+        """The end of the reply: let the card finish, but stay stoppable."""
+        end = time.monotonic() + float(getattr(out, "latency", self._latency) or 0)
+        while time.monotonic() < end and not stop.is_set():
+            stop.wait(BLOCK_S)
+            with self._lock:
+                self._hidden = int(max(0.0, end - time.monotonic()) * self.sample_rate)
+        if not stop.is_set():
+            with self._lock:
+                self._hidden = 0
+
+    @staticmethod
+    def _tell(callback, value) -> None:
+        if callback is not None:
+            try:
+                callback(value)
+            except Exception as e:      # the screen must never silence the voice
+                print(f"[speech] WARN callback failed: {type(e).__name__}: {e}", flush=True)
