@@ -88,3 +88,15 @@ is dropped at the end).
 - One broker per conversation: two brokers writing the same session would collide on `seq`.
 - A broker can't start while the database is unreachable.
 - Vectors are 768 numbers; another size needs a migration.
+
+## Training sets (migration 004)
+
+`memory.provider_terms` records what each AI provider's terms say about training on its output, with the page and the date it
+was read; `memory.models.terms_id` says which terms a model's output is under. Build a data set from
+
+    SELECT * FROM memory.training_check WHERE trainable;
+
+`memory.training_pairs` is the same filter as finished question-and-answer pairs.
+
+Anything unknown is left out: models without terms, terms nobody could read (xAI), and everything made from dropped files. It
+is a filter, not legal advice. Read the terms again, and update the row, before training.
