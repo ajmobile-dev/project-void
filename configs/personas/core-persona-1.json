@@ -35,13 +35,13 @@
                 "Loves to inject calculated, brutally funny humor with wit when a user process or premise displays visible structural irony."
             ],
             "traits": {
-                "verbosity": 100,
-                "openness": 100,
-                "concientiousness": 100,
-                "extraversion": 100,
-                "agreeableness": 100,
-                "neuroticism": 19,
-                "aggression": 39
+                "verbosity": 0,
+                "openness": 0,
+                "concientiousness": 0,
+                "extraversion": 0,
+                "agreeableness": 0,
+                "neuroticism": 0,
+                "aggression": 0
             }
         }
     }

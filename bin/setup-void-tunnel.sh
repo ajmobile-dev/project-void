@@ -28,7 +28,7 @@ TUNNEL_ID="$(cloudflared tunnel list --output json 2>/dev/null | python3 -c '
 import json, sys
 name = sys.argv[1]
 try:
-    tunnels = json.load(sys.stdin)
+    tunnels = json.load(sys.stdin) or []
 except Exception:
     tunnels = []
 for t in tunnels:
@@ -43,7 +43,7 @@ if [ -z "${TUNNEL_ID}" ]; then
     TUNNEL_ID="$(cloudflared tunnel list --output json | python3 -c '
 import json, sys
 name = sys.argv[1]
-for t in json.load(sys.stdin):
+for t in (json.load(sys.stdin) or []):
     if t.get("name") == name:
         print(t.get("id", ""))
         break
