@@ -82,6 +82,7 @@ import _audio
 import mimetypes
 from _face_utils_v2 import FaceIDService
 from barge_in import BargeIn, cancels_its_own_echo
+from drop_lines import DropLines, sniff
 from speech_player import SpeechPlayer
 from conversation.client import ConversationClient, conversation_uri
 import socket
@@ -666,6 +667,7 @@ class UIModelClient(QMainWindow):
                                  notify=lambda text: self.update_text("system", f"[{text}]"))
         print(f"barge-in: {'on' if self.barge else 'off'}")
 
+        self.drop_lines = DropLines(document("drop_lines.json"))
         self.slider_labels: dict[str, QLabel] = {}
         self.slider_widgets: dict[str, QSlider] = {}
 
@@ -1406,8 +1408,19 @@ class UIModelClient(QMainWindow):
 
                     def obj_inference(_path, mime_type=mime_type):
                         name = os.path.basename(_path)
+
+                        def react(kind=""):
+                            line = self.drop_lines.pick(name, os.path.getsize(_path), args.user_name,
+                                                        self.personality_data.get("aggression", 0), kind)
+                            if line:
+                                self.update_text(args.voice, line)
+                                threading.Thread(target=self._speak_line, args=(line,), daemon=True).start()
+                            return line
+
                         try:
+                            mime_type = mime_type or sniff(_path)
                             if mime_type and "image" in mime_type:
+                                reacted = react()          # at once; what is in it is kept for when it is asked about
                                 input_image = Image.open(_path)
                                 input_image.thumbnail(
                                     (512, 512), Image.Resampling.LANCZOS
@@ -1424,14 +1437,17 @@ class UIModelClient(QMainWindow):
                                     args.user_name,
                                     {"max_new_tokens": 512, "temperature": 0.25},
                                 )
-                                self.update_text(args.voice, out["entry"]["text"])
+                                if not reacted:
+                                    self.update_text(args.voice, out["entry"]["text"])
 
                             else:
                                 text = (extract_pdf_text(_path) if mime_type and "pdf" in mime_type
                                         else read_text_file(_path))
                                 if not (text or "").strip():
+                                    react("unreadable")
                                     self.update_text("system", f"{name}: no readable text; send a text file, PDF, Word file or image.")
                                     return
+                                reacted = react()
                                 out = conversation.document(
                                     name,
                                     text,
@@ -1439,13 +1455,14 @@ class UIModelClient(QMainWindow):
                                     {"summarize": True, "max_new_tokens": 250},
                                 )
                                 if out["accepted"]:
-                                    summary = out.get("summary_entry")
-                                    self.update_text(
-                                        args.voice,
-                                        summary["text"] if summary else out["entry"]["text"],
-                                    )
+                                    if not reacted:
+                                        self.update_text(args.voice, out["entry"]["text"])
                                 else:
-                                    self.update_text("system", out.get("message") or f"{name} was not accepted.")
+                                    note = out.get("message") or f"{name} was not accepted."
+                                    if out.get("remembered") and react("big"):
+                                        print(f"[document] {note}", flush=True)     # routine: not on the screen
+                                    else:
+                                        self.update_text("system", note)
                         except Exception as e:
                             self.report_error(name, e)
 
@@ -1714,7 +1731,24 @@ class UIModelClient(QMainWindow):
         speak = self.barge.speak if self.barge else self.player.say
         speak(reply, args.voice, on_sentence, self.sig_audio_chunk.emit)
         if self.player.was_stopped:
-            self.update_text("system", "[interrupted]")
+            print("[interrupted]", flush=True)
+
+    def _speak_line(self, line: str) -> None:
+        """Speaks a line of v6's own (a dropped file), after any reply in progress. Not _say: talking over it stops
+        it, but the broker must not be told to cut its latest reply."""
+        spoken = line.replace("*", "").strip()
+        with turn_lock:
+            mute = not (self.barge and self.barge.enabled) and not _audio.is_mic_muted()
+            try:
+                if mute:
+                    _audio.mute(True)
+                filter_system.register_tts_output(spoken)
+                self.player.say(lambda: [spoken], args.voice, None, self.sig_audio_chunk.emit)
+            except Exception as e:
+                self.report_error("voice", e)
+            finally:
+                if mute:
+                    _audio.mute(False)
 
     def process(self, user_input: str, audio_data: AudioData) -> None:
         if args.no_inference:

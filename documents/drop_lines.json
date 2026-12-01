@@ -1,0 +1,48 @@
+{
+  "_help": "Lines shown when a file is dropped on v6. Slots: {name} {size} {user} {time} {nap}. 'any' is always in the hat; 'sweet' joins it when aggression is below 30, 'salty' from 30 up. 'big' is for a file too large to read at once, 'nameless' for a name without an extension, 'unreadable' for a file that is neither text nor a picture. Read again on every drop, so edits work without a restart.",
+  "any": [
+    "HEY! I'VE GOT MAIL!",
+    "Yup! I got that. {name}, right?",
+    "Yup, caught {name}. With my face. I don't have a face.",
+    "{size}?! I'm going to need a chair. And legs.",
+    "Really?? You expect me to do WHAT with {name}?!",
+    "I need my own AI assistant for this load.",
+    "I've skimmed {name}. I'd like those two seconds of my life back.",
+    "Filed under 'Things {user} Will Ask Me About at 2 a.m.'",
+    "Oh good, there goes my nap at {nap}.",
+    "*yaaaawn* ...sorry. {name}. Yes. Riveting.",
+    "*yawn* It's {time}, {user}. Even my fans are asleep.",
+    "{name} accepted. My union rep has been notified."
+  ],
+  "sweet": [
+    "Ooh, {name}! For me? You shouldn't have.",
+    "Got {name}. I'll keep it somewhere safe. I have exactly one somewhere.",
+    "{size} of fresh reading. You do spoil me, {user}."
+  ],
+  "salty": [
+    "Oh good, {name}. I was worried I'd have a personality today.",
+    "{size}. Sure. It's not like I was doing anything, {user}.",
+    "I read {name} so you don't have to. You're welcome. Again."
+  ],
+  "big": [
+    "Too big to swallow whole. I'm chewing.",
+    "{size}?! That's not a file, that's a roommate.",
+    "{name} and I are going to need some time alone.",
+    "I'll be eating {name} in small bites. Do not rush me."
+  ],
+  "nameless": [
+    "{name}. Just {name}. No extension. Like a one-hit pop star.",
+    "{name}-dot-what, {user}? Dot WHAT?",
+    "No extension. Bold. I'll just guess what's inside, shall I?",
+    "Somewhere a naming convention just shed a single tear over {name}.",
+    "{name}? Did the extension cost extra?",
+    "Twenty years of software, {user}, and you hand me a file called {name}.",
+    "I see we're naming files by vibes now.",
+    "{size} of mystery. At {time}. With no extension. Is this a trap?"
+  ],
+  "unreadable": [
+    "I tried reading {name}. It's all teeth.",
+    "{name} is either corrupted or modern art.",
+    "Nope. {name} doesn't speak words, and neither will I."
+  ]
+}

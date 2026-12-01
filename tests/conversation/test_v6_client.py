@@ -266,7 +266,7 @@ def test_barge_in_stops_the_voice_and_the_broker_keeps_what_was_spoken(v6, barge
     assert not t.is_alive() and not v6.m.turn_lock.locked()
     r = newest_reply(v6)
     assert r["status"] == "INTERRUPTED" and "today?" not in r["text"] and r["meta"]["unspoken"].endswith("today?")
-    assert r["meta"]["was_revisited"] is False and "[interrupted]" in pane(v6)
+    assert r["meta"]["was_revisited"] is False and "[interrupted]" not in pane(v6)
     assert v6.muted == []                                       # the microphone was never touched
 
 
@@ -401,9 +401,83 @@ def test_dropped_image_and_pdf(v6, tmp_path):
     assert wait(lambda: any(h["modality"] == "IMAGE" for h in v6.m.conversation.history()))
     v6.win._on_files_dropped([str(pdf)])
     assert wait(lambda: any(h["kind"] == "DOCUMENT" for h in v6.m.conversation.history()))
-    assert wait(lambda: "Summary of r.pdf" in pane(v6))
+    summary = lambda: [h["text"] for h in v6.m.conversation.history() if h["kind"] == "PERCEPTION" and h["modality"] == "DOCUMENT"]  # noqa: E731
+    assert wait(lambda: any("Summary of r.pdf" in s for s in summary()))         # kept for when it is asked about
+    assert "Summary of r.pdf" not in pane(v6)
     v6.win._remove_doc(str(pdf))
     assert wait(lambda: v6.gemma.removed == ["r.pdf"])
+
+
+def test_a_dropped_document_gets_a_line_at_once_and_only_on_screen(v6, tmp_path, monkeypatch):
+    real, before = v6.m.conversation.document, pane(v6)
+
+    def slow(*a, **k):
+        time.sleep(1)
+        return real(*a, **k)
+    monkeypatch.setattr(v6.m.conversation, "document", slow)
+    shown = []
+    for n in ("one.txt", "two.txt", "three.txt"):
+        (tmp_path / n).write_text("hello " * 20)
+        v6.win._on_files_dropped([str(tmp_path / n)])
+        began, start = time.monotonic(), pane(v6)
+        assert wait(lambda: len(v6.win.drop_lines.recent) > len(shown) and pane(v6) != before)
+        assert time.monotonic() - began < 0.5, start
+        shown, before = list(v6.win.drop_lines.recent), pane(v6)
+        assert wait(lambda n=n: any(h["meta"].get("filename") == n and h["kind"] == "PERCEPTION" for h in v6.m.conversation.history()))
+    assert len(set(shown)) == len(shown) >= 3
+    spoken = lambda: [s for s in v6.tts.spoken if isinstance(s, str)]        # noqa: E731
+    assert wait(lambda: len(spoken()) >= 3 and not v6.m.turn_lock.locked())
+    assert v6.filter.told[-3:] == spoken()[-3:] and not any("*" in s for s in spoken()[-3:])
+    stored = " ".join(h["text"] for h in v6.m.conversation.history())
+    assert not any(line in stored for line in shown if "{" not in line)
+    for n in ("one.txt", "two.txt", "three.txt"):
+        v6.win._remove_doc(str(tmp_path / n))
+
+
+def test_a_line_waits_for_a_reply_and_talking_over_it_leaves_the_reply_alone(v6, monkeypatch):
+    told = []
+    monkeypatch.setattr(v6.m.conversation, "interrupt", lambda s="": told.append(s))
+    v6.m.turn_lock.acquire()                                        # a reply in progress
+    n = len(v6.tts.spoken)
+    t = threading.Thread(target=v6.win._speak_line, args=("*yawn* Really?",), daemon=True)
+    t.start()
+    time.sleep(0.2)
+    assert len(v6.tts.spoken) == n
+    v6.tts.wait = threading.Event()
+    try:
+        v6.m.turn_lock.release()
+        assert wait(lambda: v6.win.player.speaking and len(v6.tts.spoken) > n)
+        v6.win.player.stop()
+    finally:
+        v6.tts.wait.set()
+        v6.tts.wait = None
+    t.join(5)
+    assert not t.is_alive() and v6.tts.spoken[-1] == "yawn Really?" and told == [] and not v6.m.turn_lock.locked()
+
+
+def test_a_file_too_big_is_said_by_the_voice_not_the_system(v6, tmp_path, monkeypatch):
+    monkeypatch.setattr(v6.m.conversation, "document", lambda *a, **k: {
+        "accepted": False, "remembered": True, "message": "huge.txt is too big to read at once"})
+    (tmp_path / "huge.txt").write_text("x" * 5000)
+    n = len(v6.tts.spoken)
+    v6.win._on_files_dropped([str(tmp_path / "huge.txt")])
+    assert wait(lambda: len(v6.tts.spoken) >= n + 2 and not v6.m.turn_lock.locked())
+    assert "too big to read at once" not in pane(v6)
+    monkeypatch.setattr(v6.m.conversation, "document", lambda *a, **k: {"accepted": False, "message": "no room left"})
+    (tmp_path / "no.txt").write_text("x")
+    v6.win._on_files_dropped([str(tmp_path / "no.txt")])
+    assert wait(lambda: "no room left" in pane(v6)) and wait(lambda: not v6.m.turn_lock.locked())
+
+
+def test_a_picture_without_an_extension_is_teased_and_its_description_kept(v6, tmp_path):
+    pic = tmp_path / "mystery"
+    Image.new("RGB", (20, 20), "red").save(pic, "PNG")
+    images = lambda: [h for h in v6.m.conversation.history() if h["modality"] == "IMAGE" and h["kind"] == "PERCEPTION"]     # noqa: E731
+    n, spoken = len(images()), len(v6.tts.spoken)
+    v6.win._on_files_dropped([str(pic)])
+    assert wait(lambda: len(images()) == n + 1 and len(v6.tts.spoken) > spoken and not v6.m.turn_lock.locked())
+    assert v6.win.drop_lines.recent[-1] in json.loads((REPO / "documents/drop_lines.json").read_text())["nameless"]
+    assert "shared an image" not in pane(v6)
 
 
 def test_any_text_file_is_sent_and_others_are_refused_out_loud(v6, tmp_path):
