@@ -1,4 +1,0 @@
-#!/bin/bash
-
-
-llama-server -hf unsloth/gemma-4-e2b-it-gguf -m unsloth-gemma-4-e2b-it-q4_k_m.gguf --port 7080 --ctx-size 2048
