@@ -1,8 +1,0 @@
-#!/bin/bash
-curl -LO https://developer.download.nvidia.com/compute/cuda/13.4.2/local_installers/cuda-repo-fedora44-13-4-local-13.4.2-1.x86_64.rpm && \
-dnf -y update && \
-dnf -y install ./cuda-repo-fedora44-13-4-local-13.4.2-1.x86_64.rpm && \
-dnf -y update && \
-dnf clean all && \
-dnf -y install cuda-toolkit-13-4
-

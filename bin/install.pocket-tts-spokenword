@@ -1,6 +1,0 @@
-#!/bin/bash
-set -e
-cd /python
-rm -rf Pocket-TTS-Spokenword
-git clone https://github.com/danneauxs/Pocket-TTS-Spokenword
-pip install --no-cache git+https://github.com/danneauxs/Pocket-TTS-Spokenword
