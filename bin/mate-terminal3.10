@@ -1,4 +1,0 @@
-#!/bin/bash
-
-/usr/bin/mate-terminal --command 'bash -c "source /python/.venv3.10/bin/activate; exec bash"' &
-

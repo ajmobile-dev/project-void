@@ -1,8 +1,0 @@
-#!/bin/bash
-
-cd /python/
-rm -f python-ai-development.tgz
-set -e
-tar -cf python-ai-development.tgz {bin,_custom_libs,documents,workspace}
-echo "`pwd`/python-ai-development.tgz"
-
