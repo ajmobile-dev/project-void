@@ -1,4 +1,0 @@
-#!/bin/bash
-
-
-[ -z ${@} ] && echo "usage:$(basename $0) [arguments]" && exit 1;
