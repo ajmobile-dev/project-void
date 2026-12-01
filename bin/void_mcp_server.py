@@ -5,33 +5,46 @@ Supports both Streamable HTTP (for remote clients like gemini.google.com via HTT
 with built-in self-hosted single-user OAuth 2.1) and stdio (for local CLI clients like
 Antigravity CLI `agy`).
 
+Can optionally launch and manage `cloudflared` in-process via `--with-tunnel` (or
+`VOID_WITH_TUNNEL=1`) for an all-in-one single-command startup and clean shutdown.
+
 Environment variables:
-    VOID_ROOT              Workspace root directory (default: repo root, parent of bin/)
-    VOID_MCP_TRANSPORT     Transport mode: "streamable-http" or "stdio" (default: streamable-http)
-    VOID_MCP_HOST          Bind address for HTTP mode (default: 127.0.0.1)
-    VOID_MCP_PORT          Bind port for HTTP mode (default: 8000)
-    VOID_PUBLIC_URL        Public HTTPS base URL (e.g. https://xxxx.trycloudflare.com).
-                           Enables built-in OAuth 2.1 when paired with VOID_OAUTH_PASSPHRASE
-                           and automatically adds its hostname to the DNS-rebinding allowlist.
-    VOID_PUBLIC_HOST       Comma-separated extra hostnames/IPs for DNS-rebinding allowlist
-    VOID_OAUTH_PASSPHRASE  Single-user passphrase for the /login OAuth consent page
-    VOID_OAUTH_STATE       OAuth state JSON path (default: ~/.local/state/void-mcp/oauth_state.json)
-    VOID_MCP_LOG           Audit log file path (default: ~/.local/state/void-mcp/audit.log)
+    VOID_ROOT                 Workspace root directory (default: repo root, parent of bin/)
+    VOID_MCP_TRANSPORT        Transport mode: "streamable-http" or "stdio" (default: streamable-http)
+    VOID_MCP_HOST             Bind address for HTTP mode (default: 127.0.0.1)
+    VOID_MCP_PORT             Bind port for HTTP mode (default: 8000)
+    VOID_PUBLIC_URL           Public HTTPS base URL (e.g. https://<tunnel-hostname>).
+                              Enables built-in OAuth 2.1 when paired with VOID_OAUTH_PASSPHRASE
+                              and automatically adds its hostname to the DNS-rebinding allowlist.
+                              Auto-detected from --tunnel-config when --with-tunnel is enabled.
+    VOID_PUBLIC_HOST          Comma-separated extra hostnames/IPs for DNS-rebinding allowlist
+    VOID_OAUTH_PASSPHRASE     Single-user passphrase for the /login OAuth consent page
+    VOID_OAUTH_PASSPHRASE_FILE Optional file containing the passphrase (default fallback when
+                              OAuth/tunnel is active: ~/.local/state/void-mcp/passphrase)
+    VOID_OAUTH_STATE          OAuth state JSON path (default: ~/.local/state/void-mcp/oauth_state.json)
+    VOID_MCP_LOG              Audit log file path (default: ~/.local/state/void-mcp/audit.log)
+    VOID_WITH_TUNNEL          Set to 1/true to launch cloudflared alongside the HTTP server
+    VOID_TUNNEL_NAME          Cloudflare named tunnel to run (default: void-mcp)
+    VOID_TUNNEL_CONFIG        Path to cloudflared config.yml (default: ~/.cloudflared/config.yml)
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import hmac
 import html
 import json
 import logging
 import os
 import platform
+import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,6 +81,8 @@ LOG_PATH = Path(os.environ.get("VOID_MCP_LOG", str(STATE_DIR / "audit.log"))).ex
 OAUTH_STATE_PATH = Path(
     os.environ.get("VOID_OAUTH_STATE", str(STATE_DIR / "oauth_state.json"))
 ).expanduser()
+DEFAULT_PASSPHRASE_FILE = STATE_DIR / "passphrase"
+DEFAULT_TUNNEL_CONFIG = Path.home() / ".cloudflared" / "config.yml"
 
 MAX_OUTPUT = 16_000
 DEFAULT_SCOPE = "void:workspace"
@@ -91,6 +106,164 @@ def _configure_logging() -> logging.Logger:
 
 
 logger = _configure_logging()
+
+
+def _parse_bool_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _extract_hostname_from_tunnel_config(config_path: Path) -> str:
+    """Read the first ingress hostname from a cloudflared YAML config without extra deps."""
+    if not config_path.is_file():
+        return ""
+    pattern = re.compile(r"^\s*-?\s*hostname\s*:\s*['\"]?([^'\"\s#]+)['\"]?")
+    try:
+        for line in config_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = pattern.match(line)
+            if match:
+                return match.group(1).strip()
+    except OSError as exc:
+        logger.warning("Could not read tunnel config %s: %s", config_path, exc)
+    return ""
+
+
+def _resolve_passphrase(passphrase_file_arg: str, allow_default_file: bool) -> str:
+    env_pass = os.environ.get("VOID_OAUTH_PASSPHRASE", "").strip()
+    if env_pass:
+        return env_pass
+
+    file_str = passphrase_file_arg.strip()
+    candidate: Path | None = None
+    explicit = False
+    if file_str:
+        candidate = Path(file_str).expanduser()
+        explicit = True
+    elif allow_default_file and DEFAULT_PASSPHRASE_FILE.is_file():
+        candidate = DEFAULT_PASSPHRASE_FILE
+
+    if candidate is None:
+        return ""
+
+    if not candidate.is_file():
+        if explicit:
+            logger.error("Passphrase file not found: %s", candidate)
+            sys.exit(2)
+        return ""
+
+    try:
+        mode = candidate.stat().st_mode & 0o777
+        if mode & 0o077:
+            logger.warning(
+                "Passphrase file %s has loose permissions (%o); recommend: chmod 600 %s",
+                candidate,
+                mode,
+                candidate,
+            )
+        return candidate.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.error("Failed reading passphrase file %s: %s", candidate, exc)
+        sys.exit(2)
+
+
+class _CloudflaredTunnel:
+    """Manages a child `cloudflared tunnel run` process alongside the MCP HTTP server."""
+
+    def __init__(self, *, binary: str, config_path: Path, tunnel_name: str) -> None:
+        self.binary = binary
+        self.config_path = config_path
+        self.tunnel_name = tunnel_name
+        self._proc: subprocess.Popen[str] | None = None
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._launcher_thread: threading.Thread | None = None
+
+    def _wait_for_origin(self, host: str, port: int, timeout: float) -> bool:
+        probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        deadline = time.monotonic() + timeout
+        while not self._stop_event.is_set() and time.monotonic() < deadline:
+            try:
+                with socket.create_connection((probe_host, port), timeout=0.5):
+                    return True
+            except OSError:
+                self._stop_event.wait(0.2)
+        return False
+
+    def _run_supervisor(self, host: str, port: int) -> None:
+        if not self._wait_for_origin(host, port, timeout=15.0):
+            if not self._stop_event.is_set():
+                logger.warning(
+                    "Local HTTP server %s:%d was not reachable within 15s; starting cloudflared anyway.",
+                    host,
+                    port,
+                )
+        if self._stop_event.is_set():
+            return
+
+        cmd = [
+            self.binary,
+            "tunnel",
+            "--no-autoupdate",
+            "--grace-period",
+            "5s",
+            "--config",
+            str(self.config_path),
+            "run",
+            self.tunnel_name,
+        ]
+        logger.info("Starting cloudflared tunnel=%s config=%s", self.tunnel_name, self.config_path)
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                text = line.rstrip()
+                if text:
+                    logger.info("[cloudflared] %s", text)
+        finally:
+            proc.stdout.close()
+            rc = proc.wait()
+            if not self._stop_event.is_set():
+                logger.error("cloudflared exited unexpectedly with code %d", rc)
+
+    def start(self, host: str, port: int) -> None:
+        self._launcher_thread = threading.Thread(
+            target=self._run_supervisor,
+            args=(host, port),
+            name="cloudflared-supervisor",
+            daemon=True,
+        )
+        self._launcher_thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        logger.info("Stopping cloudflared tunnel=%s (pid=%d)...", self.tunnel_name, proc.pid)
+        try:
+            proc.terminate()
+            proc.wait(timeout=7.0)
+        except subprocess.TimeoutExpired:
+            logger.warning("cloudflared did not exit within 7s; sending SIGKILL.")
+            proc.kill()
+            proc.wait(timeout=3.0)
+        except OSError:
+            pass
 
 
 @dataclass
@@ -602,10 +775,11 @@ def create_server(
     *,
     oauth_provider: SingleUserOAuthProvider | None = None,
     auth_settings: AuthSettings | None = None,
+    tunnel_enabled: bool = False,
 ) -> MCPServer:
     server = MCPServer(
         "void-workspace",
-        version="0.2.0",
+        version="0.3.0",
         auth_server_provider=oauth_provider,
         auth=auth_settings,
     )
@@ -637,6 +811,7 @@ def create_server(
                 "status": "ok",
                 "workspace_root": str(VOID_ROOT),
                 "oauth_enabled": oauth_provider is not None,
+                "tunnel_managed": tunnel_enabled,
             }
         )
 
@@ -710,7 +885,7 @@ def main() -> None:
     parser.add_argument(
         "--public-url",
         default=os.environ.get("VOID_PUBLIC_URL", ""),
-        help="Public HTTPS base URL (enables OAuth 2.1 when paired with VOID_OAUTH_PASSPHRASE)",
+        help="Public HTTPS base URL (auto-detected from --tunnel-config when --with-tunnel is set)",
     )
     parser.add_argument(
         "--public-host",
@@ -718,9 +893,30 @@ def main() -> None:
         help="Comma-separated extra hostnames/IPs for DNS-rebinding allowlist",
     )
     parser.add_argument(
+        "--passphrase-file",
+        default=os.environ.get("VOID_OAUTH_PASSPHRASE_FILE", ""),
+        help=f"File containing OAuth passphrase (fallback: {DEFAULT_PASSPHRASE_FILE})",
+    )
+    parser.add_argument(
         "--oauth-state",
         default=None,
         help="Override OAuth state persistence file path",
+    )
+    parser.add_argument(
+        "--with-tunnel",
+        action="store_true",
+        default=_parse_bool_env("VOID_WITH_TUNNEL"),
+        help="Launch and manage `cloudflared` alongside the HTTP server (all-in-one mode)",
+    )
+    parser.add_argument(
+        "--tunnel-name",
+        default=os.environ.get("VOID_TUNNEL_NAME", "void-mcp"),
+        help="Cloudflare named tunnel to run with --with-tunnel (default: void-mcp)",
+    )
+    parser.add_argument(
+        "--tunnel-config",
+        default=os.environ.get("VOID_TUNNEL_CONFIG", str(DEFAULT_TUNNEL_CONFIG)),
+        help=f"Path to cloudflared config.yml (default: {DEFAULT_TUNNEL_CONFIG})",
     )
     args = parser.parse_args()
 
@@ -737,25 +933,60 @@ def main() -> None:
         server.run(transport="stdio")
         return
 
+    tunnel_config = Path(args.tunnel_config).expanduser().resolve()
     public_url = args.public_url.strip().rstrip("/")
-    passphrase = os.environ.get("VOID_OAUTH_PASSPHRASE", "").strip()
+    tunnel: _CloudflaredTunnel | None = None
+
+    if args.with_tunnel:
+        cloudflared_bin = shutil.which("cloudflared")
+        if not cloudflared_bin:
+            logger.error("`cloudflared` binary not found in PATH; install cloudflared first.")
+            sys.exit(2)
+        if not tunnel_config.is_file():
+            logger.error(
+                "Cloudflare tunnel config not found at %s. Run ./bin/setup-void-tunnel.sh <domain> first.",
+                tunnel_config,
+            )
+            sys.exit(2)
+        if not public_url:
+            detected_host = _extract_hostname_from_tunnel_config(tunnel_config)
+            if not detected_host:
+                logger.error(
+                    "Could not auto-detect hostname from %s; pass --public-url or set VOID_PUBLIC_URL.",
+                    tunnel_config,
+                )
+                sys.exit(2)
+            public_url = f"https://{detected_host}"
+            logger.info("Auto-detected VOID_PUBLIC_URL=%s from %s", public_url, tunnel_config)
+        tunnel = _CloudflaredTunnel(
+            binary=cloudflared_bin,
+            config_path=tunnel_config,
+            tunnel_name=args.tunnel_name,
+        )
+
+    passphrase = _resolve_passphrase(
+        args.passphrase_file,
+        allow_default_file=bool(args.with_tunnel or public_url),
+    )
 
     oauth_provider: SingleUserOAuthProvider | None = None
     auth_settings: AuthSettings | None = None
 
-    if public_url or passphrase:
+    if public_url or passphrase or args.with_tunnel:
         if not public_url:
             logger.error("VOID_OAUTH_PASSPHRASE is set, but VOID_PUBLIC_URL (--public-url) is missing.")
             sys.exit(2)
         if not passphrase:
             logger.error(
-                "Refusing to start with VOID_PUBLIC_URL=%s without VOID_OAUTH_PASSPHRASE set.",
+                "Refusing to start with VOID_PUBLIC_URL=%s without VOID_OAUTH_PASSPHRASE "
+                "(or %s) set.",
                 public_url,
+                DEFAULT_PASSPHRASE_FILE,
             )
             sys.exit(2)
         parsed = urlparse(public_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            logger.error("Invalid VOID_PUBLIC_URL: %r (expected https://your-host)", public_url)
+            logger.error("Invalid VOID_PUBLIC_URL: %r (expected https://<tunnel-hostname>)", public_url)
             sys.exit(2)
 
         resource_url = f"{public_url}/mcp"
@@ -788,18 +1019,31 @@ def main() -> None:
         )
 
     allowed_hosts = _build_allowed_hosts(args.host, args.port, args.public_host, public_url)
-    server = create_server(oauth_provider=oauth_provider, auth_settings=auth_settings)
-    server.run(
-        transport="streamable-http",
-        host=args.host,
-        port=args.port,
-        stateless_http=True,
-        json_response=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=allowed_hosts,
-        ),
+    server = create_server(
+        oauth_provider=oauth_provider,
+        auth_settings=auth_settings,
+        tunnel_enabled=tunnel is not None,
     )
+
+    if tunnel is not None:
+        atexit.register(tunnel.stop)
+        tunnel.start(args.host, args.port)
+
+    try:
+        server.run(
+            transport="streamable-http",
+            host=args.host,
+            port=args.port,
+            stateless_http=True,
+            json_response=True,
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=allowed_hosts,
+            ),
+        )
+    finally:
+        if tunnel is not None:
+            tunnel.stop()
 
 
 if __name__ == "__main__":
