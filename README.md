@@ -23,7 +23,7 @@ Scripts assume the repository is checked out at **`/python`**.
 |---|---|
 | `bin/` | Entry points the hosts run from `/python/bin`: UIs (`v6_delores_ui.py`; v5 kept as reference), broker and Claude launchers (`gemma-server.start`, `claude-server.start`), Gemma servers and runners, avatar and TTS servers, setup and EC2 scripts. |
 | `bin/dash_modules/` | PyQt6 dashboard panels. |
-| `custom_libs/` | Shared libraries: `gemma4_server.py` (llama-server client), `claude_server.py`, hardware-specific Gemma servers, LivePortrait/Ditto (`LP_voice2face.py`), audio, webcam, face ID, `delores_paths.py`. |
+| `custom_libs/` | Shared libraries: `gemma4_server.py` (llama-server client), `claude_server.py`, LivePortrait/Ditto (`LP_voice2face.py`), audio, webcam, face ID, `delores_paths.py`. |
 | `configs/` | Model init JSON, personas, avatars. |
 | `ai_function_lib/`, `ai_functions/` | Tools the Gemma servers load for the model (frozen for Andy's tool-calling rework). |
 | `pegasus/` | Pyro5 utility services: dual-mode launcher, cluster manifest, model building (tokenizers, datasets, model factory, pretraining, fine-tuning, spot fine-tuning, pipeline), RAG and databases, 21 utility services, and an LLM tool layer (OpenAI/Gemma JSON, MCP server). See `pegasus/README.md`. |

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1236 694" width="1236" height="694" font-family="Helvetica,Arial,sans-serif" font-size="11.5">
+<defs>
+<marker id="tri" markerWidth="16" markerHeight="14" refX="14" refY="7" orient="auto"><path d="M1,1 L14,7 L1,13 Z" fill="#fff" stroke="#990033"/></marker>
+<marker id="open" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9" fill="none" stroke="#990033"/></marker>
+<marker id="fill" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9 Z" fill="#990033"/></marker>
+<marker id="dia" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#990033"/></marker>
+<marker id="diao" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#fff" stroke="#990033"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#fff"/><text x="20" y="32" font-size="20" font-weight="bold" fill="#990033">9  Sequence: a dropped file</text>
+<line x1="90" x2="90" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="18" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="90" y="78" text-anchor="middle" font-weight="bold">Andy</text>
+<line x1="258" x2="258" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="186" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="258" y="70" text-anchor="middle" font-weight="bold">v6</text><text x="258" y="86" text-anchor="middle">_on_files_dropped</text>
+<line x1="426" x2="426" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="354" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="426" y="78" text-anchor="middle" font-weight="bold">DropLines</text>
+<line x1="594" x2="594" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="522" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="594" y="78" text-anchor="middle" font-weight="bold">SpeechPlayer</text>
+<line x1="762" x2="762" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="690" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="762" y="70" text-anchor="middle" font-weight="bold">Conversation</text><text x="762" y="86" text-anchor="middle">Client</text>
+<line x1="930" x2="930" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="858" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="930" y="70" text-anchor="middle" font-weight="bold">Conversation</text><text x="930" y="86" text-anchor="middle">Session</text>
+<line x1="1098" x2="1098" y1="98" y2="674" stroke="#999" stroke-dasharray="5 4"/><rect x="1026" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="1098" y="78" text-anchor="middle" font-weight="bold">MemoryBank</text>
+<line x1="90" x2="258" y1="124" y2="124" stroke="#990033" marker-end="url(#fill)"/><text x="174.0" y="119" text-anchor="middle">drops a file</text>
+<path d="M258,152 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="290" y="162">sniff() if the name has no type</text>
+<line x1="258" x2="426" y1="192" y2="192" stroke="#990033" marker-end="url(#fill)"/><text x="342.0" y="187" text-anchor="middle">pick(name, size, mood)</text>
+<line x1="426" x2="258" y1="226" y2="226" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="342.0" y="221" text-anchor="middle">line</text>
+<line x1="258" x2="90" y1="260" y2="260" stroke="#990033" marker-end="url(#fill)"/><text x="174.0" y="255" text-anchor="middle">line on screen, at once</text>
+<line x1="258" x2="594" y1="294" y2="294" stroke="#990033" marker-end="url(#fill)"/><text x="426.0" y="289" text-anchor="middle">_speak_line, after any reply</text>
+<line x1="594" x2="90" y1="328" y2="328" stroke="#990033" marker-end="url(#fill)"/><text x="342.0" y="323" text-anchor="middle">line spoken (never stored)</text>
+<line x1="258" x2="762" y1="362" y2="362" stroke="#990033" marker-end="url(#fill)"/><text x="510.0" y="357" text-anchor="middle">document() or image()</text>
+<line x1="762" x2="930" y1="396" y2="396" stroke="#990033" marker-end="url(#fill)"/><text x="846.0" y="391" text-anchor="middle">submit_document / submit_image</text>
+<path d="M930,458 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="962" y="468">entry + summary, kept off the screen</text>
+<rect x="14" y="416" width="1208" height="74" fill="none" stroke="#777"/><path d="M14,416 h177 v12 l-6,6 h-171 Z" fill="#EEE" stroke="#777"/><text x="20" y="429" font-weight="bold">alt  fits the Context Bank</text>
+<line x1="930" x2="1098" y1="566" y2="566" stroke="#990033" marker-end="url(#fill)"/><text x="1014.0" y="561" text-anchor="middle">remember_document (chunks, vectors)</text>
+<line x1="258" x2="90" y1="600" y2="600" stroke="#990033" marker-end="url(#fill)"/><text x="174.0" y="595" text-anchor="middle">a &#x27;big&#x27; line too</text>
+<rect x="14" y="518" width="1208" height="108" fill="none" stroke="#777"/><path d="M14,518 h90 v12 l-6,6 h-84 Z" fill="#EEE" stroke="#777"/><text x="20" y="531" font-weight="bold">alt  too big</text>
+</svg>

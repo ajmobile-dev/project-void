@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1227 551" width="1227" height="551" font-family="Helvetica,Arial,sans-serif" font-size="12">
+<defs>
+<marker id="tri" markerWidth="16" markerHeight="14" refX="14" refY="7" orient="auto"><path d="M1,1 L14,7 L1,13 Z" fill="#fff" stroke="#990033"/></marker>
+<marker id="open" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9" fill="none" stroke="#990033"/></marker>
+<marker id="fill" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9 Z" fill="#990033"/></marker>
+<marker id="dia" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#990033"/></marker>
+<marker id="diao" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#fff" stroke="#990033"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/><text x="20" y="32" font-size="20" font-weight="bold" fill="#990033">11  States: a reply, and the barge-in detector</text>
+<rect x="28.0" y="261.0" width="1170.6" height="252.0" rx="4" fill="#F4F4F4" stroke="#9A9A9A" stroke-dasharray="0"/><text x="613.3" y="277.0" text-anchor="middle" font-weight="bold" fill="#444">A reply (TimelineEntry)</text>
+<rect x="28.0" y="68.0" width="896.9" height="185.0" rx="4" fill="#F4F4F4" stroke="#9A9A9A" stroke-dasharray="0"/><text x="476.4" y="84.0" text-anchor="middle" font-weight="bold" fill="#444">BargeInDetector, while Void speaks</text>
+<path d="M72.5,399.0 C99.3,399.0 163.0,399.0 203.0,399.0" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M274.6,409.1 C293.8,414.7 313.8,420.5 313.8,420.5 C313.8,420.5 426.0,449.2 488.9,465.4" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M274.5,400.1 C323.3,401.5 406.1,404.0 406.1,404.0 C406.1,404.0 782.9,423.0 782.9,423.0 C782.9,423.0 797.9,424.4 815.5,426.0" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M274.4,390.6 C314.8,380.9 382.8,364.5 438.7,351.1" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M573.9,470.5 C634.6,462.4 747.9,447.3 815.5,438.3" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M927.4,439.5 C945.0,442.2 960.0,444.5 960.0,444.5 C960.0,444.5 1036.5,444.5 1036.5,444.5 C1036.5,444.5 1051.5,440.1 1069.1,435.0" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M1069.2,421.6 C1027.2,423.6 969.4,426.4 927.3,428.4" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M72.5,158.0 C97.8,158.0 156.0,158.0 196.1,158.0" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M268.1,177.0 C289.0,191.0 313.8,207.5 313.8,207.5 C313.8,207.5 404.9,207.7 469.0,207.9" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M468.9,197.4 C412.4,187.7 330.1,173.6 281.0,165.1" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M594.1,197.8 C664.9,186.1 778.7,167.2 835.6,157.8" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<path d="M835.6,150.0 C811.2,148.6 782.9,147.0 782.9,147.0 C782.9,147.0 656.9,147.0 656.9,147.0 C656.9,147.0 313.8,151.0 313.8,151.0 C313.8,151.0 298.1,152.5 281.1,154.1" fill="none" stroke="#990033" stroke-width="1.2" marker-end="url(#fill)"/>
+<circle cx="59.0" cy="399.0" r="11" fill="#222"/>
+<rect x="203.2" y="380.5" width="70.9" height="37.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="238.6" y="403.0" text-anchor="middle" fill="#222">PENDING</text>
+<rect x="489.3" y="457.5" width="84.3" height="37.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="531.5" y="480.0" text-anchor="middle" fill="#222">COMMITTED</text>
+<rect x="815.9" y="404.0" width="111.1" height="54.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="871.4" y="426.5" text-anchor="middle" fill="#222">INTERRUPTED</text><text x="871.4" y="443.5" text-anchor="middle" fill="#222">unspoken kept</text>
+<rect x="439.1" y="302.0" width="184.8" height="54.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="531.5" y="324.5" text-anchor="middle" fill="#222">FAILED</text><text x="531.5" y="341.5" text-anchor="middle" fill="#222">never shown to the model</text>
+<rect x="1069.5" y="392.0" width="111.1" height="54.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="1125.0" y="414.5" text-anchor="middle" fill="#222">was_revisited</text><text x="1125.0" y="431.5" text-anchor="middle" fill="#222">= true</text>
+<circle cx="59.0" cy="158.0" r="11" fill="#222"/>
+<rect x="196.5" y="139.5" width="84.3" height="37.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="238.7" y="162.0" text-anchor="middle" fill="#222">Listening</text>
+<rect x="469.2" y="181.0" width="124.5" height="54.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="531.5" y="203.5" text-anchor="middle" fill="#222">Ducked</text><text x="531.5" y="220.5" text-anchor="middle" fill="#222">(voice lowered)</text>
+<rect x="836.0" y="133.5" width="70.9" height="37.0" rx="14" stroke="#990033" stroke-width="1.2" fill="#FFFFCC"/><text x="871.4" y="156.0" text-anchor="middle" fill="#222">Stopped</text>
+<rect x="98.8" y="384.2" width="70.9" height="15" fill="#FFFFFF" opacity="0.9"/><text x="134.2" y="396.2" text-anchor="middle" font-size="11" fill="#333">turn starts</text>
+<rect x="333.3" y="405.8" width="53.2" height="15" fill="#FFFFFF" opacity="0.9"/><text x="359.9" y="417.8" text-anchor="middle" font-size="11" fill="#333">finished</text>
+<rect x="501.9" y="391.0" width="59.1" height="15" fill="#FFFFFF" opacity="0.9"/><text x="531.5" y="403.0" text-anchor="middle" font-size="11" fill="#333">interrupt</text>
+<rect x="315.6" y="345.1" width="88.6" height="15" fill="#FFFFFF" opacity="0.9"/><text x="359.9" y="357.1" text-anchor="middle" font-size="11" fill="#333">error, timeout</text>
+<rect x="652.0" y="428.3" width="135.8" height="15" fill="#FFFFFF" opacity="0.9"/><text x="719.9" y="440.3" text-anchor="middle" font-size="11" fill="#333">cut while being spoken</text>
+<rect x="956.9" y="429.8" width="82.7" height="15" fill="#FFFFFF" opacity="0.9"/><text x="998.2" y="441.8" text-anchor="middle" font-size="11" fill="#333">says the rest</text>
+<rect x="951.0" y="408.5" width="94.5" height="15" fill="#FFFFFF" opacity="0.9"/><text x="998.2" y="420.5" text-anchor="middle" font-size="11" fill="#333">cut again first</text>
+<rect x="306.8" y="192.8" width="106.3" height="15" fill="#FFFFFF" opacity="0.9"/><text x="359.9" y="204.8" text-anchor="middle" font-size="11" fill="#333">loud, speech-like</text>
+<rect x="315.6" y="156.7" width="88.6" height="15" fill="#FFFFFF" opacity="0.9"/><text x="359.9" y="168.7" text-anchor="middle" font-size="11" fill="#333">it was nothing</text>
+<rect x="681.5" y="152.3" width="76.8" height="15" fill="#FFFFFF" opacity="0.9"/><text x="719.9" y="164.3" text-anchor="middle" font-size="11" fill="#333">still speech</text>
+<rect x="499.0" y="132.7" width="65.0" height="15" fill="#FFFFFF" opacity="0.9"/><text x="531.5" y="144.7" text-anchor="middle" font-size="11" fill="#333">next reply</text>
+</svg>

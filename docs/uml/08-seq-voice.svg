@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1404 932" width="1404" height="932" font-family="Helvetica,Arial,sans-serif" font-size="11.5">
+<defs>
+<marker id="tri" markerWidth="16" markerHeight="14" refX="14" refY="7" orient="auto"><path d="M1,1 L14,7 L1,13 Z" fill="#fff" stroke="#990033"/></marker>
+<marker id="open" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9" fill="none" stroke="#990033"/></marker>
+<marker id="fill" markerWidth="12" markerHeight="10" refX="10" refY="5" orient="auto"><path d="M1,1 L10,5 L1,9 Z" fill="#990033"/></marker>
+<marker id="dia" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#990033"/></marker>
+<marker id="diao" markerWidth="18" markerHeight="10" refX="1" refY="5" orient="auto"><path d="M1,5 L8,1 L15,5 L8,9 Z" fill="#fff" stroke="#990033"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#fff"/><text x="20" y="32" font-size="20" font-weight="bold" fill="#990033">8  Sequence: a spoken turn, and talking over it</text>
+<line x1="90" x2="90" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="18" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="90" y="78" text-anchor="middle" font-weight="bold">Andy</text>
+<line x1="258" x2="258" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="186" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="258" y="78" text-anchor="middle" font-weight="bold">Whisper</text>
+<line x1="426" x2="426" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="354" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="426" y="70" text-anchor="middle" font-weight="bold">v6</text><text x="426" y="86" text-anchor="middle">UIModelClient</text>
+<line x1="594" x2="594" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="522" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="594" y="70" text-anchor="middle" font-weight="bold">SpeechPlayer</text><text x="594" y="86" text-anchor="middle">+ BargeIn</text>
+<line x1="762" x2="762" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="690" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="762" y="70" text-anchor="middle" font-weight="bold">Conversation</text><text x="762" y="86" text-anchor="middle">Client</text>
+<line x1="930" x2="930" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="858" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="930" y="70" text-anchor="middle" font-weight="bold">Conversation</text><text x="930" y="86" text-anchor="middle">Session</text>
+<line x1="1098" x2="1098" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="1026" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="1098" y="78" text-anchor="middle" font-weight="bold">llama-server</text>
+<line x1="1266" x2="1266" y1="98" y2="912" stroke="#999" stroke-dasharray="5 4"/><rect x="1194" y="52" width="144" height="46" fill="#FFFFCC" stroke="#990033"/><text x="1266" y="78" text-anchor="middle" font-weight="bold">PostgreSQL</text>
+<line x1="90" x2="258" y1="124" y2="124" stroke="#990033" marker-end="url(#fill)"/><text x="174.0" y="119" text-anchor="middle">speaks</text>
+<line x1="258" x2="426" y1="158" y2="158" stroke="#990033" marker-end="url(#fill)"/><text x="342.0" y="153" text-anchor="middle">process(text)</text>
+<path d="M426,186 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="458" y="196">take turn_lock</text>
+<line x1="426" x2="594" y1="226" y2="226" stroke="#990033" marker-end="url(#fill)"/><text x="510.0" y="221" text-anchor="middle">speak(reply)</text>
+<line x1="594" x2="762" y1="260" y2="260" stroke="#990033" marker-end="url(#fill)"/><text x="678.0" y="255" text-anchor="middle">sentences()</text>
+<line x1="762" x2="930" y1="294" y2="294" stroke="#990033" marker-end="url(#fill)"/><text x="846.0" y="289" text-anchor="middle">submit_text</text>
+<line x1="930" x2="1266" y1="328" y2="328" stroke="#990033" marker-end="url(#fill)"/><text x="1098.0" y="323" text-anchor="middle">utterance, PENDING reply</text>
+<line x1="930" x2="762" y1="362" y2="362" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="846.0" y="357" text-anchor="middle">turn_started</text>
+<path d="M930,390 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="962" y="400">wait for image (max 4 s), recall</text>
+<line x1="930" x2="1098" y1="430" y2="430" stroke="#990033" marker-end="url(#fill)"/><text x="1014.0" y="425" text-anchor="middle">stream</text>
+<line x1="1098" x2="930" y1="464" y2="464" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="1014.0" y="459" text-anchor="middle">tokens</text>
+<line x1="930" x2="762" y1="498" y2="498" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="846.0" y="493" text-anchor="middle">sentence</text>
+<line x1="762" x2="594" y1="532" y2="532" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="678.0" y="527" text-anchor="middle">sentence</text>
+<line x1="594" x2="90" y1="566" y2="566" stroke="#990033" marker-end="url(#fill)"/><text x="342.0" y="561" text-anchor="middle">voice, sentence on screen</text>
+<line x1="90" x2="594" y1="634" y2="634" stroke="#990033" marker-end="url(#fill)"/><text x="342.0" y="629" text-anchor="middle">speech, louder than the bar</text>
+<path d="M594,662 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="626" y="672">duck, then stop()</text>
+<line x1="594" x2="762" y1="702" y2="702" stroke="#990033" marker-end="url(#fill)"/><text x="678.0" y="697" text-anchor="middle">interrupt(spoken words)</text>
+<line x1="762" x2="930" y1="736" y2="736" stroke="#990033" marker-end="url(#fill)"/><text x="846.0" y="731" text-anchor="middle">interrupt</text>
+<line x1="930" x2="1266" y1="770" y2="770" stroke="#990033" marker-end="url(#fill)"/><text x="1098.0" y="765" text-anchor="middle">INTERRUPTED: text = heard, unspoken = rest</text>
+<rect x="14" y="586" width="1376" height="210" fill="none" stroke="#777"/><path d="M14,586 h159 v12 l-6,6 h-153 Z" fill="#EEE" stroke="#777"/><text x="20" y="599" font-weight="bold">alt  Andy talks over it</text>
+<line x1="930" x2="1266" y1="838" y2="838" stroke="#990033" marker-end="url(#fill)"/><text x="1098.0" y="833" text-anchor="middle">otherwise COMMITTED, finish_reason</text>
+<path d="M426,866 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="458" y="876">release turn_lock</text>
+</svg>

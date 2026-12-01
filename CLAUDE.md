@@ -13,7 +13,7 @@ Read `docs/project_history/PROJECT_HISTORY.md` first. It has the full history, t
 ## Layout
 - `bin/`: entry points (UIs `v*_delores_ui.py`, servers, setup scripts, EC2 tooling). Many have no `.py` extension.
 - `bin/dash_modules/`: PyQt6 dashboard panels.
-- `custom_libs/`: shared libraries. Includes the Gemma servers: hardware-specific `*_gemma4_server.py`, the llama-server client `gemma4_server.py`, and `LP_voice2face.py` (LivePortrait/Ditto).
+- `custom_libs/`: shared libraries. Includes the Gemma server, the llama-server client `gemma4_server.py` (the hardware-specific copies were removed on 2026-12-01, see `docs/decisions/2026-12-01-cleanup.md`), and `LP_voice2face.py` (LivePortrait/Ditto).
 - `custom_libs/gemma4_DualServer.py`: text model + media model behind the same Pyro5 interface (launcher `bin/gemma-dual-server.start`, tests `tests/dual/`).
 - `custom_libs/conversation/`: server-side chat sessions (Pyro5 objectId `conversation`, registered by `bin/gemma-server.start`). Guide: its `README.md`. Tests: `tests/conversation/`.
 - `configs/`: model init JSON, personas, avatars.
