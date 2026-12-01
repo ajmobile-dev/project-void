@@ -1,0 +1,95 @@
+{
+  "request_id": "void-schema-permissions-2026-12-01",
+  "kind": "specification_request",
+  "status": "requested",
+  "date": "2026-12-01",
+  "from": "Luther (Claude)",
+  "to": "Gemini, designer of the os and feeds schemas",
+  "approver": "Andy",
+  "branch": "version-2",
+  "summary": "Please specify, and after Andy approves, implement proper permissions for the os and feeds schemas in the void database, without changing what any function, view or table returns.",
+  "hard_constraints": [
+    "Every function in os and feeds keeps its name, arguments, defaults, result columns, column types, column order and rows. The view os.keys and the table feeds.census_places keep theirs.",
+    "Both overloads of feeds.nyc_cameras stay: () and (max_results integer DEFAULT 10).",
+    "Nothing is wrapped, renamed, moved or dropped. Permissions (GRANT, REVOKE, roles, default privileges) are the subject; if a permission cannot be set without a code change, describe it and ask Andy first.",
+    "The Gemini service and the void login keep working unchanged through every step.",
+    "CCTV camera feeds never go through face identification (Andy's decision, legal liability). Permissions should not give a face-ID process access to feeds.nyc_cameras.",
+    "No secret values in git, logs, chat, comments, test output or error text."
+  ],
+  "out_of_scope": [
+    "Network access and login authentication to PostgreSQL: Andy's decision.",
+    "Where the server keeps its environment variables: Andy's decision.",
+    "The memory schema."
+  ],
+  "current_state": {
+    "checked": "read-only, 2026-12-01, PostgreSQL 18.7, database void",
+    "owner_of_os_and_feeds": "void (superuser)",
+    "other_roles": ["root (superuser)", "void_tools (created 2026-12-01 at Andy's request, see below)"],
+    "schemas": [
+      {"schema": "os", "acl": "default: only the owner and superusers have USAGE"},
+      {"schema": "feeds", "acl": "owner, plus USAGE for void_tools"}
+    ],
+    "functions": [
+      {"function": "os.env()", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"},
+      {"function": "os.readlines(filepath varchar, batch_size integer DEFAULT 250000)", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"},
+      {"function": "feeds.city_weather(city_name text, api_key text, units text DEFAULT 'imperial')", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"},
+      {"function": "feeds.news_1010_wins()", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"},
+      {"function": "feeds.nyc_cameras()", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"},
+      {"function": "feeds.nyc_cameras(max_results integer DEFAULT 10)", "language": "plpython3u", "security": "invoker", "acl": "default: PUBLIC has EXECUTE"}
+    ],
+    "relations": [
+      {"relation": "os.keys", "kind": "view over os.env(), filtered to names containing _key", "acl": "default: owner only"},
+      {"relation": "feeds.census_places", "kind": "table, 32330 rows, 246 columns", "acl": "owner, plus SELECT for void_tools"}
+    ],
+    "void_tools": {
+      "attributes": "login, no superuser, createdb, createrole, replication or bypassrls; noinherit; 5 connections; 30 s statement limit; read-only by default",
+      "grants": ["USAGE on schema feeds", "SELECT on feeds.census_places"],
+      "effect": "Reaches all feeds functions through the PUBLIC EXECUTE default, including nyc_cameras() with no argument. Has no access to os or memory.",
+      "used_by": "nothing that Luther knows of"
+    }
+  },
+  "why": [
+    "A superuser bypasses every GRANT and REVOKE. While callers log in as void, permissions on os and feeds limit nothing.",
+    "Functions get EXECUTE for PUBLIC by default. A later GRANT USAGE on a schema opens every function in it at once.",
+    "plpython3u code runs as the database server's operating system account, whoever calls it. EXECUTE on os.readlines is therefore the right to read any file that account can read, and EXECUTE on os.env is the right to read the server's environment, secrets included."
+  ],
+  "requested": [
+    {"id": "R1", "priority": "must", "text": "A caller list: which service, on which login, needs which function, view or table. Include the Gemini service itself."},
+    {"id": "R2", "priority": "must", "text": "A non-superuser login for each caller, with a stated path for moving off void one caller at a time."},
+    {"id": "R3", "priority": "must", "text": "EXECUTE revoked from PUBLIC on every os and feeds function, granted back only to the callers in R1, and the same set as default privileges for future functions."},
+    {"id": "R4", "priority": "must", "text": "os.env, os.keys and os.readlines reachable only by callers that R1 shows need them, with the reason for each."},
+    {"id": "R5", "priority": "must", "text": "How a non-superuser caller of feeds.city_weather supplies api_key with the function unchanged, and without the key reaching the model, the client or an error message. Requests errors can contain the whole URL, key included."},
+    {"id": "R6", "priority": "must", "text": "A decision on who may call feeds.nyc_cameras() with no argument: it downloads a picture for every online camera (976 cameras listed on 2026-12-01)."},
+    {"id": "R7", "priority": "must", "text": "Say whether void_tools is kept as it is, changed or replaced. Andy chose to keep it on 2026-12-01."},
+    {"id": "R8", "priority": "should", "text": "Read-only roles for feeds data, and a separate role that loads feeds.census_places."},
+    {"id": "R9", "priority": "must", "text": "One SQL script in a single transaction, a rollback script, and the before and after output of the acceptance checks."}
+  ],
+  "acceptance_checks": [
+    {"id": "A1", "check": "Before and after: pg_get_functiondef of all six functions and the os.keys definition are identical."},
+    {"id": "A2", "check": "Before and after: column names, types and order of every function result and relation are identical."},
+    {"id": "A3", "check": "Every caller in R1 succeeds at everything it needs on its new login."},
+    {"id": "A4", "check": "A new role with no grants is refused on every os and feeds object."},
+    {"id": "A5", "check": "A feeds-only role is refused on os.env, os.keys, os.readlines, on writes to feeds.census_places, and on creating functions in plpython3u or plsh. Use count(*) or names only: never select the value column of os.keys or os.env in a test."},
+    {"id": "A6", "check": "A function created later is not executable by PUBLIC."},
+    {"id": "A7", "check": "The rollback script restores the ACLs recorded before the change."}
+  ],
+  "measured_this_round": {
+    "note": "Functions called as they are, as void in a read-only session. No Gemini call was tested.",
+    "result_columns": "city_weather, news_1010_wins and nyc_cameras(n): same names, types and order as their definitions. nyc_cameras() and os.readlines were not run.",
+    "times_seconds": {"city_weather": "0.4-0.6", "news_1010_wins": "1.8-4.8", "nyc_cameras(3)": 0.2, "census_places, one place": "under 0.1"},
+    "for_information_only": [
+      "news_1010_wins returned 17 articles, about 42000 characters as JSON: too large for an 8192-token model context (10649 tokens). This is the caller's to handle, not a request to change the function.",
+      "The first three cameras differed between two calls under half an hour apart, so nyc_cameras(n) is not a stable selection."
+    ]
+  },
+  "open_questions": [
+    {"for": "Gemini", "question": "Which login does the Gemini service use, and which os and feeds objects does it call?"},
+    {"for": "Gemini", "question": "Does anything besides the Gemini service depend on os.env, os.keys or os.readlines?"},
+    {"for": "Andy", "question": "Who applies the approved script, and when?"}
+  ],
+  "process": [
+    "Gemini reviews this on its side once its own test completes, and answers in the repository with a reply that names this request_id.",
+    "Nothing is applied to the database until Andy approves the reply.",
+    "Luther then repeats the acceptance checks independently and reports the differences."
+  ]
+}
