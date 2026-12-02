@@ -1,0 +1,406 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<broker-contract project="Project Void" version="1" generated="2026-12-02" source_commit="53b540a" generator="bin/build_broker_contract.py">
+  <summary>Every call a client can make on the Void broker, generated from the code. Language independent: a client in any language speaks Pyro5 to these objects (or the HTTP mapping in docs/contracts/backend-contract.md section 3.8). Do not edit by hand; run the generator.</summary>
+  <transport protocol="Pyro5" serializer="serpent" host="zeus" port="3180">
+    <note>Both objects live in one Pyro5 daemon (bin/gemma-server.start): PYRO:void@zeus:3180 and PYRO:conversation@zeus:3180.</note>
+    <note>Every method is a remote call: proxy.method(args). Positional or keyword arguments, as in the signatures below.</note>
+    <note>streams="true": the call returns a remote iterator (Pyro5 item streaming). Iterate it to receive the items as they are produced; closing it early stops the work on the broker.</note>
+    <note>bytes travel as {"data": "&lt;base64&gt;", "encoding": "base64"} (serpent). Clients decode it; the broker accepts plain bytes or that dict for every bytes parameter.</note>
+    <note>numpy arrays (audio) are sent as raw bytes plus sample_rate, dtype (e.g. "float32", "int16") and shape.</note>
+    <note>Errors on the conversation object arrive as RuntimeError("[Code] message"); the codes are listed below.</note>
+    <note>messages (void object): a list of {"role": "system"|"developer"|"user"|"assistant", "content": string or a list of parts}. Parts: {"type": "text", "text": ...} and {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}} (also data:audio/wav for sound).</note>
+    <note>The conversation object is the normal client path (sessions, memory, barge-in, tools in turns). The void object is the lower-level model gateway; Gemma4DualServer (custom_libs/gemma4_DualServer.py) has the identical interface.</note>
+  </transport>
+  <object id="conversation" uri="PYRO:conversation@{host}:{port}" python_class="ConversationService" source="custom_libs/conversation/service.py">
+    <summary>ConversationService: the Pyro5 face of the conversation framework (contract docs/contracts/backend-contract.md §3, objectId "conversation", registered by bin/gemma-server.start in the same daemon as Gemma4Server).</summary>
+    <method name="add_event" returns="dict" wire="object" streams="false">
+      <summary source="docstring">System or user events the model should know about, without inference: a door opened, a timer fired, someone arrived, a setting changed, voice ID matched a speaker, ...</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="kind" type="str" wire="string" required="false" default="'NOTICE'" />
+      <param name="modality" type="str" wire="string" required="false" default="'SYSTEM'" />
+      <param name="actor" type="str" wire="string" required="false" default="'system'" />
+      <param name="text" type="str" wire="string" required="false" default="''" />
+      <param name="meta" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="clear_session" returns="dict {cleared: count}" wire="object" streams="false">
+      <summary source="curated">Empties the session's history.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+    </method>
+    <method name="close_session" returns="dict {closed: true}" wire="object" streams="false">
+      <summary source="curated">Closes the session.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+    </method>
+    <method name="get_history" returns="array of TimelineEntry" wire="array" streams="false">
+      <summary source="curated">The session's timeline after since_seq, oldest first, at most limit entries.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="since_seq" type="int" wire="integer" required="false" default="0" />
+      <param name="limit" type="int" wire="integer" required="false" default="200" />
+    </method>
+    <method name="get_session_status" returns="dict" wire="object" streams="false">
+      <summary source="curated">The session's status.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+    </method>
+    <method name="interrupt" returns="dict" wire="object" streams="false">
+      <summary source="delegate:ConversationSession.interrupt">Barge-in: keep only what was actually spoken. Idempotent. Also for a reply that is already finished (the model writes faster than anyone speaks), if it is the newest one.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="turn_id" type="str" wire="string" required="true" />
+      <param name="spoken_text" type="str" wire="string" required="false" default="''" />
+    </method>
+    <method name="list_sessions" returns="list" wire="array" streams="false">
+      <summary source="docstring">Loaded sessions (admin/debugging).</summary>
+    </method>
+    <method name="open_session" returns="dict {session_id, resumed, last_seq}" wire="object" streams="false">
+      <summary source="curated">Opens a session for this persona and client, or resumes the client's open one. options override the session settings (see SessionConfig).</summary>
+      <param name="persona_id" type="str" wire="string" required="false" default="'default'" />
+      <param name="client_id" type="str" wire="string" required="false" default="'default'" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="ping" returns="dict {ok: true, loaded_sessions}" wire="object" streams="false">
+      <summary source="curated">Liveness check.</summary>
+    </method>
+    <method name="resume_session" returns="dict {session_id, resumed: true, last_seq, status}" wire="object" streams="false">
+      <summary source="curated">Resumes a known session (SessionNotFound if it is not).</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+    </method>
+    <method name="set_facts" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Standing facts the model always sees in its persona block (replaces the list).</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="facts" type="list" wire="array" required="true" />
+    </method>
+    <method name="set_instructions" returns="dict" wire="object" streams="false">
+      <summary source="docstring">The persona file changed: the whole new persona (dict or str), used from the next inference on.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="instructions" type="any" wire="any" required="true" />
+    </method>
+    <method name="set_traits" returns="dict" wire="object" streams="false">
+      <summary source="delegate:ConversationSession.set_traits">The persona's trait values changed. The persona JSON is the source of truth, so the values are updated inside it (one set of numbers in the prompt), and a notice tells the model what moved.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="traits" type="dict" wire="object" required="true" />
+    </method>
+    <method name="submit_audio" returns="Iterator[dict]" wire="stream" streams="true">
+      <summary source="curated">A spoken turn as raw audio (bytes plus sample_rate, dtype, shape), heard by the model (or transcribed first on a two-model broker; options.transcript skips that). Streams TurnEvents like submit_text.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="audio" type="any" wire="any" required="true" />
+      <param name="sample_rate" type="int" wire="integer" required="true" />
+      <param name="dtype" type="str" wire="string" required="true" />
+      <param name="shape" type="list" wire="array" required="true" />
+      <param name="speaker" type="str" wire="string" required="false" default="''" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="submit_document" returns="dict {accepted, file_tokens, entry, summary_entry, message}" wire="object" streams="false">
+      <summary source="curated">A shared file's text: kept in the Context Bank, or in long-term memory when too big. options.summarize adds a summary entry (it waits for a picture being described).</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="filename" type="str" wire="string" required="true" />
+      <param name="text" type="str" wire="string" required="true" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="submit_image" returns="dict {entry: TimelineEntry}" wire="object" streams="false">
+      <summary source="curated">A shared picture: a NOTICE goes on the timeline at once, then its description. A reply asked meanwhile waits up to image_wait_s for it.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="image_bytes" type="any" wire="any" required="true" />
+      <param name="prompt" type="str" wire="string" required="false" default="''" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="submit_text" returns="Iterator[dict]" wire="stream" streams="true">
+      <summary source="curated">A typed or spoken (already transcribed) turn: stores the words and answers. Streams TurnEvents: turn_started, sentence items (and token items with options.emit_tokens), then turn_committed or error. With tools_in_turns=auto a tool may run first; its TOOL_CALL and TOOL_RESULT appear in the timeline.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="text" type="str" wire="string" required="true" />
+      <param name="speaker" type="str" wire="string" required="false" default="''" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="submit_tool_request" returns="dict" wire="object" streams="false">
+      <summary source="delegate:ConversationSession.submit_tool_request">The existing tool router, with this session's history. Records UTTERANCE, TOOL_CALL, TOOL_RESULT, REPLY.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="text" type="str" wire="string" required="true" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+    <method name="submit_video" returns="dict {dropped, entry: TimelineEntry or null, speak}" wire="any" streams="false">
+      <summary source="curated">A camera clip (motion JPEG) for the perception lane: described and kept on the timeline, never answered aloud. Dropped while another description is running.</summary>
+      <param name="session_id" type="str" wire="string" required="true" />
+      <param name="motion_jpeg" type="any" wire="any" required="true" />
+      <param name="scene" type="dict" wire="object" required="false" default="None" />
+      <param name="options" type="dict" wire="object" required="false" default="None" />
+    </method>
+  </object>
+  <object id="void" uri="PYRO:void@{host}:{port}" python_class="Gemma4Server" source="custom_libs/gemma4_server.py">
+    <summary>The model gateway: chat, streaming, images, video, audio, tools, budgets.</summary>
+    <method name="add_to_context_bank" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Measures an uploaded file on upload and enforces the Context Bank ceiling.</summary>
+      <param name="filename" type="str" wire="string" required="true" />
+      <param name="content" type="str" wire="string" required="true" />
+    </method>
+    <method name="audio_inference" returns="dict (chat.completion)" wire="object" streams="false">
+      <summary source="curated">Asks about a sound clip: raw sample bytes plus sample_rate, dtype and shape. Needs a model with audio (Gemma 4 E2B, E4B, 12B).</summary>
+      <param name="prompt" type="str" wire="string" required="true" />
+      <param name="source_numpy_ndarray_to_bytes" type="any" wire="any" required="true" />
+      <param name="sample_rate" type="int" wire="integer" required="true" />
+      <param name="source_numpy_ndarray_dtype" type="str" wire="string" required="true" />
+      <param name="source_numpy_ndarray_shape" type="tuple" wire="array" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="max_new_tokens" type="int" wire="integer" required="false" default="512" />
+    </method>
+    <method name="audio_input_inference" returns="string or dict" wire="any" streams="false">
+      <summary source="curated">A spoken turn: the clip is added to messages as the user's turn and answered. Returns the text, or the whole response when return_full_response=true.</summary>
+      <param name="messages" type="list" wire="array" required="true" />
+      <param name="source_numpy_ndarray_to_bytes" type="any" wire="any" required="true" />
+      <param name="sample_rate" type="int" wire="integer" required="true" />
+      <param name="source_numpy_ndarray_dtype" type="str" wire="string" required="true" />
+      <param name="source_numpy_ndarray_shape" type="tuple" wire="array" required="true" />
+      <param name="return_full_response" type="bool" wire="boolean" required="false" default="False" />
+      <param name="max_new_tokens" type="int" wire="integer" required="false" default="512" />
+    </method>
+    <method name="basic_message" returns="list" wire="array" streams="false">
+      <summary source="curated">Helper: a developer message plus a user message.</summary>
+      <param name="instructions" type="any" wire="any" required="true" />
+      <param name="prompt" type="any" wire="any" required="true" />
+    </method>
+    <method name="clear_context_bank" returns="dict" wire="object" streams="false">
+      <summary source="curated">Empties the Context Bank (uploaded files kept in every prompt).</summary>
+    </method>
+    <method name="close" returns="any" wire="any" streams="false">
+      <summary source="docstring">Closes the HTTP session. The llama-server process itself is left running.</summary>
+    </method>
+    <method name="configure_token_budget" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Pyro5 endpoint to dynamically tune token budgets at runtime.</summary>
+      <param name="max_n_ctx" type="Optional" wire="any" required="false" default="None" />
+      <param name="context_bank_budget" type="Optional" wire="any" required="false" default="None" />
+      <param name="vision_frame_budget" type="Optional" wire="any" required="false" default="None" />
+      <param name="max_active_vision_frames" type="Optional" wire="any" required="false" default="None" />
+      <param name="vision_ttl_seconds" type="Optional" wire="any" required="false" default="None" />
+      <param name="safety_margin" type="Optional" wire="any" required="false" default="None" />
+    </method>
+    <method name="count_message_tokens" returns="int" wire="integer" streams="false">
+      <summary source="docstring">Tokens for one chat message (turn overhead + text + estimated multimodal blocks).</summary>
+      <param name="message" type="dict" wire="object" required="true" />
+    </method>
+    <method name="count_text_tokens" returns="int" wire="integer" streams="false">
+      <summary source="docstring">Exact token count via llama-server /tokenize, SHA-256 cached.</summary>
+      <param name="text" type="str" wire="string" required="true" />
+      <param name="add_bos" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="emote_inference" returns="dict (chat.completion)" wire="object" streams="false">
+      <summary source="curated">A structured reply: JSON {emotion, statement}, emotion from a fixed list. stream=true streams the JSON as it is generated.</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="top_p" type="float" wire="number" required="false" default="0.9" />
+      <param name="stream" type="bool" wire="boolean" required="false" default="False" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="function_inference" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Tool/function calling against the ai_function_lib directory.</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="false" default="512" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.05" />
+      <param name="lib_dir" type="str" wire="string" required="false" default="'/tmp/tmp32bkus8e'" />
+      <param name="reload_tools" type="bool" wire="boolean" required="false" default="False" />
+      <param name="synthesize_response" type="bool" wire="boolean" required="false" default="True" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="get_context_bank_status" returns="dict" wire="object" streams="false">
+      <summary source="curated">What the Context Bank holds and its token use.</summary>
+    </method>
+    <method name="get_effective_n_ctx" returns="int" wire="integer" streams="false">
+      <summary source="docstring">Active context ceiling: llama-server per-slot n_ctx bounded by budget.max_n_ctx.</summary>
+    </method>
+    <method name="get_text_content" returns="any" wire="any" streams="false">
+      <summary source="curated">Helper: the reply text of a chat.completion dict (a client can do this itself).</summary>
+      <param name="response" type="any" wire="any" required="true" />
+    </method>
+    <method name="get_token_telemetry" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Pyro5 endpoint so the client UI can inspect exact token counts before/after calls.</summary>
+      <param name="messages" type="Any" wire="any" required="true" />
+      <param name="requested_max_new_tokens" type="int" wire="integer" required="false" default="512" />
+    </method>
+    <method name="image_inference" returns="dict (chat.completion)" wire="object" streams="false">
+      <summary source="curated">Asks about one image (bytes: JPEG, PNG ...).</summary>
+      <param name="prompt" type="str" wire="string" required="true" />
+      <param name="image_bytes" type="bytes" wire="bytes" required="true" />
+    </method>
+    <method name="inference" returns="str" wire="string" streams="false">
+      <summary source="curated">One chat completion; returns the reply text.</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="inference_and_get_response_object" returns="dict (chat.completion)" wire="object" streams="false">
+      <summary source="curated">One chat completion; returns llama-server's whole response (OpenAI chat.completion shape). stream=true streams chunks.</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="top_p" type="float" wire="number" required="false" default="0.9" />
+      <param name="stream" type="bool" wire="boolean" required="false" default="False" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="multi_inference" returns="dict" wire="object" streams="false">
+      <summary source="docstring">Tool/function calling that accepts str, JSON str, single message dict, envelope dict {"messages": [...]}, or list[dict] (incl. multi-developer payloads).</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="false" default="512" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.05" />
+      <param name="lib_dir" type="str" wire="string" required="false" default="'/tmp/tmp32bkus8e'" />
+      <param name="reload_tools" type="bool" wire="boolean" required="false" default="False" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="prepare_budgeted_payload" returns="tuple" wire="array" streams="false">
+      <summary source="docstring">1. Normalizes incoming message structures. 2. Strips stale camera frames from past turns. 3. Pins developer/system instructions + Context Bank. 4. Prunes oldest (user, assistant) pairs so turn alternation never breaks. 5. Clamps max_new_tokens so prompt + max_tokens never overflows n_ctx.</summary>
+      <param name="messages" type="Any" wire="any" required="true" />
+      <param name="requested_max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="apply_vision_pruning" type="bool" wire="boolean" required="false" default="True" />
+    </method>
+    <method name="prune_ephemeral_vision_frames" returns="list" wire="array" streams="false">
+      <summary source="docstring">Walks messages newest -&gt; oldest: - Always preserves multimodal blocks in the active trailing turn. - Across historical turns keeps up to `max_active_vision_frames` within `vision_ttl_seconds` and `vision_frame_budget`; strips older image blocks while keeping text intact.</summary>
+      <param name="messages" type="list" wire="array" required="true" />
+      <param name="now" type="Optional" wire="any" required="false" default="None" />
+    </method>
+    <method name="remove_from_context_bank" returns="bool" wire="boolean" streams="false">
+      <summary source="curated">Removes one file from the Context Bank; true if it was there.</summary>
+      <param name="filename" type="str" wire="string" required="true" />
+    </method>
+    <method name="stream_dual_inference" returns="Generator" wire="stream" streams="true">
+      <summary source="docstring">Yields BOTH: - {"type": "token", "text": delta} immediately for the UI console - {"type": "sentence", "text": ...} on sentence boundaries for TTS</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="top_p" type="float" wire="number" required="false" default="0.9" />
+      <param name="min_sentence_chars" type="int" wire="integer" required="false" default="18" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="stream_inference" returns="Generator" wire="stream" streams="true">
+      <summary source="docstring">Streaming generator of text deltas, after token budgeting and history trimming.</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="top_p" type="float" wire="number" required="false" default="0.9" />
+      <param name="stream" type="bool" wire="boolean" required="false" default="True" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="stream_sentence_inference" returns="Generator" wire="stream" streams="true">
+      <summary source="docstring">Yields complete sentences as soon as boundary punctuation is detected (for TTS).</summary>
+      <param name="messages" type="any" wire="any" required="true" />
+      <param name="max_new_tokens" type="int" wire="integer" required="true" />
+      <param name="temperature" type="float" wire="number" required="false" default="0.085" />
+      <param name="top_p" type="float" wire="number" required="false" default="0.9" />
+      <param name="min_sentence_chars" type="int" wire="integer" required="false" default="18" />
+      <param name="debug" type="bool" wire="boolean" required="false" default="False" />
+    </method>
+    <method name="system_instruction" returns="list" wire="array" streams="false">
+      <summary source="curated">Helper: [{role: developer, content: instructions}].</summary>
+      <param name="instructions" type="any" wire="any" required="true" />
+    </method>
+    <method name="user_message" returns="dict" wire="object" streams="false">
+      <summary source="curated">Helper: {role: user, content: prompt}.</summary>
+      <param name="prompt" type="any" wire="any" required="true" />
+    </method>
+    <method name="video_inference" returns="dict" wire="object" streams="false">
+      <summary source="curated">Asks about a motion-JPEG clip; up to max_frames frames are sampled.</summary>
+      <param name="prompt" type="str" wire="string" required="true" />
+      <param name="motion_jpeg" type="bytes" wire="bytes" required="false" default="None" />
+      <param name="max_frames" type="int" wire="integer" required="false" default="8" />
+    </method>
+    <method name="video_inference_payload" returns="dict" wire="object" streams="false">
+      <summary source="curated">Like video_inference, with a full message list (history) instead of one prompt.</summary>
+      <param name="payload" type="list" wire="array" required="true" />
+      <param name="motion_jpeg" type="bytes" wire="bytes" required="false" default="None" />
+      <param name="max_frames" type="int" wire="integer" required="false" default="8" />
+    </method>
+    <method name="video_inference_v2" returns="dict" wire="object" streams="false">
+      <summary source="curated">The same call as video_inference (an alias).</summary>
+      <param name="prompt" type="str" wire="string" required="true" />
+      <param name="motion_jpeg" type="bytes" wire="bytes" required="false" default="None" />
+      <param name="max_frames" type="int" wire="integer" required="false" default="8" />
+    </method>
+  </object>
+  <types>
+    <enum name="EntryKind">
+      <value name="UTTERANCE" />
+      <value name="REPLY" />
+      <value name="PERCEPTION" />
+      <value name="DOCUMENT" />
+      <value name="TOOL_CALL" />
+      <value name="TOOL_RESULT" />
+      <value name="NOTICE" />
+    </enum>
+    <enum name="Modality">
+      <value name="TEXT" />
+      <value name="SPEECH" />
+      <value name="VIDEO" />
+      <value name="IMAGE" />
+      <value name="AUDIO" />
+      <value name="DOCUMENT" />
+      <value name="TOOL" />
+      <value name="SYSTEM" />
+    </enum>
+    <enum name="EntryStatus">
+      <value name="PENDING" />
+      <value name="COMMITTED" />
+      <value name="INTERRUPTED" />
+      <value name="FAILED" />
+    </enum>
+    <record name="TimelineEntry">
+      <summary>One numbered event in a session (get_history returns these as dicts).</summary>
+      <field name="session_id" type="str" wire="string" />
+      <field name="kind" type="EntryKind" wire="any" />
+      <field name="modality" type="Modality" wire="any" />
+      <field name="actor" type="str" wire="string" />
+      <field name="text" type="str" wire="string" default="''" />
+      <field name="status" type="EntryStatus" wire="any" default="'COMMITTED'" />
+      <field name="entry_id" type="str" wire="string" default="generated" />
+      <field name="seq" type="int" wire="integer" default="0" />
+      <field name="observed_at" type="float" wire="number" default="generated" />
+      <field name="committed_at" type="float" wire="number" default="0.0" />
+      <field name="turn_id" type="str" wire="string" default="''" />
+      <field name="context_upto_seq" type="int" wire="integer" default="0" />
+      <field name="token_count" type="int" wire="integer" default="0" />
+      <field name="meta" type="dict" wire="object" default="{}" />
+    </record>
+    <record name="SessionConfig">
+      <summary>Session settings: open_session options override these defaults; the broker host's init file sets them per host ("conversation" block).</summary>
+      <field name="persona_id" type="str" wire="string" default="'default'" />
+      <field name="client_id" type="str" wire="string" default="'default'" />
+      <field name="assistant_name" type="str" wire="string" default="'Assistant'" />
+      <field name="user_name" type="str" wire="string" default="'User'" />
+      <field name="instructions" type="Any" wire="any" default="''" />
+      <field name="facts" type="list" wire="array" default="[]" />
+      <field name="traits" type="dict" wire="object" default="{}" />
+      <field name="max_new_tokens" type="int" wire="integer" default="256" />
+      <field name="timezone" type="str" wire="string" default="''" />
+      <field name="temperature" type="float" wire="number" default="0.7" />
+      <field name="top_p" type="float" wire="number" default="0.95" />
+      <field name="min_sentence_chars" type="int" wire="integer" default="18" />
+      <field name="speech_wait_s" type="float" wire="number" default="30.0" />
+      <field name="turn_timeout_s" type="float" wire="number" default="120.0" />
+      <field name="idle_timeout_s" type="float" wire="number" default="3600.0" />
+      <field name="history_retention_s" type="float" wire="number" default="43200.0" />
+      <field name="media_history_frames" type="int" wire="integer" default="0" />
+      <field name="max_video_frames" type="int" wire="integer" default="8" />
+      <field name="perception_prompt" type="str" wire="string" default="'Describe briefly what you see in these camera frames, in order, oldest first: who is there and what they are doing. One or two sentences.'" />
+      <field name="camera_entries_in_prompt" type="int" wire="integer" default="3" />
+      <field name="perception_ignore" type="list" wire="array" default="['no change', 'no output generated']" />
+      <field name="image_wait_s" type="float" wire="number" default="4.0" />
+      <field name="media_context_fraction" type="float" wire="number" default="0.5" />
+      <field name="condense_input_fraction" type="float" wire="number" default="0.5" />
+      <field name="condense_persona_fraction" type="float" wire="number" default="0.35" />
+      <field name="tools_in_turns" type="str" wire="string" default="'off'" />
+      <field name="tool_result_chars" type="int" wire="integer" default="4000" />
+      <field name="recall_k" type="int" wire="integer" default="0" />
+      <field name="recall_min_score" type="float" wire="number" default="0.35" />
+    </record>
+    <record name="TurnEvent">
+      <summary>Items streamed by submit_text and submit_audio, in order: turn_started, then token (if options.emit_tokens) and sentence items, then turn_committed or error.</summary>
+      <variant type="turn_started" keys="turn_id, input_entry_id, reply_entry_id, context_upto_seq" />
+      <variant type="token" keys="turn_id, text" />
+      <variant type="sentence" keys="turn_id, index, text" />
+      <variant type="turn_committed" keys="turn_id, entry_id, status, text" note="status: COMMITTED, INTERRUPTED or FAILED" />
+      <variant type="error" keys="turn_id, code, message" />
+    </record>
+  </types>
+  <errors format="RuntimeError(&quot;[Code] message&quot;)">
+    <code name="InferenceFailed" />
+    <code name="InvalidArgument" />
+    <code name="ModalityUnsupported" />
+    <code name="SessionBusy" />
+    <code name="SessionClosed" />
+    <code name="SessionNotFound" />
+    <code name="TurnNotFound" />
+  </errors>
+</broker-contract>
