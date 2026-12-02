@@ -361,30 +361,32 @@ def build() -> list:
     d.add("andy", "actor", "Andy").add("other", "actor", "TV / other people")
     for i, t in [("talk", "Talk and get a\nspoken answer"), ("barge", "Talk over it\n(barge-in)"), ("resume", "Ask what it was\nsaying before"), ("drop", "Drop any file"),
                  ("askdoc", "Ask about a file\nor picture"), ("traits", "Move the trait\nsliders"), ("cam", "Be seen by the camera\n(face ID)"), ("mem", "Be remembered\nacross sessions"),
-                 ("tool", "Use a tool: time,\nweather, news (built, not\nconnected to v6)")]:
+                 ("tool", "Ask for the time, news,\nweather: tools inside\nspoken turns"), ("ptz", "Turn a home camera\n(pan / tilt, aim)")]:
         d.add(i, "usecase", t, group="sys")
         d.link("andy", i, kind="plain")
     d.link("other", "talk", "heard as Andy today", "depend").link("resume", "barge", "«extend»", "include").link("askdoc", "drop", "«include»", "include")
     out.append(d)
 
-    d = Diagram("02-deployment", "2  Deployment: where everything runs (2026-12-01)", "LR", 0.35, 1.3)
-    d.group("mobile", "mobile  (ThinkPad P70, Fedora 44, CPU only)").group("zeus", "zeus  (Ubuntu 26.04, 10.0.10.2)").group("mac", "r-mbp  (MacBook M1 Pro, macOS)").group("ec2", "EC2 g-series  (stopped)")
-    d.add("v6", "component", "v6_delores_ui.py\nPyQt6 window", group="mobile").add("whisper", "component", "Whisper tiny.en\nspeech to text", group="mobile").add("tts", "component", "Pocket-TTS\nvoice", group="mobile").add("jabra", "cube", "Jabra SPEAK 410\nmic + speaker", group="mobile")
-    d.add("broker", "component", "void-broker  :3180\nvoid + conversation", group="zeus").add("pg", "db", "PostgreSQL 18\nschema memory", group="zeus").add("et", "component", "void-embed-text :8090\nEmbeddingGemma", group="zeus").add("ev", "component", "void-embed-vision :8091\nSigLIP 2", group="zeus").add("tun", "component", "void-llama-tunnel\n:8080 (ssh)", group="zeus").add("cold", "component", "12B on CPU (:8081)\nfallback, not used", group="zeus")
-    d.add("llama", "component", "llama-server :8080\nGemma 4 E4B q4_0", group="mac").add("g", "component", "llama-server\n26B / 12B", group="ec2").add("lp", "component", "TalkingHeadService :3081\nLivePortrait / Ditto", group="ec2")
-    d.link("jabra", "whisper", kind="flow").link("whisper", "v6", kind="flow").link("v6", "tts", kind="flow").link("tts", "jabra", kind="flow").link("v6", "broker", "Pyro5").link("broker", "pg", "SQL").link("broker", "et", "HTTP").link("broker", "ev", "HTTP").link("broker", "tun", "HTTP").link("tun", "llama", "ssh tunnel").link("v6", "lp", "Pyro5 (off)", "depend").link("broker", "cold", "", "depend").link("broker", "g", "dual (off)", "depend")
+    d = Diagram("02-deployment", "2  Deployment: where everything runs (2026-12-01, late)", "LR", 0.35, 1.3)
+    d.group("mobile", "mobile  (ThinkPad P70, Fedora 44, CPU only)").group("zeus", "zeus  (Ubuntu 26.04): the only broker host").group("ec2", "EC2 g7e  (RTX PRO 6000, 96 GB): model only").group("mac", "r-mbp  (MacBook M1 Pro): standby").group("home", "home cameras")
+    d.add("v6", "component", "v6_delores_ui.py\nPyQt6 window", group="mobile").add("whisper", "component", "Whisper tiny.en\nspeech to text", group="mobile").add("tts", "component", "Pocket-TTS\nvoice", group="mobile").add("jabra", "cube", "Jabra SPEAK 410\nmic + speaker", group="mobile").add("camtools", "component", "camera_check, thingino_ptz\nload_home_cameras", group="mobile")
+    d.add("broker", "component", "void-broker  :3180\nvoid + conversation\ntools in turns, void_time", group="zeus").add("pg", "db", "PostgreSQL 18\nmemory, feeds, os, void", group="zeus").add("et", "component", "void-embed-text :8090\nEmbeddingGemma", group="zeus").add("ev", "component", "void-embed-vision :8091\nSigLIP 2", group="zeus").add("tun", "component", "void-llama-tunnel\n:8080 (ssh, as root)", group="zeus")
+    d.add("g", "component", "void-llama-g7e :8080\nGemma 4 12B\nvision, video, audio\n131K x 2 slots", group="ec2").add("lp", "component", "TalkingHeadService :3081\nLivePortrait / Ditto", group="ec2")
+    d.add("llama", "component", "llama-server :8080\nGemma 4 E4B q4_0", group="mac")
+    d.add("cam1", "cube", "camera-1  (Wyze Cam Pan v1)\nThingino: RTSP, PTZ, SSH", group="home").add("nvr", "cube", "NVR\n4 outdoor cameras (RTSP)", group="home")
+    d.link("jabra", "whisper", kind="flow").link("whisper", "v6", kind="flow").link("v6", "tts", kind="flow").link("tts", "jabra", kind="flow").link("v6", "broker", "Pyro5").link("broker", "pg", "SQL").link("broker", "et", "HTTP").link("broker", "ev", "HTTP").link("broker", "tun", "HTTP").link("tun", "g", "ssh tunnel").link("v6", "lp", "Pyro5 (off)", "depend").link("tun", "llama", "rollback", "depend").link("camtools", "cam1", "HTTP ?token=, RTSP").link("camtools", "nvr", "RTSP").link("camtools", "pg", "logins + keys")
     out.append(d)
 
     d = Diagram("03-components", "3  Components and who depends on whom", "TB", 0.4, 0.8)
     d.group("c", "Client tier: bin/").group("b", "Broker tier: custom_libs/").group("i", "Inference tier")
     for n, t in [("v6", "v6_delores_ui"), ("sp", "speech_player"), ("bi", "barge_in"), ("dl", "drop_lines"), ("stt", "speech2textListener"), ("tts", "tts_server"), ("cam", "_webcam_utils\n_face_utils_v2"), ("cc", "conversation.client")]:
         d.add(n, "component", t, group="c")
-    for n, t in [("start", "gemma-server.start\nvoid-server.start"), ("conv", "conversation\n(sessions)"), ("gs", "gemma4_server\ngemma4_DualServer"), ("mb", "memory_bank"), ("afl", "ai_function_lib\n(frozen)"), ("cs", "claude_server")]:
+    for n, t in [("start", "gemma-server.start\nvoid-server.start"), ("conv", "conversation\n(sessions)"), ("gs", "gemma4_server\ngemma4_DualServer"), ("mb", "memory_bank"), ("afl", "ai_function_lib\n(frozen)"), ("cs", "claude_server"), ("vt", "void_time\n(+ void_time.sql)"), ("ptz", "thingino_ptz")]:
         d.add(n, "component", t, group="b")
-    d.add("ls", "component", "llama-server", group="i").add("emb", "component", "embedders", group="i").add("pg", "db", "PostgreSQL", group="i").add("peg", "component", "pegasus\n(separate services)")
+    d.add("ls", "component", "llama-server", group="i").add("emb", "component", "embedders", group="i").add("pg", "db", "PostgreSQL\nmemory, feeds, os, void", group="i").add("peg", "component", "pegasus\n(separate services)")
     for a, b in [("v6", "sp"), ("v6", "bi"), ("v6", "dl"), ("v6", "stt"), ("v6", "cam"), ("v6", "cc"), ("sp", "tts"), ("bi", "sp")]:
         d.link(a, b, kind="depend")
-    d.link("cc", "conv", "Pyro5").link("start", "conv", "registers", "depend").link("start", "gs", "registers", "depend").link("conv", "gs", "GemmaGateway", "depend").link("conv", "mb", "store + recall", "depend").link("gs", "afl", "loads tools", "depend").link("gs", "ls", "HTTP").link("mb", "emb", "HTTP").link("mb", "pg", "SQL")
+    d.link("cc", "conv", "Pyro5").link("start", "conv", "registers", "depend").link("start", "gs", "registers", "depend").link("conv", "gs", "GemmaGateway", "depend").link("conv", "mb", "store + recall", "depend").link("gs", "afl", "loads tools", "depend").link("conv", "gs", "route_tool: tools in turns", "depend").link("conv", "vt", "[now], zones", "depend").link("afl", "vt", "get_the_time", "depend").link("ptz", "pg", "home_rtsp_endpoints").link("gs", "ls", "HTTP").link("mb", "emb", "HTTP").link("mb", "pg", "SQL")
     out.append(d)
 
     d = Diagram("04-class-conversation", "4  Classes: conversation sessions", "TB", 0.35, 0.7)
@@ -414,7 +416,9 @@ def build() -> list:
 
     out.append(Sequence("08-seq-voice", "8  Sequence: a spoken turn, and talking over it", [("a", "Andy"), ("w", "Whisper"), ("u", "v6\nUIModelClient"), ("p", "SpeechPlayer\n+ BargeIn"), ("c", "Conversation\nClient"), ("s", "Conversation\nSession"), ("l", "llama-server"), ("d", "PostgreSQL")], [
         ("a", "w", "speaks", "call"), ("w", "u", "process(text)", "call"), ("u", "u", "take turn_lock", "self"), ("u", "p", "speak(reply)", "call"), ("p", "c", "sentences()", "call"), ("c", "s", "submit_text", "call"), ("s", "d", "utterance, PENDING reply", "call"),
-        ("s", "c", "turn_started", "return"), ("s", "s", "wait for image (max 4 s), recall", "self"), ("s", "l", "stream", "call"), ("l", "s", "tokens", "return"), ("s", "c", "sentence", "return"), ("c", "p", "sentence", "return"), ("p", "a", "voice, sentence on screen", "call"),
+        ("s", "c", "turn_started", "return"),
+        ("", "", "opt  tools_in_turns = auto", "frame"), ("s", "l", "route: which tool, if any?", "call"), ("l", "s", "tool + arguments, or none", "return"), ("s", "s", "run it (ai_function_lib)", "self"), ("s", "d", "TOOL_CALL, TOOL_RESULT", "call"), ("", "", "", "end"),
+        ("s", "s", "wait for image (image_wait_s), recall", "self"), ("s", "l", "stream", "call"), ("l", "s", "tokens", "return"), ("s", "c", "sentence", "return"), ("c", "p", "sentence", "return"), ("p", "a", "voice, sentence on screen", "call"),
         ("", "", "alt  Andy talks over it", "frame"), ("a", "p", "speech, louder than the bar", "call"), ("p", "p", "duck, then stop()", "self"), ("p", "c", "interrupt(spoken words)", "call"), ("c", "s", "interrupt", "call"), ("s", "d", "INTERRUPTED: text = heard, unspoken = rest", "call"), ("", "", "", "end"),
         ("s", "d", "otherwise COMMITTED, finish_reason", "call"), ("u", "u", "release turn_lock", "self")]))
 
@@ -423,7 +427,7 @@ def build() -> list:
         ("u", "c", "document() or image()", "call"), ("c", "s", "submit_document / submit_image", "call"), ("", "", "alt  fits the Context Bank", "frame"), ("s", "s", "entry + summary, kept off the screen", "self"), ("", "", "", "end"), ("", "", "alt  too big", "frame"), ("s", "m", "remember_document (chunks, vectors)", "call"), ("u", "a", "a 'big' line too", "call"), ("", "", "", "end")]))
 
     out.append(Sequence("10-seq-image", "10  Sequence: asking about a picture that is still being looked at", [("u", "v6"), ("s", "Conversation\nSession"), ("pl", "perceiving\nlane"), ("sl", "speaking\nlane"), ("l", "llama-server")], [
-        ("u", "s", "submit_image", "call"), ("s", "pl", "NOTICE 'Andy shared an image.'", "call"), ("pl", "l", "describe", "call"), ("u", "s", "submit_text 'what is it?'", "call"), ("s", "sl", "turn_started", "call"), ("sl", "sl", "_wait_for_image: loop on the condition", "self"), ("l", "pl", "description", "return"), ("pl", "sl", "PERCEPTION, notify_all", "call"), ("sl", "l", "prompt includes the description", "call"), ("l", "sl", "answer", "return"), ("sl", "sl", "after 4 s: told it has not seen it yet", "self")]))
+        ("u", "s", "submit_image", "call"), ("s", "pl", "NOTICE 'Andy shared an image.'", "call"), ("pl", "l", "describe", "call"), ("u", "s", "submit_text 'what is it?'", "call"), ("s", "sl", "turn_started", "call"), ("sl", "sl", "_wait_for_image: loop on the condition", "self"), ("l", "pl", "description", "return"), ("pl", "sl", "PERCEPTION, notify_all", "call"), ("sl", "l", "prompt includes the description", "call"), ("l", "sl", "answer", "return"), ("sl", "sl", "after image_wait_s: told it has not seen it yet", "self")]))
 
     d = Diagram("11-state-reply", "11  States: a reply, and the barge-in detector", "LR", 0.4, 0.9)
     d.group("r", "A reply (TimelineEntry)").group("b", "BargeInDetector, while Void speaks")
@@ -434,8 +438,8 @@ def build() -> list:
     out.append(d)
 
     d = Diagram("12-activity-turn", "12  Activity: ConversationSession.speak()", "TB", 0.5, 0.45)
-    d.add("s", "start", "").add("lane", "act", "take the speaking lane").add("e", "act", "store the utterance and a PENDING reply").add("st", "act", "emit turn_started").add("big", "decision", "message too\nbig?").add("cond", "act", "condense it").add("img", "decision", "image being\nlooked at?").add("wait", "act", "wait, 4 s at most").add("pr", "act", "recall + assemble + trim prompt").add("str", "act", "stream from the model,\nemit sentences").add("emp", "decision", "said\nanything?").add("again", "decision", "first try?").add("ok", "act", "COMMITTED").add("end", "end", "").add("n", "note", "Interrupt, deadline or a client\nthat left can end it at any step")
-    d.link("s", "lane", "", "flow").link("lane", "e", "", "flow").link("e", "st", "", "flow").link("st", "big", "", "flow").link("big", "cond", "yes", "flow").link("big", "img", "no", "flow").link("cond", "img", "", "flow").link("img", "wait", "yes", "flow").link("img", "pr", "no", "flow").link("wait", "pr", "", "flow").link("pr", "str", "", "flow").link("str", "emp", "", "flow").link("emp", "ok", "yes", "flow").link("emp", "again", "no", "flow").link("again", "str", "yes: once more", "flow").link("again", "ok", "no: empty, with reason", "flow").link("ok", "end", "", "flow").link("n", "str", "", "plain")
+    d.add("s", "start", "").add("lane", "act", "take the speaking lane").add("e", "act", "store the utterance and a PENDING reply").add("st", "act", "emit turn_started").add("big", "decision", "message too\nbig?").add("cond", "act", "condense it").add("tools", "decision", "tools_in_turns\n= auto?").add("route", "act", "route once; run the tool;\nrecord TOOL_CALL, TOOL_RESULT").add("img", "decision", "image being\nlooked at?").add("wait", "act", "wait, image_wait_s at most").add("pr", "act", "recall + assemble + trim prompt").add("str", "act", "stream from the model,\nemit sentences").add("emp", "decision", "said\nanything?").add("again", "decision", "first try?").add("ok", "act", "COMMITTED").add("end", "end", "").add("n", "note", "Interrupt, deadline or a client\nthat left can end it at any step")
+    d.link("s", "lane", "", "flow").link("lane", "e", "", "flow").link("e", "st", "", "flow").link("st", "big", "", "flow").link("big", "cond", "yes", "flow").link("big", "tools", "no", "flow").link("cond", "tools", "", "flow").link("tools", "route", "yes", "flow").link("tools", "img", "no", "flow").link("route", "img", "", "flow").link("img", "wait", "yes", "flow").link("img", "pr", "no", "flow").link("wait", "pr", "", "flow").link("pr", "str", "", "flow").link("str", "emp", "", "flow").link("emp", "ok", "yes", "flow").link("emp", "again", "no", "flow").link("again", "str", "yes: once more", "flow").link("again", "ok", "no: empty, with reason", "flow").link("ok", "end", "", "flow").link("n", "str", "", "plain")
     out.append(d)
 
     sch = json.loads((HERE / "memory_schema.json").read_text())
@@ -449,6 +453,13 @@ def build() -> list:
         d.add(t, "table", t, rows if len(rows) <= 22 else rows[:21] + [f"... {len(rows) - 21} more"])
     for a, col, b in fk:
         d.link(a.split(".")[-1], b.split(".")[-1], col)
+    out.append(d)
+
+    d = Diagram("14-class-time-cameras", "14  Classes: local time, and the home cameras", "TB", 0.4, 0.8)
+    d.cls("void_time.py", "Clock", methods=8).cls("thingino_ptz.py", "ThinginoPTZ", methods=18)
+    d.add("assembler", "class", "PromptAssembler", ["---", "see diagram 4", "[now ...], message times"]).add("timing", "class", "timing_utils", ["---", "get_llm_readable_timestamp_cleaned()", "time tool, v6 persona"]).add("sql", "table", "void.user_now()", ["zone, clock, online, offset_s", "void.now_for_llm()", "PL/Python, same rules"])
+    d.add("cams", "table", "feeds.home_rtsp_endpoints", ["PK name: text", "url: text?", "api_key: text?", "invert_tilt: bool"]).add("fw", "class", "Thingino web API", ["---", "/x/json-motor.cgi", "/x/json-motor-params.cgi", "/x/ch0.jpg, /x/ch1.jpg"], stereo="camera")
+    d.link("assembler", "Clock", "timestamp(wait=False)", "depend").link("timing", "Clock", "now_for_llm()", "depend").link("sql", "Clock", "same rules", "depend").link("ThinginoPTZ", "cams", "from_db(name)").link("ThinginoPTZ", "fw", "HTTP ?token=")
     out.append(d)
     return out
 

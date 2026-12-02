@@ -22,5 +22,5 @@
 <line x1="426" x2="594" y1="362" y2="362" stroke="#990033" marker-end="url(#fill)"/><text x="510.0" y="357" text-anchor="middle">PERCEPTION, notify_all</text>
 <line x1="594" x2="762" y1="396" y2="396" stroke="#990033" marker-end="url(#fill)"/><text x="678.0" y="391" text-anchor="middle">prompt includes the description</text>
 <line x1="762" x2="594" y1="430" y2="430" stroke="#990033" stroke-dasharray="5 3" marker-end="url(#open)"/><text x="678.0" y="425" text-anchor="middle">answer</text>
-<path d="M594,458 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="626" y="468">after 4 s: told it has not seen it yet</text>
+<path d="M594,458 h26 v14 h-24" fill="none" stroke="#990033" marker-end="url(#fill)"/><text x="626" y="468">after image_wait_s: told it has not seen it yet</text>
 </svg>
