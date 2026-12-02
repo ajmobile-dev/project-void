@@ -77,7 +77,7 @@ except Exception as e:
     print(f"error parsing arguments: {e}", file=sys.stderr)
     sys.exit(1)
 
-MAX_N_CTX_SIZE: int = 128_000
+MAX_N_CTX_SIZE: int = 1_048_576   # a sanity ceiling only: llama-server's own n_ctx per slot is the real limit
 _init_time = time.time()
 _ACTIVE_SERVER_INSTANCE: Optional["Gemma4Server"] = None
 
@@ -577,8 +577,10 @@ class Gemma4Server:
             f"Vision: {self.supports_vision} | Audio: {self.supports_audio}"
         )
 
-        effective_budget_ctx = min(target_n_ctx, 91_000) if override_ctx == 0 else target_n_ctx
-        scaled_bank_budget = min(40_000, max(4_096, int(effective_budget_ctx * 0.45)))
+        # The budget follows the server's real context (2026-12-01: the fixed 91,000 and 40,000 caps were set for
+        # small hosts, whose servers report small contexts anyway; they held a 131K-per-slot GPU host back).
+        effective_budget_ctx = target_n_ctx
+        scaled_bank_budget = max(4_096, int(effective_budget_ctx * 0.45))
         self.budget = TokenBudgetConfig(
             max_n_ctx=effective_budget_ctx,
             context_bank_budget=scaled_bank_budget,

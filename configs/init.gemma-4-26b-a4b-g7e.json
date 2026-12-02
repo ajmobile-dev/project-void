@@ -1,0 +1,20 @@
+{
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "void",
+  "port": 3180,
+  "llama_server_url": "http://127.0.0.1:8080",
+  "database": "host=zeus user=void dbname=void",
+  "embed_url": "http://127.0.0.1:8090",
+  "vision_url": "http://127.0.0.1:8091",
+  "recall_scope": "all",
+  "conversation": {
+    "max_new_tokens": 1024,
+    "turn_timeout_s": 300,
+    "camera_entries_in_prompt": 8,
+    "media_history_frames": 2,
+    "max_video_frames": 16,
+    "image_wait_s": 10,
+    "recall_k": 8,
+    "recall_min_score": 0.3
+  }
+}

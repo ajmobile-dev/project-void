@@ -45,7 +45,8 @@ try:
         help="name of this device; each device has its own conversation (default: <hostname>-v6)",
     )
     parser.add_argument("-i", "--instruction_path", type=str, required=True, help="pyro instruction path")
-    parser.add_argument("-mxt", "--max_output_tokens", type=int, default=150, help="max_output_tokens")
+    parser.add_argument("-mxt", "--max_output_tokens", type=int, default=0,
+                        help="cap on reply tokens; 0 (default) = the broker's session default, set per host in its init file")
     parser.add_argument("-temp", "--temperature", type=float, default=0.55, help="temperature")
     parser.add_argument("-cd", "--chat_disabled", action="store_true")
     parser.add_argument("-s", "--streaming_audio", action="store_true")
@@ -206,7 +207,8 @@ def persona_for_broker() -> dict:
     No timestamp here: the broker adds the time to each message and keeps this block cacheable."""
     _s = _load_instructions(args.instruction_path)
     _s.setdefault("your_designation", args.voice)
-    _s.setdefault("max_output_tokens", args.max_output_tokens)
+    if args.max_output_tokens > 0:
+        _s.setdefault("max_output_tokens", args.max_output_tokens)
     _s.setdefault(
         "conversation_format",
         "Your system_memory and chat_history are the conversation that follows. "
@@ -223,8 +225,8 @@ conversation: ConversationClient = ConversationClient(
     options={
         "assistant_name": args.voice,
         "user_name": args.user_name,
-        "max_new_tokens": args.max_output_tokens,
         "temperature": args.temperature,
+        **({"max_new_tokens": args.max_output_tokens} if args.max_output_tokens > 0 else {}),
     },
 )
 EMOTION_PRESETS = {
@@ -322,7 +324,8 @@ def _load_instructions(instruction_path: str | Path) -> dict:
 def get_instructions_and_schema(instruction_json_path: str | Path, instruction_schema_path: str | Path) -> list[dict]:
     _s = _load_instructions(instruction_json_path)
     _s.setdefault("your_designation", args.voice)
-    _s.setdefault("max_output_tokens", args.max_output_tokens)
+    if args.max_output_tokens > 0:
+        _s.setdefault("max_output_tokens", args.max_output_tokens)
     _s.setdefault("current_time", get_llm_readable_timestamp_cleaned())
     _s.setdefault("output_format_schema", _load_instructions(instruction_schema_path))
     return system_instruction(_s)
@@ -332,7 +335,8 @@ def get_instructions(instruction_path: str | Path
                      ) -> list[dict]:
     _s = _load_instructions(instruction_path)
     _s.setdefault("your_designation", args.voice)
-    _s.setdefault("max_output_tokens", args.max_output_tokens)
+    if args.max_output_tokens > 0:
+        _s.setdefault("max_output_tokens", args.max_output_tokens)
     _s.setdefault("current_time", get_llm_readable_timestamp_cleaned())
     return system_instruction(_s)
 
@@ -439,7 +443,8 @@ QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {
 """
 
 
-def extract_pdf_text(pdf_path: str, max_chars: int = 30000) -> str:
+def extract_pdf_text(pdf_path: str, max_chars: int = 1_000_000) -> str:
+    # was 30,000: long PDFs were cut silently; the broker condenses what is too big for its context
     """Extracts raw text stream across all pages in the PDF."""
     doc = fitz.open(pdf_path)
     text_parts = []
@@ -1795,8 +1800,9 @@ class UIModelClient(QMainWindow):
                                         {
                                             "modality": "speech",
                                             "heard_by": "whisper-tiny.en",   # SentenceIsolatedTranscriber's model below
-                                            "max_new_tokens": args.max_output_tokens,
                                             "temperature": args.temperature,
+                                            **({"max_new_tokens": args.max_output_tokens}
+                                               if args.max_output_tokens > 0 else {}),
                                         },
                                     )
 

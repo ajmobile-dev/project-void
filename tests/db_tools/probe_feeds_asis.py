@@ -25,7 +25,8 @@ CONTRACT = {
 }
 SQL = {
     "city_weather": f"select * from feeds.city_weather(%(city_name)s, {KEY}, 'IMPERIAL')",
-    "news_1010_wins": "select * from feeds.news_1010_wins()",
+    # every column kept; the caller limits the rows (17 articles were 10,649 tokens, past E4B's 8,192)
+    "news_1010_wins": "select * from feeds.news_1010_wins() limit least(greatest(%(limit)s::int, 1), 5)",
     "nyc_cameras": "select * from feeds.nyc_cameras(%(max_results)s::int)",
     "census_places": "select * from feeds.census_places where lower(display_name)=lower(%(place)s) "
                      "and lower(state)=lower(%(state)s)",
@@ -39,10 +40,12 @@ def obj(props, req):
 TOOLS = [
     ("city_weather", "Current weather for one city.",
      obj({"city_name": {"type": "string", "description": "City and state, e.g. 'Brooklyn, NY'"}}, ["city_name"])),
-    ("news_1010_wins", "Today's New York City local news from 1010 WINS.", obj({}, [])),
+    ("news_1010_wins", "Today's New York City local news from 1010 WINS.",
+     obj({"limit": {"type": "integer", "description": "How many articles, 1 to 5 (default 3)"}}, [])),
     ("nyc_cameras", "Lists New York City public traffic cameras (name, area, position, online).",
      obj({"max_results": {"type": "integer", "description": "How many cameras, 1 to 10"}}, ["max_results"])),
-    ("census_places", "US Census data for one city, town or village.",
+    ("census_places", "US Census data for one US city, town or village: population, age, households, income and "
+                      "earnings, median rent, home costs, commute, education, employment, poverty.",
      obj({"place": {"type": "string", "description": "Name only, e.g. 'Yonkers'"},
           "state": {"type": "string", "description": "Full state name"}}, ["place", "state"])),
 ]
@@ -105,7 +108,7 @@ def main():
     conn.execute("set default_transaction_read_only = on")
     conn.execute("set statement_timeout = '60s'")
     print("=== contract")
-    for name, params in [("city_weather", {"city_name": "Brooklyn, NY"}), ("news_1010_wins", {}),
+    for name, params in [("city_weather", {"city_name": "Brooklyn, NY"}), ("news_1010_wins", {"limit": 3}),
                          ("nyc_cameras", {"max_results": 3}), ("census_places", {"place": "Yonkers", "state": "New York"})]:
         t0 = time.time()
         cols, rows = call(conn, name, params)
@@ -126,6 +129,8 @@ def main():
         out = f"{'PASS' if got == want else 'FAIL'} {q}\n   want={want} got={got} route={t1:.1f}s"
         if calls and got in SQL:
             args = json.loads(calls[0]["function"]["arguments"] or "{}")
+            if got == "news_1010_wins":
+                args.setdefault("limit", 3)
             t0 = time.time()
             cols, rows = call(conn, got, args)
             text = for_model(rows) if cols else json.dumps({"error": rows})
