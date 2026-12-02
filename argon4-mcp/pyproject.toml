@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "argon4-mcp"
+version = "0.5.0"
+description = "Argon-4 MCP shell/bash execution bridge, interactive stdin/stdout debugger, and local Chrome app-mode webview renderer."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Argon-4 Workspace Export" }]
+keywords = ["mcp", "bash", "shell", "debugger", "stdin-stdout", "chrome-webview"]
+dependencies = []
+
+[project.scripts]
+argon4-mcp = "argon4_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["argon4_mcp*"]

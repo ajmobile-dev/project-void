@@ -1,0 +1,71 @@
+{
+  "workspace": "Argon-4 MCP Workspace",
+  "active_session": "linux-prod-ops",
+  "os_target": "Linux / macOS / WSL",
+  "working_directory": "/python",
+  "thinking_depth": "Medium",
+  "custom_libs_dir": "/python/custom_libs",
+  "shell": {
+    "binary": "/bin/bash",
+    "working_directory": "/python",
+    "sandbox_mode": "block_dangerous",
+    "timeout_seconds": 15,
+    "allowed_commands": [
+      "ls",
+      "pwd",
+      "cat",
+      "head",
+      "tail",
+      "find",
+      "grep",
+      "rg",
+      "wc",
+      "du",
+      "df",
+      "stat",
+      "file",
+      "uname",
+      "whoami",
+      "date",
+      "uptime",
+      "ps",
+      "ss",
+      "free",
+      "git",
+      "python",
+      "python3",
+      "pytest",
+      "echo",
+      "printf",
+      "sort",
+      "uniq",
+      "cut",
+      "awk",
+      "sed",
+      "jq",
+      "env",
+      "which"
+    ]
+  },
+  "chrome_webview": {
+    "binary_path": "auto",
+    "app_mode": true,
+    "window_width": 980,
+    "window_height": 740
+  },
+  "llm": {
+    "backend": "auto",
+    "google_model": "gemini-2.5-flash",
+    "local_endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "local_model": "gemma4:latest"
+  },
+  "local_llm_endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+  "last_command": "find /python/custom_libs -maxdepth 1 -name 'google_*.py'",
+  "pinned_context": [
+    {
+      "prompt": "list google helper libraries in project-void custom_libs",
+      "command": "find /python/custom_libs -maxdepth 1 -name 'google_*.py'",
+      "status": "success"
+    }
+  ]
+}
