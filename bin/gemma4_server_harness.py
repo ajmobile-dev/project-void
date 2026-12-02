@@ -286,8 +286,9 @@ def t_sentences(run, check, info):
         sents.append(s)
     info.update(first_sentence_s=round(first or -1, 2), sentences=sents)
     check("at least two sentences", len(sents) >= 2, sents)
-    bad = [s for s in sents[:-1] if s.lower().rsplit(" ", 1)[-1] in {"dr.", "inc.", "st.", "mr.", "mrs."}]
-    check("no split after an abbreviation", not bad, bad)
+    # titles never end a sentence; "Inc." and "St." may ("... at Acme Inc. He works ..."), 2026-12-01
+    bad = [s for s in sents[:-1] if s.lower().rsplit(" ", 1)[-1] in {"dr.", "mr.", "mrs.", "ms.", "prof."}]
+    check("no split after a title (Dr., Mr. ...)", not bad, bad)
     check("sentences are non-empty", all(s.strip() for s in sents), sents)
 
 

@@ -437,6 +437,32 @@ class Gemma4Server:
         "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.",
         "sept.", "oct.", "nov.", "dec.", "py.", "v."
     }
+    # Titles and the like never end a sentence ("Dr. Smith"). The other abbreviations can ("at Acme Inc. He ..."):
+    # they end one when the next word is a usual sentence start. Before 2026-12-01 none of them ever ended one, so
+    # "... Acme Inc. He operates ... Main St. His work ..." reached TTS as a single chunk.
+    _NEVER_ENDS = {"mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "vs.", "e.g.", "i.e.", "fig.", "v.", "rev.", "gen.",
+                   "capt.", "sen.", "rep.", "gov.", "lt.", "col.", "sgt.", "mt.", "fr.", "no."}
+    _SENTENCE_STARTS = {
+        "i", "he", "she", "it", "we", "they", "you", "the", "a", "an", "this", "that", "these", "those", "there",
+        "his", "her", "its", "our", "their", "my", "your", "but", "and", "so", "then", "now", "also", "however",
+        "still", "yet", "meanwhile", "today", "yesterday", "tomorrow", "in", "on", "at", "for", "after", "before",
+        "when", "while", "if", "as", "since", "what", "who", "how", "why", "where", "there's", "it's", "i'm",
+        "he's", "she's", "that's", "we're", "they're", "you're", "let's", "please", "yes", "no", "okay", "ok",
+    }
+
+    _AUDIO_GUIDE = "You can hear the audio clip the user attaches. Answer about what is said or heard in it."
+
+    @classmethod
+    def _abbreviation_ends_sentence(cls, last_word: str, following: str, complete: bool) -> Optional[bool]:
+        """After an abbreviation: True = a sentence ends here, False = it does not, None = wait for more text
+        (the next word is still arriving). `following` is the text after the space; complete = nothing more follows."""
+        if last_word in cls._NEVER_ENDS:
+            return False
+        nxt = following.lstrip()
+        word = re.match(r"[A-Za-z']+", nxt)
+        if not word or (word.end() == len(nxt) and not complete):
+            return None if not complete else False        # the word is not finished yet
+        return word.group(0)[0].isupper() and word.group(0).lower() in cls._SENTENCE_STARTS
 
     _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
@@ -1213,11 +1239,15 @@ class Gemma4Server:
                 continue
 
             assembled = ""
-            for segment in parts[:-1]:
+            for i, segment in enumerate(parts[:-1]):
                 candidate = f"{assembled} {segment}".strip() if assembled else segment.strip()
                 last_word = candidate.rsplit(" ", 1)[-1].lower() if candidate else ""
 
-                if len(candidate) < min_sentence_chars or last_word in self._ABBREVIATIONS:
+                ends = True
+                if last_word in self._ABBREVIATIONS:
+                    following = " ".join(parts[i + 1:])
+                    ends = self._abbreviation_ends_sentence(last_word, following, complete=False)
+                if len(candidate) < min_sentence_chars or not ends:   # None (wait) keeps it, the next token decides
                     assembled = candidate
                 else:
                     yield "sentence", candidate
@@ -1226,9 +1256,23 @@ class Gemma4Server:
             tail = parts[-1]
             buffer = f"{assembled} {tail}".lstrip() if assembled else tail
 
-        final_tail = buffer.strip()
-        if final_tail:
-            yield "sentence", final_tail
+        # The end of the stream: decide the remaining boundaries with all the text known.
+        parts = [p for p in self._SENTENCE_SPLIT_RE.split(buffer.strip()) if p]
+        assembled = ""
+        for i, segment in enumerate(parts):
+            candidate = f"{assembled} {segment}".strip() if assembled else segment.strip()
+            if i == len(parts) - 1:
+                if candidate:
+                    yield "sentence", candidate
+                break
+            last_word = candidate.rsplit(" ", 1)[-1].lower() if candidate else ""
+            ends = (self._abbreviation_ends_sentence(last_word, " ".join(parts[i + 1:]), complete=True)
+                    if last_word in self._ABBREVIATIONS else True)
+            if len(candidate) < min_sentence_chars or not ends:
+                assembled = candidate
+            else:
+                yield "sentence", candidate
+                assembled = ""
 
     def stream_sentence_inference(
         self,
@@ -1455,15 +1499,18 @@ class Gemma4Server:
                 source_numpy_ndarray_to_bytes, sample_rate,
                 source_numpy_ndarray_dtype, source_numpy_ndarray_shape,
             )
-            # image_url data:audio/* parts are converted to input_audio in _to_server_messages
+            # image_url data:audio/* parts are converted to input_audio in _to_server_messages.
+            # Order matters: with the audio before the question and no system line, Gemma 4 12B ignored the sound and
+            # answered the text alone (0 of 3; 2026-12-01, g7e). A guide line and the question first: 3 of 3.
             instruction_messages = [
+                {"role": "developer", "content": self._AUDIO_GUIDE},
                 {
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": audio_uri}},
                         {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": audio_uri}},
                     ],
-                }
+                },
             ]
             payload = self._chat_payload(
                 instruction_messages, max_new_tokens, slot_key="audio",

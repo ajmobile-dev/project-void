@@ -649,11 +649,15 @@ class ConversationSession:
     # =========================================================================
     def _perceive(self, new_lines: list[str], media: list[dict], scene: Optional[dict], options: dict,
                   make_entry: Callable[[str], Optional[TimelineEntry]], cameras: Optional[int] = None,
-                  arrived: str = "", who: str = "") -> tuple[Optional[TimelineEntry], bool]:
+                  arrived: str = "", who: str = "", wait_s: float = 0.0) -> tuple[Optional[TimelineEntry], bool]:
         """(entry or None, ran). ran is False when another perception was in flight (the input is dropped).
-        arrived: an image someone shared; this goes into the timeline at once, and replies wait for its description."""
-        with self._lock:
+        arrived: an image someone shared; this goes into the timeline at once, and replies wait for its description.
+        wait_s: wait this long for a perception in flight instead of dropping (camera frames: 0, they keep coming;
+        a document summary waits, or a PDF dropped while a picture was being described got no summary)."""
+        with self._cv:
             self._check_open()
+            if self._perceiving and wait_s > 0:
+                self._cv.wait_for(lambda: not self._perceiving, timeout=wait_s)
             if self._perceiving:
                 return None, False
             self._perceiving, self._looking = True, bool(arrived)
@@ -764,7 +768,8 @@ class ConversationSession:
                                      options, lambda t: TimelineEntry(
                                          session_id=self.session_id, kind=EntryKind.PERCEPTION,
                                          modality=Modality.DOCUMENT, actor="document", text=f"Summary of {filename}: {t}",
-                                         meta={"filename": filename}))
+                                         meta={"filename": filename}),
+                                     wait_s=float(options.get("turn_timeout_s", self.config.turn_timeout_s)))
         return {"accepted": True, "file_tokens": int(bank.get("file_tokens", 0)), "entry": entry.to_dict(),
                 "summary_entry": summary.to_dict() if summary else None, "message": bank.get("message", "")}
 
