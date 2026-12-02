@@ -143,6 +143,8 @@ class SessionConfig:
     traits: dict = field(default_factory=dict)      # personality sliders, e.g. {"openness": 70}
     # Generation defaults (per-call options override them)
     max_new_tokens: int = 256
+    timezone: str = ""                              # the person's IANA zone, e.g. "America/New_York"; blank =
+                                                    # VOID_TIMEZONE, then the broker host's own zone (void_time)
     temperature: float = 0.7
     top_p: float = 0.95
     min_sentence_chars: int = 18
@@ -169,6 +171,11 @@ class SessionConfig:
     # Oversized text is streamlined by the model, map-reduce (condense.py). Fractions of the context; 0 = off.
     condense_input_fraction: float = 0.5        # a new message bigger than this is condensed for the prompt
     condense_persona_fraction: float = 0.35     # instructions bigger than this are condensed once, then cached
+    # Tools inside spoken turns: "off", or "auto" = route every typed or spoken turn through the tool router
+    # (function_inference, ai_function_lib) first; a tool's call and result go on the timeline before the reply.
+    # Off by default: on a small CPU model the routing pass costs seconds per turn. Per call: options["tools"].
+    tools_in_turns: str = "off"
+    tool_result_chars: int = 4000                   # what a tool returned, kept on the timeline (and so in the prompt)
     # Memory search (needs an embedder on the broker; 0 = off)
     recall_k: int = 0                               # entries recalled from outside the prompt window
     recall_min_score: float = 0.35

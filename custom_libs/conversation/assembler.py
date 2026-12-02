@@ -16,10 +16,13 @@ Pure functions of their inputs: no locks, no I/O.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import time
 from typing import Any, Iterable, Optional
+
+import void_time
 
 from .clean import without_event_lines
 from .model import EntryKind, EntryStatus, SessionConfig, TimelineEntry
@@ -27,12 +30,19 @@ from .model import EntryKind, EntryStatus, SessionConfig, TimelineEntry
 ASSISTANT_KINDS = (EntryKind.REPLY, EntryKind.TOOL_CALL)
 
 
+# The person's time zone while one prompt is assembled (SessionConfig.timezone; blank = VOID_TIMEZONE, then the host).
+# Before 2026-12-01 these used the host's zone, so a broker on a UTC cloud host told the model UTC times.
+_ZONE: contextvars.ContextVar = contextvars.ContextVar("void_prompt_zone", default=None)
+
+
 def clock(ts: float) -> str:
-    return time.strftime("%H:%M:%S", time.localtime(ts))
+    """'22:26:05', in the person's zone: per-message times."""
+    return void_time.clock_time(ts, _ZONE.get())
 
 
 def stamp(ts: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(ts))
+    """'Tuesday, December 1, 2026, 10:26 PM EST', in the person's zone: the [now ...] line and recalled memories."""
+    return void_time.stamp(ts, _ZONE.get())
 
 
 class PromptAssembler:
@@ -115,7 +125,15 @@ class PromptAssembler:
         persona: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """persona: a replacement for persona_block(config), e.g. its condensed version."""
-        now = time.time() if now is None else now
+        token = _ZONE.set(getattr(config, "timezone", "") or None)
+        try:
+            return self._assemble(config, entries, new_lines, media_parts, scene, recalled, memories, cut_off, now,
+                                  persona)
+        finally:
+            _ZONE.reset(token)
+
+    def _assemble(self, config, entries, new_lines, media_parts, scene, recalled, memories, cut_off, now, persona):
+        now = void_time.timestamp() if now is None else now      # time-server corrected; never waits on the network
         messages: list[dict[str, Any]] = [{"role": "developer", "content": persona or self.persona_block(config)}]
         history = self.history_messages(entries)
 

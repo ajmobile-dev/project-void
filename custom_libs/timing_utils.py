@@ -27,7 +27,14 @@ def get_llm_readable_timestamp() -> str:
 
 
 def get_llm_readable_timestamp_cleaned() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    """The person's local time for the model, e.g. 'Tuesday, December 1, 2026, 10:26 PM EST' (void_time: their zone,
+    a time server when reachable). Was UTC, which the model read out as local time (the wrong-time bug, 2026-12-01).
+    Used by the get_the_time tool, v6's persona current_time and inference_utils timestamps."""
+    try:
+        import void_time
+        return void_time.now_for_llm(wait=False)
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def llm_timestamp(text:str) -> str: return f"{get_llm_readable_timestamp()} {text}"

@@ -56,6 +56,10 @@ class IInferenceGateway(Protocol):
     def tool_call(self, messages: list[dict], max_new_tokens: int) -> dict:
         """The existing tool router (function_inference): {called, status, function_name, arguments, result, response}."""
 
+    def route_tool(self, messages: list[dict], max_new_tokens: int) -> dict:
+        """The same router without the answer pass: {called, status, function_name, arguments, result}. Used inside a
+        spoken turn, which streams its own reply. Optional: a gateway without it simply gets no tools in turns."""
+
 
 class _GemmaStream:
     def __init__(self, gateway: "GemmaGateway", payload: dict, min_sentence_chars: int, timeout: float):
@@ -187,6 +191,10 @@ class GemmaGateway:
 
     def tool_call(self, messages, max_new_tokens) -> dict:
         return self.server.function_inference(messages, max_new_tokens=int(max_new_tokens))
+
+    def route_tool(self, messages, max_new_tokens) -> dict:
+        # function_inference is frozen (Andy's tool calling); its own synthesize_response=False skips the answer pass
+        return self.server.function_inference(messages, max_new_tokens=int(max_new_tokens), synthesize_response=False)
 
     def model_name(self, media: bool = False) -> str:
         """The model file llama-server is serving now (asked again every 30 s: it can be swapped under a running

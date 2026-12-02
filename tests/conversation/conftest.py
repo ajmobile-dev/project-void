@@ -94,6 +94,15 @@ class FakeGateway:
         self._record("tool", messages, max_new_tokens, "router", {})
         return dict(self.tool_result)
 
+    route_result = None          # None: the router picks no tool; a dict: what route_tool returns; an Exception: raised
+
+    def route_tool(self, messages, max_new_tokens):
+        self._record("route", messages, max_new_tokens, "router", {})
+        if isinstance(self.route_result, Exception):
+            raise self.route_result
+        return dict(self.route_result or {"called": False, "status": "no_tool_needed", "function_name": None,
+                                          "arguments": {}, "result": None})
+
     def last(self, kind="stream"):
         with self.lock:
             return [r for r in self.requests if r["kind"] == kind][-1]

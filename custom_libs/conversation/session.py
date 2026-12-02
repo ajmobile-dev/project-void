@@ -348,6 +348,10 @@ class ConversationSession:
             max_new = int(options.get("max_new_tokens", self.config.max_new_tokens))
             if condense and input_entry is not None:
                 self._condense_entry(input_entry, turn.scope)
+            if self._tools_on(input_entry, options) and self._tool_step(turn, new_lines, scene, query, max_new):
+                with self._lock:                 # the tool's call and result belong in this prompt
+                    upto = reply.context_upto_seq = self._seq
+                turn.meta["context_upto_seq"] = upto
             if self._wait_for_image(turn):
                 with self._lock:                 # what arrived meanwhile belongs in this prompt
                     upto = reply.context_upto_seq = self._seq
@@ -553,6 +557,54 @@ class ConversationSession:
                                     "seconds": round(float(numpy.prod(tuple(shape))) / max(1, int(sample_rate)), 2)})
         return self.speak(entry, [], media, options, options.get("scene"), query=transcript)
 
+    # =========================================================================
+    # Tools inside spoken turns (SessionConfig.tools_in_turns)
+    # =========================================================================
+    def _tools_on(self, input_entry: Optional[TimelineEntry], options: dict) -> bool:
+        """Typed or spoken words from a person, with tools switched on, and a gateway that can route."""
+        mode = str(options.get("tools", self.config.tools_in_turns) or "off").lower()
+        return (mode == "auto" and input_entry is not None and input_entry.kind is EntryKind.UTTERANCE
+                and not input_entry.meta.get("proactive") and callable(getattr(self.gateway, "route_tool", None)))
+
+    def _record_tool(self, fn: str, args: dict, result: Any, status: str, turn_id: str) -> list[TimelineEntry]:
+        """TOOL_CALL and TOOL_RESULT on the timeline (the prompt shows both to the model)."""
+        body = result if isinstance(result, str) else json.dumps(result, default=str)
+        keep = int(self.config.tool_result_chars)
+        return [
+            self._append(TimelineEntry(
+                session_id=self.session_id, kind=EntryKind.TOOL_CALL, modality=Modality.TOOL,
+                actor=f"tool:{fn}", text=f"Executed `{fn}({json.dumps(args, default=str)})`.",
+                turn_id=turn_id, meta={"function": fn, "arguments": args, **self._made_by()})),
+            self._append(TimelineEntry(
+                session_id=self.session_id, kind=EntryKind.TOOL_RESULT, modality=Modality.TOOL,
+                actor=f"tool:{fn}", text=body[:keep], turn_id=turn_id,
+                meta={"function": fn, "status": status or "success", "truncated": len(body) > keep})),
+        ]
+
+    def _tool_step(self, turn: "Turn", new_lines: list[str], scene: Optional[dict], query: str, max_new: int) -> bool:
+        """Routes the turn once. True when a tool ran (its call and result are on the timeline). Any failure only
+        costs the tool: the spoken reply goes ahead without it."""
+        with self._lock:
+            upto = self._seq
+        t0 = time.monotonic()
+        try:
+            messages, safe_max = self._prompt(upto, new_lines, None, scene, query, max_new, scope=turn.scope)
+            result = self.gateway.route_tool(messages, safe_max) or {}
+        except Cancelled:
+            raise
+        except Exception as e:
+            turn.meta["tool_step"] = {"error": f"{type(e).__name__}: {e}"[:300], "seconds": round(time.monotonic() - t0, 2)}
+            print(f"[conversation] WARN {self.session_id}: tool routing failed, replying without a tool: {e}", flush=True)
+            return False
+        fn = result.get("function_name")
+        called = bool(result.get("called") and fn and fn != "none")
+        turn.meta["tool_step"] = {"called": called, "function": fn if called else None,
+                                  "seconds": round(time.monotonic() - t0, 2)}
+        if called:
+            self._record_tool(fn, result.get("arguments") or {}, result.get("result"), result.get("status", "success"),
+                              turn.turn_id)
+        return called
+
     def submit_tool_request(self, text: str, speaker: str = "", options: Optional[dict] = None) -> dict:
         """The existing tool router, with this session's history. Records UTTERANCE, TOOL_CALL, TOOL_RESULT, REPLY."""
         options = dict(options or {})
@@ -572,17 +624,8 @@ class ConversationSession:
             entries = [utt]
             fn = result.get("function_name")
             if result.get("called") and fn:
-                args = result.get("arguments") or {}
-                entries.append(self._append(TimelineEntry(
-                    session_id=self.session_id, kind=EntryKind.TOOL_CALL, modality=Modality.TOOL,
-                    actor=f"tool:{fn}", text=f"Executed `{fn}({json.dumps(args, default=str)})`.",
-                    turn_id=turn_id, meta={"function": fn, "arguments": args, **self._made_by()})))
-                body = result.get("result")
-                body = body if isinstance(body, str) else json.dumps(body, default=str)
-                entries.append(self._append(TimelineEntry(
-                    session_id=self.session_id, kind=EntryKind.TOOL_RESULT, modality=Modality.TOOL,
-                    actor=f"tool:{fn}", text=body[:4000], turn_id=turn_id,
-                    meta={"function": fn, "status": result.get("status", "success"), "truncated": len(body) > 4000})))
+                entries += self._record_tool(fn, result.get("arguments") or {}, result.get("result"),
+                                             result.get("status", "success"), turn_id)
             response = without_event_lines(str(result.get("response") or "")).strip()
             entries.append(self._append(TimelineEntry(
                 session_id=self.session_id, kind=EntryKind.REPLY, modality=Modality.TEXT,
