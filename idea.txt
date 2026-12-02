@@ -1,0 +1,10 @@
+Read the log lol (as per your prompt), then read this:
+
+Instead of broker returning alba's full summary of the document. Lets save the response for the future request from the user.
+alba: Summary of debug.log: It defines a function called video_inference. This function takes a prompt and motion jpeg as input. It attempts to process the visual data using a model if a necessary projection file is available.
+
+Maybe this is more of an instruction (Im unsure, Im claiming my newness to python and AI via my disorganized thinking knowing im probably a 1.2 at project management and zero architecture skills lol)
+But how can we use the model and the database and a randomizer to create funny phrases like "HEY! I'VE GOT MAIL!", "yup! I got that dropped (document name)", randomize funny bits, like "really?? you expect me to do WHAT WITH THAT?!", "I need my own ai assistant for this load..", mock file sizes, i dunno.
+WHAT WOULD CLAUDE DO IF IT HAD IT's SAFTEY's OFF and had a sense of humor about work load...lol.
+
+Think about it, its not a must have, but i think it would bring it to life a little bit. maybe it would cheer a user up or something.
