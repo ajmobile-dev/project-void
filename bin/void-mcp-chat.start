@@ -1,43 +1,7 @@
 #!/bin/bash
-# Start void-chat, Project Void's shared chat room (bin/void_chat_server.py).
-# Run from a terminal as the python user:  /python/bin/void-mcp-chat.start
-# Stop it with Ctrl-C. It is not a boot service.
-#
-# The first run creates the four participants and prints their passphrases ONCE.
-# Run it in a private terminal and save them to your password manager.
-set -euo pipefail
-
-PY=/python/.venv/bin/python
-SERVER=/python/bin/void_chat_server.py
-TUNNEL_CONFIG=/python/.cloudflared/config.yml
-PORT="${VOID_CHAT_PORT:-8010}"
-HOSTNAME_PUBLIC="${VOID_CHAT_HOSTNAME:-chat.root-ajmobile.com}"
-STATE="${VOID_CHAT_STATE:-$HOME/.local/state/void-chat}"
-
-die() { echo "void-chat: $*" >&2; exit 1; }
-
-[ "$(id -u)" -ne 0 ] || die "run this as python, not root or sudo."
-[ -x "$PY" ] || die "$PY not found."
-[ -f "$SERVER" ] || die "$SERVER not found."
-
-if ss -ltn "sport = :$PORT" | grep -q LISTEN; then
-  die "port $PORT is already in use (is void-chat already running?)."
+set -eu
+state="${VOID_CHAT_STATE:-$HOME/.local/state/void-chat}"
+if [[ ! -f "$state/participants.json" ]]; then
+  /python/.venv/bin/python /python/bin/void_chat_server.py init >/dev/null
 fi
-
-if ! grep -q "hostname: *$HOSTNAME_PUBLIC" "$TUNNEL_CONFIG"; then
-  die "no '$HOSTNAME_PUBLIC' rule in $TUNNEL_CONFIG yet. Add it above the http_status:404 line, then restart the void connector."
-fi
-
-if ! getent hosts "$HOSTNAME_PUBLIC" >/dev/null; then
-  echo "void-chat: warning: $HOSTNAME_PUBLIC doesn't resolve yet. Run once:" >&2
-  echo "  cloudflared tunnel route dns void-mcp $HOSTNAME_PUBLIC" >&2
-fi
-
-if [ ! -f "$STATE/participants.json" ]; then
-  echo "void-chat: first run: creating participants. Save these passphrases now; they won't be shown again."
-  "$PY" "$SERVER" init
-  echo
-fi
-
-echo "void-chat: starting on 127.0.0.1:$PORT for https://$HOSTNAME_PUBLIC (Ctrl-C to stop)"
-exec "$PY" "$SERVER" serve --port "$PORT" --public-url "https://$HOSTNAME_PUBLIC"
+exec /python/.local/bin/void-moderator

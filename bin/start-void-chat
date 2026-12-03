@@ -1,3 +1,2 @@
 #!/bin/bash
-set -e
-exec /python/.venv/bin/python /python/bin/void_chat_server.py serve --port 8010 --public-url https://chat.root-ajmobile.com
+exec /python/bin/void-mcp-chat.start "$@"

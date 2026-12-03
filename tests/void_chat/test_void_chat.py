@@ -556,8 +556,125 @@ def test_api_events_stream_and_resume(live):
     assert again[0]["data"]["message"]["text"] == "second"
 
 
-def test_ui_route_without_ui(live):
+def test_ui_route_serves_dashboard(live):
     base, _ = live
     r = httpx.get(base + "/ui/")
-    assert r.status_code == 404
+    assert r.status_code == 200
+    assert "Moderator" in r.text
+    assert httpx.get(base + "/ui/app.js").status_code == 200
     assert httpx.get(base + "/ui/../bin/void_chat_server.py").status_code == 404
+
+
+# --- dynamic participants ---------------------------------------------------------------
+
+def test_display_name_rules(vc, room):
+    parts = room.participants
+    parts.add("grok", "ElonMusksAlterEgoGROK", "ai")                     # 21 chars: fine
+    assert parts.get("grok").name == "ElonMusksAlterEgoGROK"
+    for bad in ("x" * 33, "   ", "Ev​il", "Bad‮Name", "--"):
+        with pytest.raises(ValueError):
+            parts.add("other", bad, "ai")
+    for lookalike in ("ANDY", "Sams0n", "Sam son", "Gіdeon", "J3rry"):  # case, digit, space, Cyrillic і, digit
+        with pytest.raises(ValueError, match="too close"):
+            parts.add("imposter", lookalike, "ai")
+    assert parts.add("tidy", "  Tidy   Name ", "ai") and parts.get("tidy").name == "Tidy Name"
+
+
+def test_rename_keeps_history_and_publishes_events(vc, room):
+    old = room.post("jerry", "before the rename")
+    start = room.last_seq
+    room.participants.rename("jerry", "Jerry Prime")
+    room.participants.add("grok", "ElonMusksAlterEgoGROK", "ai")
+    room.participants.remove("gideon")
+    room.check_roster()
+    evs = [e for e in room.events_after(start)[0] if e["type"].startswith("participant.") and e["type"] != "participant.presence"]
+    kinds = {e["type"]: e["data"] for e in evs}
+    assert kinds["participant.updated"]["participant"]["name"] == "Jerry Prime"
+    assert kinds["participant.updated"]["previous"]["name"] == "Jerry"
+    assert kinds["participant.joined"]["participant"]["id"] == "grok"
+    assert kinds["participant.left"]["participant"]["id"] == "gideon"
+    new = room.post("jerry", "after the rename")
+    names = [m["name"] for m in room.read()["messages"]]
+    assert names == ["Jerry", "Jerry Prime"] and old["name"] == "Jerry" and new["name"] == "Jerry Prime"
+    with pytest.raises(ValueError, match="too close"):
+        room.participants.rename("samson", "andy")
+    import psycopg
+    with psycopg.connect(room.store.dsn) as c:                         # mirrored into the record
+        rows = dict(c.execute("SELECT id, name || ':' || active FROM chat.participants").fetchall())
+    assert rows["jerry"] == "Jerry Prime:true" and rows["grok"] == "ElonMusksAlterEgoGROK:true"
+    assert rows["gideon"] == "Gideon:false"
+
+
+def test_api_moderation_log_and_cookie_session(live):
+    base, pw = live
+    with httpx.Client(base_url=base) as web:
+        r = web.post("/api/v1/session", json={"passphrase": pw["andy"], "cookie": True})
+        assert r.status_code == 201 and "token" not in r.json() and "vc_session" in r.cookies
+        h = {"X-Void-Chat": "1"}
+        mid = web.post("/api/v1/messages", json={"text": "log me"}, headers=h).json()["id"]
+        web.post(f"/api/v1/messages/{mid}/hide", json={"reason": "test hide"}, headers=h)
+        web.post("/api/v1/participants/jerry/mute", json={"minutes": 3}, headers=h)
+        web.put("/api/v1/floor", json={"holder": "gideon"}, headers=h)
+        log_ = web.get("/api/v1/moderation").json()
+        assert [e["action"] for e in log_["entries"]] == ["hide", "mute", "floor"]
+        first = log_["entries"][0]
+        assert first["by"] == "andy" and first["by_name"] == "Andy" and first["reason"] == "test hide"
+        assert log_["entries"][1]["participant_name"] == "Jerry" and log_["entries"][1]["until"]
+        rest = web.get(f"/api/v1/moderation?after_id={first['id']}").json()["entries"]
+        assert [e["action"] for e in rest] == ["mute", "floor"]
+        assert web.delete("/api/v1/session").status_code == 204
+        assert web.get("/api/v1/room").status_code == 401
+
+
+def test_live_roster_events_over_sse(live, tmp_path):
+    base, pw = live
+    h = {"Authorization": "Bearer " + api_login(base, pw["andy"]).json()["token"]}
+    start = httpx.get(base + "/api/v1/room", headers=h).json()["last_event_seq"]
+    subprocess.run([PY, str(SERVER), "add", "grok", "--name", "ElonMusksAlterEgoGROK"],
+                   env=dict(os.environ, VOID_CHAT_STATE=str(tmp_path / "live")), stdout=subprocess.DEVNULL, check=True)
+    with httpx.stream("GET", f"{base}/api/v1/events", headers={**h, "Last-Event-ID": str(start)}, timeout=10) as r:
+        for line in r.iter_lines():
+            if line.startswith("data: ") and json.loads(line[6:])["type"] == "participant.joined":
+                ev = json.loads(line[6:])
+                break
+    assert ev["data"]["participant"] == {"id": "grok", "name": "ElonMusksAlterEgoGROK", "role": "ai",
+                                         "presence": {"status": "offline", "last_seen": None}}
+    names = {p["id"]: p["name"] for p in httpx.get(base + "/api/v1/room", headers=h).json()["participants"]}
+    assert names["grok"] == "ElonMusksAlterEgoGROK"
+
+
+# --- UI engine (bin/void_chat_ui/engine) -----------------------------------------------------------
+
+def test_ui_serves_engine_with_strict_csp(live):
+    base, _ = live
+    r = httpx.get(base + "/ui/engine/index.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    csp = r.headers["content-security-policy"]
+    assert "default-src 'self'" in csp and "script-src 'self'" in csp and "object-src 'none'" in csp
+
+
+def test_ui_engine(live, tmp_path):
+    import shutil as _sh
+    node = _sh.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    base, pw = live
+    env = dict(os.environ, VC_BASE=base, VC_PASS_ANDY=pw["andy"], VC_STATE=str(tmp_path / "live"),
+               VC_PY=PY, VC_SERVER=str(SERVER))
+    r = subprocess.run([node, "--test", "--test-timeout=40000", "--test-reporter=spec", str(ROOT / "tests" / "void_chat" / "engine.test.mjs")],
+                       env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux peer credentials required")
+def test_desktop_can_reuse_local_chat_without_public_sign_in(live, tmp_path):
+    base, _ = live
+    port = base.rsplit(":", 1)[1]
+    env = dict(os.environ, VOID_CHAT_STATE=str(tmp_path / "live"), VOID_CHAT_PORT=port)
+    assert httpx.get(base + "/api/v1/session").status_code == 401
+    token = subprocess.check_output([PY, str(SERVER.with_name("void_chat_desktop.py"))],
+                                    env=env, text=True, timeout=5).strip()
+    response = httpx.get(base + "/api/v1/session", cookies={"vc_session": token})
+    assert response.status_code == 200
+    assert response.json()["participant"]["id"] == "andy"
+    assert httpx.get(base + "/api/v1/session", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 401

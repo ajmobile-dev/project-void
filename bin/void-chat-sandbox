@@ -1,0 +1,59 @@
+#!/bin/bash
+# A throwaway void-chat for UI development: its own temporary PostgreSQL and participants, on 127.0.0.1 only.
+# Nothing touches zeus or the real room (whose record is permanent). Everything is deleted when you press Ctrl-C.
+#
+#   /python/bin/void-chat-sandbox            # then open http://127.0.0.1:8099/ui/
+#
+# Prints sandbox-only passphrases for andy, jerry, gideon and samson. Sign in to the UI as andy.
+# Author: Samson (Claude).
+set -euo pipefail
+
+PORT="${VOID_CHAT_SANDBOX_PORT:-8099}"
+PY=/python/.venv/bin/python
+SERVER=/python/bin/void_chat_server.py
+
+for tool in initdb pg_ctl createdb; do
+  command -v "$tool" >/dev/null || { echo "void-chat-sandbox: $tool not found (PostgreSQL server tools)" >&2; exit 1; }
+done
+if ss -ltn "sport = :$PORT" | grep -q LISTEN; then
+  echo "void-chat-sandbox: port $PORT is busy (set VOID_CHAT_SANDBOX_PORT)" >&2; exit 1
+fi
+
+DIR=$(mktemp -d /tmp/void-chat-sandbox.XXXXXX)
+CLEANED=0
+cleanup() {
+  set +e
+  [ "$CLEANED" = 1 ] && return
+  CLEANED=1
+  [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+  pg_ctl -D "$DIR/pg" -m immediate stop >/dev/null 2>&1 || true
+  rm -rf "$DIR"
+  echo "void-chat-sandbox: stopped and deleted"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 0' INT TERM
+
+mkdir -p "$DIR/sock"
+initdb -D "$DIR/pg" -U void -A trust -E UTF8 --no-instructions >/dev/null
+PGPORT=$(( 20000 + RANDOM % 20000 ))
+pg_ctl -D "$DIR/pg" -o "-c listen_addresses='' -c unix_socket_directories=$DIR/sock -p $PGPORT" -l "$DIR/pg.log" -w start >/dev/null
+createdb -h "$DIR/sock" -p "$PGPORT" -U void void
+
+export VOID_CHAT_STATE="$DIR/state"
+export VOID_CHAT_DSN="host=$DIR/sock port=$PGPORT user=void dbname=void"
+echo "Sandbox passphrases (this sandbox only):"
+"$PY" "$SERVER" init | sed 1d
+"$PY" "$SERVER" migrate >/dev/null
+echo
+echo "UI:  http://127.0.0.1:$PORT/ui/     (sign in as andy)"
+echo "Add a participant while it runs:  VOID_CHAT_STATE=$VOID_CHAT_STATE $PY $SERVER add grok --name \"ElonMusksAlterEgoGROK\""
+echo "Test a server restart (the UI should reconnect and catch up):  pkill -f 'void_chat_server.py serve --port $PORT'"
+echo "Ctrl-C stops the sandbox and deletes everything."
+# The database survives server restarts; only Ctrl-C ends the sandbox.
+while true; do
+  "$PY" "$SERVER" serve --port "$PORT" --dev-identity samson &
+  SERVER_PID=$!
+  wait "$SERVER_PID" || true
+  echo "void-chat-sandbox: server stopped; restarting in 2 s (Ctrl-C to quit)"
+  sleep 2
+done
