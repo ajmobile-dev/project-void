@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 import numpy as np
 import vulkan as vk
@@ -252,7 +253,9 @@ class MeshyModelRenderer:
         self._ready = False
         self._size = None
         self._resources = []          # (destroy_fn, handle) in creation order
-        self._unknown_morphs = set()  # pose morph names the GLB lacks (each logged once)
+        self._unknown_morphs = set()
+        self._t0 = time.monotonic()
+        self.wire_supported = False  # pose morph names the GLB lacks (each logged once)
         self._target = []             # per-size render target resources
         self.device = None
         self.instance = None
@@ -271,10 +274,11 @@ class MeshyModelRenderer:
 
     # ------------------------------------------------------------------ public
 
-    def render(self, width: int, height: int, pose=None):
+    def render(self, width: int, height: int, pose=None, mode: str = "textured"):
         """Render a premultiplied QImage. Without a pose, renders only when the size changed (else None).
 
         pose: {"bones": {name: (pitch, yaw, roll)}, "morphs": {name: weight}, "yaw": rad, "pitch": rad}
+        mode: "textured" (PBR) or "wire" (bright blue wireframe, hidden lines removed)
         """
         if self.failed or width < 8 or height < 8:
             return None
@@ -300,7 +304,9 @@ class MeshyModelRenderer:
         try:
             if self._size != (width, height):
                 self._create_target(width, height)
-            return self._draw(pose or {})
+            if mode == "wire" and not self.wire_supported:
+                mode = "textured"
+            return self._draw(pose or {}, mode)
         except Exception as exc:
             self.failed = True
             _log(f"ERROR: Vulkan render failed: {exc!r}")
@@ -347,7 +353,13 @@ class MeshyModelRenderer:
         self.mem_props = vk.vkGetPhysicalDeviceMemoryProperties(self.gpu)
 
         qinfo = vk.VkDeviceQueueCreateInfo(queueFamilyIndex=qfam, queueCount=1, pQueuePriorities=[1.0])
-        self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(queueCreateInfoCount=1, pQueueCreateInfos=[qinfo]), None)
+        feats = vk.vkGetPhysicalDeviceFeatures(self.gpu)
+        self.wire_supported = bool(feats.fillModeNonSolid)
+        if not self.wire_supported:
+            _log("WARNING: GPU lacks fillModeNonSolid; wireframe mode unavailable")
+        enabled = vk.VkPhysicalDeviceFeatures(fillModeNonSolid=vk.VK_TRUE if self.wire_supported else vk.VK_FALSE)
+        self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(
+            queueCreateInfoCount=1, pQueueCreateInfos=[qinfo], pEnabledFeatures=enabled), None)
         self.queue = vk.vkGetDeviceQueue(self.device, qfam, 0)
         d = self.device
         self.pool = self._keep(vk.vkDestroyCommandPool, vk.vkCreateCommandPool(d, vk.VkCommandPoolCreateInfo(
@@ -406,6 +418,14 @@ class MeshyModelRenderer:
         self.pipe_layout = self._keep(vk.vkDestroyPipelineLayout, vk.vkCreatePipelineLayout(
             d, vk.VkPipelineLayoutCreateInfo(setLayoutCount=1, pSetLayouts=[self.set_layout]), None))
         self.pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline())
+        if self.wire_supported:
+            # Wireframe: pre-pass (depth pushed slightly back, eyes filled solid blue), then lines
+            # that pass where visible.
+            self.depth_pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline(
+                frag_name="meshy_wire_fill.frag", depth_bias=(1.5, 1.5)))
+            self.wire_pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline(
+                frag_name="meshy_wire.frag", polygon=vk.VK_POLYGON_MODE_LINE, depth_write=False,
+                compare=vk.VK_COMPARE_OP_LESS_OR_EQUAL))
 
     def _memory_type(self, bits, props):
         for i in range(self.mem_props.memoryTypeCount):
@@ -538,9 +558,10 @@ class MeshyModelRenderer:
         code = open(spv, "rb").read()
         return vk.vkCreateShaderModule(self.device, vk.VkShaderModuleCreateInfo(codeSize=len(code), pCode=code), None)
 
-    def _make_pipeline(self):
+    def _make_pipeline(self, frag_name="meshy_model.frag", polygon=vk.VK_POLYGON_MODE_FILL, color_write=0xF,
+                       depth_write=True, compare=vk.VK_COMPARE_OP_LESS, depth_bias=None):
         d = self.device
-        vert, frag = self._shader("meshy_model.vert"), self._shader("meshy_model.frag")
+        vert, frag = self._shader("meshy_model.vert"), self._shader(frag_name)
         stages = [vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_VERTEX_BIT, module=vert, pName="main"),
                   vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT, module=frag, pName="main")]
         attrs = [vk.VkVertexInputAttributeDescription(location=loc, binding=0, format=fmt, offset=off) for loc, fmt, off in (
@@ -555,13 +576,17 @@ class MeshyModelRenderer:
             pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
             pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1),
             pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(
-                polygonMode=vk.VK_POLYGON_MODE_FILL, cullMode=vk.VK_CULL_MODE_NONE,
-                frontFace=vk.VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth=1.0),
+                polygonMode=polygon, cullMode=vk.VK_CULL_MODE_NONE,
+                frontFace=vk.VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth=1.0,
+                depthBiasEnable=vk.VK_TRUE if depth_bias else vk.VK_FALSE,
+                depthBiasConstantFactor=depth_bias[0] if depth_bias else 0.0,
+                depthBiasSlopeFactor=depth_bias[1] if depth_bias else 0.0, depthBiasClamp=0.0),
             pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=vk.VK_SAMPLE_COUNT_1_BIT),
             pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(
-                depthTestEnable=vk.VK_TRUE, depthWriteEnable=vk.VK_TRUE, depthCompareOp=vk.VK_COMPARE_OP_LESS),
+                depthTestEnable=vk.VK_TRUE, depthWriteEnable=vk.VK_TRUE if depth_write else vk.VK_FALSE,
+                depthCompareOp=compare),
             pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(attachmentCount=1, pAttachments=[
-                vk.VkPipelineColorBlendAttachmentState(blendEnable=vk.VK_FALSE, colorWriteMask=0xF)]),
+                vk.VkPipelineColorBlendAttachmentState(blendEnable=vk.VK_FALSE, colorWriteMask=color_write)]),
             pDynamicState=vk.VkPipelineDynamicStateCreateInfo(dynamicStateCount=2, pDynamicStates=[
                 vk.VK_DYNAMIC_STATE_VIEWPORT, vk.VK_DYNAMIC_STATE_SCISSOR]),
             layout=self.pipe_layout, renderPass=self.render_pass, subpass=0)
@@ -629,7 +654,8 @@ class MeshyModelRenderer:
         blob += np.array([*eye, 1.0], np.float32).tobytes()
         blob += np.array(m.base_color_factor, np.float32).tobytes()
         blob += np.array([*m.emissive_factor, 0.0], np.float32).tobytes()
-        blob += np.array([m.metallic_factor, m.roughness_factor, m.normal_scale, 0.0], np.float32).tobytes()
+        anim_t = (time.monotonic() - self._t0) % 1000.0          # mrn.w: animation clock (wireframe data flow)
+        blob += np.array([m.metallic_factor, m.roughness_factor, m.normal_scale, anim_t], np.float32).tobytes()
         morphs = pose.get("morphs", {})
         for name in morphs:
             if name not in m.target_names and name not in self._unknown_morphs:
@@ -643,7 +669,7 @@ class MeshyModelRenderer:
         vk.ffi.memmove(ptr, blob, UBO_SIZE)
         vk.vkUnmapMemory(self.device, self.umem)
 
-    def _draw(self, pose) -> QImage:
+    def _draw(self, pose, mode="textured") -> QImage:
         w, h = self._size
         self._write_ubo(w, h, pose)
         cmd = self.cmd
@@ -654,13 +680,17 @@ class MeshyModelRenderer:
             renderPass=self.render_pass, framebuffer=self._fb,
             renderArea=vk.VkRect2D(offset=vk.VkOffset2D(x=0, y=0), extent=vk.VkExtent2D(width=w, height=h)),
             clearValueCount=2, pClearValues=clears), vk.VK_SUBPASS_CONTENTS_INLINE)
-        vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline)
+        vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS,
+                             self.depth_pipeline if mode == "wire" else self.pipeline)
         vk.vkCmdSetViewport(cmd, 0, 1, [vk.VkViewport(x=0, y=0, width=w, height=h, minDepth=0.0, maxDepth=1.0)])
         vk.vkCmdSetScissor(cmd, 0, 1, [vk.VkRect2D(offset=vk.VkOffset2D(x=0, y=0), extent=vk.VkExtent2D(width=w, height=h))])
         vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipe_layout, 0, 1, [self.dset], 0, None)
         vk.vkCmdBindVertexBuffers(cmd, 0, 1, [self.vbuf], [0])
         vk.vkCmdBindIndexBuffer(cmd, self.ibuf, 0, self._model.index_type)
         vk.vkCmdDrawIndexed(cmd, self._model.index_count, 1, 0, 0, 0)
+        if mode == "wire":
+            vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.wire_pipeline)
+            vk.vkCmdDrawIndexed(cmd, self._model.index_count, 1, 0, 0, 0)
         vk.vkCmdEndRenderPass(cmd)
         vk.vkCmdCopyImageToBuffer(cmd, self._color, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self._rbuf, 1, [vk.VkBufferImageCopy(
             bufferOffset=0, bufferRowLength=0, bufferImageHeight=0,

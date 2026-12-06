@@ -71,6 +71,8 @@ MESHY_FRAME_MS = 33       # 16 ms (60 fps) measured 37-47 fps on the Quadro M600
 IDLE_CHECK_S = 2.0        # after a voice ends, jawOpen is watched this long (must stay 0)
 REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 band)
 REPLAY_BTN_MARGIN = 14
+WIRE_FADE_S = 0.40        # textured <-> wireframe cross-dissolve
+TOGGLE_SLIDE_S = 0.15     # knob slide of the wireframe switch
 CAPTION_HEIGHT = 34       # caption strip between the model and the replay button
 CAPTION_HOLD_S = 1.5      # keep the last line on screen after the voice ends
 CAPTION_PAUSE_S = 0.3     # a gap this long between words starts a new caption phrase
@@ -1870,6 +1872,12 @@ class OverlayWindow(QWidget):
         self._caption_idx = None
         self._replay_hover = False
         self._replay_pressed = False
+        self._wire_on = False          # switch state (target)
+        self._wire_mix = 0.0           # 0 textured .. 1 wireframe (cross-dissolve position)
+        self._knob = 0.0               # switch knob position 0..1
+        self._wire_image = None
+        self._toggle_hover = False
+        self._anim_last = None
         self.animator = None
         try:
             from meshy_animation import MeshyAnimator
@@ -1976,6 +1984,59 @@ class OverlayWindow(QWidget):
             x += fm_cur.horizontalAdvance(word) + space
         p.restore()
 
+    def _wire_toggle_available(self) -> bool:
+        return self.meshy is not None and not self.meshy.failed and self.meshy.wire_supported
+
+    def _wire_toggle_rect(self) -> QRect:
+        """Web-style switch in the upper right corner of Column 3."""
+        col = self._model_column_rect()
+        s = self._mid_scale()
+        w, h, margin = int(round(40 * s)), int(round(22 * s)), int(round(14 * s))
+        return QRect(col.right() - margin - w + 1, col.y() + margin, w, h)
+
+    def _wire_label_font(self) -> QFont:
+        font = QFont("Noto Sans")
+        font.setPixelSize(max(11, int(round(13 * self._mid_scale()))))
+        font.setWeight(QFont.Weight.Light)
+        return font
+
+    def _wire_toggle_hit(self) -> QRect:
+        """Clickable area: the switch plus its label."""
+        r = self._wire_toggle_rect()
+        label_w = QFontMetrics(self._wire_label_font()).horizontalAdvance("Wireframe")
+        return r.adjusted(-label_w - 10, -4, 4, 4)
+
+    def _set_wireframe(self, on: bool) -> None:
+        self._wire_on = on
+        self._anim_last = __import__("time").monotonic()
+        self.update(self._wire_toggle_hit())
+
+    def _draw_wire_toggle(self, p: QPainter) -> None:
+        if not self._wire_toggle_available():
+            return
+        r = QRectF(self._wire_toggle_rect())
+        k = self._knob * self._knob * (3 - 2 * self._knob)            # eased knob position
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        off, on = QColor(255, 255, 255, 40), QColor(56, 184, 255, 235)
+        track = QColor(int(off.red() + (on.red() - off.red()) * k), int(off.green() + (on.green() - off.green()) * k),
+                       int(off.blue() + (on.blue() - off.blue()) * k), int(off.alpha() + (on.alpha() - off.alpha()) * k))
+        p.setPen(QPen(QColor(255, 255, 255, 150 if self._toggle_hover else 110), 1.0))
+        p.setBrush(track)
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 255))
+        p.drawEllipse(QRectF(r.x() + 3 + k * (r.width() - d - 6), r.y() + 3, d, d))
+        font = self._wire_label_font()
+        p.setFont(font)
+        p.setPen(QColor(255, 255, 255, 235 if self._toggle_hover else 200))
+        label_w = QFontMetrics(font).horizontalAdvance("Wireframe")
+        p.drawText(QRectF(r.x() - label_w - 8, r.y(), label_w, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "Wireframe")
+        p.restore()
+
     def _replay_voice(self) -> None:
         if self._last_voice is None:
             print("[voice] replay: nothing has been spoken yet", file=sys.stderr, flush=True)
@@ -2028,10 +2089,29 @@ class OverlayWindow(QWidget):
         rect = self._model_render_rect()
         dpr = self.devicePixelRatioF()
         pose = self.animator.pose()
-        frame = self.meshy.render(int(rect.width() * dpr), int(rect.height() * dpr), pose)
+        now = __import__("time").monotonic()
+        if self._anim_last is not None:
+            dt = min(0.1, now - self._anim_last)
+            goal = 1.0 if self._wire_on else 0.0
+            step_mix, step_knob = dt / WIRE_FADE_S, dt / TOGGLE_SLIDE_S
+            self._wire_mix += max(-step_mix, min(step_mix, goal - self._wire_mix))
+            self._knob += max(-step_knob, min(step_knob, goal - self._knob))
+            self._anim_last = None if (self._wire_mix == goal and self._knob == goal) else now
+            self.update(self._wire_toggle_hit())
+        size = (int(rect.width() * dpr), int(rect.height() * dpr))
+        frame = None
+        if self._wire_mix < 1.0:                                   # textured view needed
+            frame = self.meshy.render(*size, pose)
+            if frame is not None:
+                frame.setDevicePixelRatio(dpr)
+                self._meshy_image = frame
+        if self._wire_mix > 0.0:                                   # wireframe view needed
+            wire = self.meshy.render(*size, pose, mode="wire")
+            if wire is not None:
+                wire.setDevicePixelRatio(dpr)
+                self._wire_image = wire
+                frame = frame or wire
         if frame is not None:
-            frame.setDevicePixelRatio(dpr)
-            self._meshy_image = frame
             self.update(rect)
         if self._caption_job is not None and self._caption_job.done:
             job, self._caption_job = self._caption_job, None
@@ -2380,6 +2460,13 @@ class OverlayWindow(QWidget):
             self._drag_pos = pos
             self.animator.drag(delta.x(), delta.y())
             return
+        over_toggle = self._wire_toggle_available() and self._wire_toggle_hit().contains(pos)
+        if over_toggle != self._toggle_hover:
+            self._toggle_hover = over_toggle
+            self.setCursor(Qt.CursorShape.PointingHandCursor if over_toggle else Qt.CursorShape.ArrowCursor)
+            self.update(self._wire_toggle_hit())
+        if over_toggle:
+            return
         over_replay = self._replay_button_rect().contains(pos)
         if over_replay != self._replay_hover:
             self._replay_hover = over_replay
@@ -2431,6 +2518,8 @@ class OverlayWindow(QWidget):
         )
         if tab is not None and tab != self.active_tab:
             self._switch_tab(tab)
+        elif tab is None and self._wire_toggle_available() and self._wire_toggle_hit().contains(pos):
+            self._set_wireframe(not self._wire_on)
         elif tab is None and self._replay_button_rect().contains(pos):
             self._replay_pressed = True
             self.update(self._replay_button_rect())
@@ -2529,12 +2618,20 @@ class OverlayWindow(QWidget):
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             p.save()
             p.setClipRect(model_rect)
-            p.drawImage(model_rect.topLeft(), self._meshy_image)
+            e = self._wire_mix * self._wire_mix * (3 - 2 * self._wire_mix)   # eased cross-dissolve
+            if e < 1.0:
+                p.setOpacity(1.0 - e)
+                p.drawImage(model_rect.topLeft(), self._meshy_image)
+            if e > 0.0 and self._wire_image is not None:
+                p.setOpacity(e)
+                p.drawImage(model_rect.topLeft(), self._wire_image)
+            p.setOpacity(1.0)
             p.restore()
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if self.meshy is not None and not self.meshy.failed:
             self._draw_captions(p)
             self._draw_replay_button(p)
+            self._draw_wire_toggle(p)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
 
         # 3. Scaled static vertical tabs (selected 100%, unselected 75% exact alpha)
@@ -2646,6 +2743,8 @@ def main() -> None:
             voice = fh.read()
     win.exit_after_speech = "--exit-after-speech" in args
     win.lipsync_debug = "--lipsync-debug" in args
+    if "--wireframe" in args:                       # start with the switch on (cross-dissolves in)
+        QTimer.singleShot(1500, lambda: win._set_wireframe(True))
     text = args[args.index("--text") + 1] if "--text" in args else None
     if voice is not None:
         def start_voice():
