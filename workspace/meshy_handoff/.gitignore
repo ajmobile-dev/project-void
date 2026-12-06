@@ -1,0 +1,7 @@
+# Meshy source exports (OBJ alone is 222 MB) and rebuild intermediates stay local.
+Meshy_AI_cyborg_android_bust_20261206/
+rigged/textures/
+rigged/*.blend
+rigged/*.blend1
+rigged/emissive_preview.png
+rigged/poses/pose_*.png
