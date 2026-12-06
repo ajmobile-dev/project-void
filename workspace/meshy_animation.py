@@ -365,6 +365,8 @@ class MeshyAnimator:
         self.voice = None                  # VoicePlayer while speaking (optionally .solver)
         self.close = 0.0
         self.nod = 0.0
+        self.mouth = {}                    # speech lip shapes from the solver (Phase B recipes)
+        self.base_emote = {}               # Rule 3 baseline emotion weights (set_emote)
         self.jaw = 0.0
         self.blink = 0.0
         self._blink_start = None
@@ -377,6 +379,11 @@ class MeshyAnimator:
     def set_jaw(self, value) -> None:
         """Force jawOpen to value (0..1); None returns control to the voice/idle animation."""
         self._jaw_override = None if value is None else float(np.clip(value, 0.0, 1.0))
+
+    def set_emote(self, weights: dict) -> None:
+        """Baseline emotion as ARKit weights, e.g. {"mouthSmileLeft": 0.3, "mouthSmileRight": 0.3}.
+        Upper face passes through; lower face is attenuated by the active viseme's lock (Rule 3)."""
+        self.base_emote = {k: float(np.clip(v, 0.0, 1.0)) for k, v in (weights or {}).items()}
 
     def set_blink(self, value) -> None:
         """Force both eyelid shutters to value (0..1); None returns to automatic blinking."""
@@ -415,7 +422,9 @@ class MeshyAnimator:
             # Phoneme timeline (meshy_visemes): MBP seals, silence gate, filter and clamp happen there.
             at = self.voice.elapsed
             w = solver.weights(at, dt)
-            self.jaw, self.close = w["jawOpen"], w["mouthClose"]
+            self.jaw, self.close = w.pop("jawOpen"), w.pop("mouthClose")
+            self.mouth = w
+            lock = solver.lock
             stress = solver.stress_pulse(at)
         else:
             target_jaw = 0.0
@@ -426,6 +435,8 @@ class MeshyAnimator:
             tau = 0.025 if target_jaw > self.jaw else 0.060           # exp() filter (7.3)
             self.jaw += (target_jaw - self.jaw) * (1.0 - math.exp(-dt / tau))
             self.close = 0.0
+            self.mouth = {k: v * math.exp(-dt / 0.060) for k, v in self.mouth.items()}   # lip shapes relax
+            lock = 0.0
         if self.voice is not None and self.voice.finished:
             self.voice.stop()
             self.voice = None
@@ -439,10 +450,15 @@ class MeshyAnimator:
         yaw = 0.060 * math.sin(t * 0.43 + 1.1)
         roll = 0.025 * math.sin(t * 0.31 + 0.4)
         n, h = self.NECK_SHARE, 1.0 - self.NECK_SHARE
+        from meshy_visemes import blend_emote
+        speech = {"jawOpen": self.jaw, "mouthClose": self.close, **self.mouth}
+        morphs = blend_emote(self.base_emote, speech, lock)          # Rule 3 (4.3)
+        morphs["mouthClose"] = min(morphs.get("mouthClose", 0.0), morphs.get("jawOpen", 0.0))   # 7.1
+        for eye in ("eyeBlinkLeft", "eyeBlinkRight"):
+            morphs[eye] = max(self.blink, self.base_emote.get(eye, 0.0))
         return {
             "bones": {"Neck": (pitch * n, yaw * n, roll * n), "Head": (pitch * h, yaw * h, roll * h)},
-            "morphs": {"jawOpen": self.jaw, "mouthClose": self.close,
-                       "eyeBlinkLeft": self.blink, "eyeBlinkRight": self.blink},
+            "morphs": morphs,
             "yaw": self.yaw,
             "pitch": self.pitch,
         }

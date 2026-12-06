@@ -1,10 +1,10 @@
 # Meshy handoff: pulled, fixed, and rigged
 
-Source: https://www.meshy.ai/agent/shared/shr_a0fe5aae3e84ddf183a9a7ae (Meshy 3D Agent, "Real-Time TTS-Driven Android in Vulkan"). Pulled, fixed and rigged 2026-12-05/06 by Sandra.
+Source: https://www.meshy.ai/agent/shared/shr_a0fe5aae3e84ddf183a9a7ae (Meshy 3D Agent, "Real-Time TTS-Driven Android in Vulkan"). Pulled, fixed and rigged 2026-12-05/06 by Sandra. Lip-sync bug fixes (`/python/bug-fixes.md` Phases A and B) are implemented in `workspace/meshy_visemes.py`; Phase C results are in `workspace/lipsync_qa/results_phaseA.txt` and `results_phaseB.txt`; before/after pose sheets are `rigged/poses_phaseA/contact_sheet.png` and `rigged/poses/contact_sheet.png`.
 
 | Path | What it is |
 | :--- | :--- |
-| `rigged/cyborg_avatar_rigged.glb` | **The asset to load.** Skinned, 4 morph targets, emissive map |
+| `rigged/cyborg_avatar_rigged.glb` | **The asset to load.** Skinned, 16 morph targets, upper teeth, emissive map |
 | `rigged/cyborg_avatar_rigged.blend` | Same scene for hand editing in Blender (textures beside it) |
 | `rigged/poses/contact_sheet.png` | Renders of every pose, made from the re-imported GLB |
 | `avatar.vert`, `avatar.frag` | Shaders, **fixed** (see below) |
@@ -21,10 +21,10 @@ Source: https://www.meshy.ai/agent/shared/shr_a0fe5aae3e84ddf183a9a7ae (Meshy 3D
 
 | Item | Value |
 | :--- | :--- |
-| Geometry | 1 primitive, 16,541 vertices, 20,090 triangles, **16-bit indices** (`VK_INDEX_TYPE_UINT16`) |
+| Geometry | 1 primitive, 16,567 vertices, 20,114 triangles, **16-bit indices** (`VK_INDEX_TYPE_UINT16`) |
 | Attributes | `POSITION`, `NORMAL`, `TEXCOORD_0`, `JOINTS_0`, `WEIGHTS_0` (no tangents: the shader derives them) |
 | Skin joints (index order) | 0 `Chest_Anchor`, 1 `Neck`, 2 `Head`. Same order as `SkeletalState` |
-| Morph targets (GLB order) | 0 `jawOpen`, 1 `mouthClose`, 2 `eyeBlinkLeft`, 3 `eyeBlinkRight`. Position **and** normal deltas. Default weights 0 |
+| Morph targets (GLB order) | 0 `jawOpen`, 1 `mouthClose`, 2 `eyeBlinkLeft`, 3 `eyeBlinkRight`, then the Phase B shapes 4 `mouthFunnel`, 5 `mouthPucker`, 6–7 `mouthSmileLeft/Right`, 8–9 `mouthStretchLeft/Right`, 10 `mouthRollLower`, 11–12 `mouthUpperUpLeft/Right`, 13–14 `mouthPressLeft/Right`, 15 `mouthShrugLower`. Position **and** normal deltas. Default weights 0. 16 is the renderer's limit |
 | Material | Base color, metallic-roughness, normal, **emissive** (`emissiveFactor` 1,1,1), double-sided |
 | Axes | glTF standard: +Y up, face looks toward +Z, origin at the bust's centre |
 
@@ -37,7 +37,10 @@ What was done to Meshy's mesh (`tools/build_rigged_avatar.py`):
 * **Skin weights:** the chest and shoulders follow `Chest_Anchor`. The cables blend from `Chest_Anchor` through `Neck` to `Head`. The skull, face, ears and jaw follow `Head`.
 * **Emissive map:** made from the cyan pixels of the base color (`tools/make_emissive.py`). It lights the eyes, the ear rings and the neck accents.
 
-Size check for this GPU (Quadro M600M, 2 GB): 4 targets × 16,541 vertices × 32 B ≈ 2 MB of morph deltas.
+* **Phase B mouth shapes** (bug-fixes.md 6B): the 12 shapes above, built from smooth masks around the lip crease. Character left is +X. The original four targets are unchanged.
+* **Upper teeth and shaded cavity** (6B.8): an ivory upper-teeth strip 14 mm behind the lip seam, skinned to `Head` and never morphed, hidden while the lips are closed. The cavity runs from warm dark red at the lips to near-black at the back. Both use painted patches in an unused atlas corner.
+
+Size check for this GPU (Quadro M600M, 2 GB): 16 targets × 16,567 vertices × 32 B ≈ 8.5 MB of morph deltas.
 
 ### Loading it into the shaders
 
@@ -98,7 +101,8 @@ Size check for this GPU (Quadro M600M, 2 GB): 4 targets × 16,541 vertices × 32
 
 * The open mouth's outline is angular, because the remesh has only a few edges along the lips.
 * The character's right-eye blink leaves a small fold just below the eye.
-* Only 4 of the 52 ARKit shapes exist. Others (smile, frown, brows) need sculpting. The controller ignores shapes the GLB lacks.
+* 16 of the 52 ARKit shapes exist (all mouth shapes the lip-sync recipes use). Brows, cheeks and frowns would need sculpting; the renderer logs once and ignores names the GLB lacks.
+* Smile and stretch are subtle on this low-poly mouth: the lips have few edges to move.
 * The emissive map also lights the ear rings and neck accents, so a blink does not dim them (blinks are geometric, not a glow dimmer).
 * The blocky patches on the lips and cheeks come from Meshy's texture bake.
 * Blender here logs an OpenColorIO mismatch: system OpenColorIO 2.4.2 cannot read Blender 5.2's 2.5 config. Renders and texture saving worked, and the base color was checked (mean value ≈ 128 of 255, dark mouth patch present), but colour management may be off in other uses.

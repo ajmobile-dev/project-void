@@ -1,0 +1,24 @@
+===== QA0 scarlett.wav (Whisper only)
+[voice] audio clock: device buffer 250 ms subtracted, LIPSYNC_OFFSET_MS 0
+[voice] done: file /python/voice_samples/ready/scarlett.wav, WAV, played 16.60 s of 16.51 s, frames 519 (31.3 fps), jawOpen max 0.54, mean 0.10, open (>0.1) 43% of frames, mouthClose>jawOpen frames 0
+[visemes] MBP closed frames per phoneme (7 total, 0 under 2 frames): I'm/m@0.44=4 Pretty/p@3.96=4 meet/m@6.94=3 Um,/m@8.10=6 myself,/m@11.16=3 Samantha./m@15.19=3 Samantha./m@15.58=3
+[visemes] solver clamp events (mouthClose>jawOpen before clamp): 0
+[voice] idle 2 s after speech: jawOpen max 0.001 over 60 frames
+===== QA1 bilabials
+[voice] audio clock: device buffer 250 ms subtracted, LIPSYNC_OFFSET_MS 0
+[voice] done: file /python/workspace/lipsync_qa/qa1_bilabials.wav, WAV, played 3.42 s of 3.38 s, frames 103 (30.2 fps), jawOpen max 0.46, mean 0.13, open (>0.1) 59% of frames, mouthClose>jawOpen frames 0
+[visemes] MBP closed frames per phoneme (4 total, 0 under 2 frames): Pretty/p@0.00=11 meet/m@1.40=4 I'm/m@2.22=3 Samantha./m@2.39=3
+[visemes] solver clamp events (mouthClose>jawOpen before clamp): 0
+[voice] idle 2 s after speech: jawOpen max 0.001 over 63 frames
+===== QA2 rounding
+[voice] audio clock: device buffer 250 ms subtracted, LIPSYNC_OFFSET_MS 0
+[voice] done: file /python/workspace/lipsync_qa/qa2_rounding.wav, WAV, played 3.13 s of 3.09 s, frames 98 (31.4 fps), jawOpen max 0.53, mean 0.21, open (>0.1) 86% of frames, mouthClose>jawOpen frames 0
+[visemes] MBP closed frames per phoneme (1 total, 0 under 2 frames): about/b@1.75=7
+[visemes] solver clamp events (mouthClose>jawOpen before clamp): 0
+[voice] idle 2 s after speech: jawOpen max 0.007 over 63 frames
+===== QA3 nasal/FV (bytes)
+[voice] audio clock: device buffer 250 ms subtracted, LIPSYNC_OFFSET_MS 0
+[voice] done: bytes (172338 B), WAV, played 3.96 s of 3.91 s, frames 124 (31.3 fps), jawOpen max 0.47, mean 0.13, open (>0.1) 52% of frames, mouthClose>jawOpen frames 0
+[visemes] MBP closed frames per phoneme (2 total, 0 under 2 frames): Um.../m@0.19=5 myself./m@2.84=3
+[visemes] solver clamp events (mouthClose>jawOpen before clamp): 0
+[voice] idle 2 s after speech: jawOpen max 0.000 over 63 frames

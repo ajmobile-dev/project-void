@@ -89,6 +89,25 @@ cases = [
     ("11_turn", {}, (0, turn, 0), FULL, FRONT, 2.2),
     ("12_tilt", {}, (0, 0, tilt), FULL, FRONT, 2.2),
     ("13_nod+jawOpen", {"jawOpen": 1}, (nod, 0, 0), FULL, SIDE, 2.2),
+    # Phase B mouth shapes (bug-fixes.md 6B); on a GLB without them these render neutral.
+    ("14_mouthFunnel", {"mouthFunnel": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("15_mouthPucker", {"mouthPucker": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("16_mouthPucker_side", {"mouthPucker": 1}, (0, 0, 0), MOUTH, SIDE, 0.7),
+    ("17_mouthSmile_LR", {"mouthSmileLeft": 1, "mouthSmileRight": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("18_mouthStretch_LR", {"mouthStretchLeft": 1, "mouthStretchRight": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("19_mouthRollLower", {"mouthRollLower": 1}, (0, 0, 0), MOUTH, SIDE, 0.7),
+    ("20_mouthUpperUp_LR", {"mouthUpperUpLeft": 1, "mouthUpperUpRight": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("21_mouthPress_LR", {"mouthPressLeft": 1, "mouthPressRight": 1}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("22_mouthShrugLower", {"mouthShrugLower": 1}, (0, 0, 0), MOUTH, SIDE, 0.7),
+    ("23_viseme_AA_teeth", {"jawOpen": 0.52, "mouthStretchLeft": 0.15, "mouthStretchRight": 0.15,
+                            "mouthUpperUpLeft": 0.10, "mouthUpperUpRight": 0.10}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("24_viseme_OO", {"jawOpen": 0.18, "mouthPucker": 0.85, "mouthFunnel": 0.35}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("25_viseme_EE", {"jawOpen": 0.26, "mouthSmileLeft": 0.42, "mouthSmileRight": 0.42,
+                      "mouthStretchLeft": 0.45, "mouthStretchRight": 0.45}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("26_viseme_OH", {"jawOpen": 0.42, "mouthFunnel": 0.72, "mouthPucker": 0.30}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("27_viseme_FV", {"jawOpen": 0.10, "mouthRollLower": 0.45, "mouthShrugLower": 0.55,
+                      "mouthUpperUpLeft": 0.18, "mouthUpperUpRight": 0.18}, (0, 0, 0), MOUTH, FRONT, 0.6),
+    ("28_viseme_MBP", {"mouthPressLeft": 0.45, "mouthPressRight": 0.45, "mouthRollLower": 0.20}, (0, 0, 0), MOUTH, FRONT, 0.6),
 ]
 for name, shapes, rot, centre, direction, scale in cases:
     # SkeletalState split: Neck takes 40% of the head rotation, Head the other 60%.

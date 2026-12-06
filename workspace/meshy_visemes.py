@@ -5,9 +5,9 @@ Pipeline (no LLM in the loop, timeline known before playback):
   ->  14 visemes  ->  per-frame solver: silence gate, MBP seal (no-skip rule), stress/gain scaling,
       asymmetric exp() filter, mouthClose <= jawOpen clamp.
 
-Only the 4-target fallback column is used (the GLB has jawOpen, mouthClose, eyeBlinkLeft/Right).
-The full ARKit recipes are kept in VISEMES for Phase B; the renderer logs and ignores names the GLB
-does not have.
+FULL_RECIPES selects the Section 3 column: True (Phase B GLB with the 12 extra mouth shapes) uses the
+full ARKit recipes; False uses the 4-target fallback (jawOpen, mouthClose). The renderer logs and ignores
+names the GLB does not have. mouthClose <= jawOpen is enforced in both modes.
 """
 
 import math
@@ -58,7 +58,10 @@ VISEMES = {
 }
 VOWEL_VISEMES = {"UH", "AA", "EE", "OO", "OH", "ER"}
 ROUNDED_OR_SPREAD = {"OO", "OH", "ER", "SHCH", "EE"}       # lookahead targets (4.1)
-FULL_RECIPES = False           # Phase B switch: also emit the ARKit lip shapes
+FULL_RECIPES = True            # Phase B: full ARKit recipes (needs the 16-target GLB)
+# Section 3 full-recipe jawOpen per viseme (TH without tongueOut, 7.2); all still capped at JAW_CAP.
+FULL_JAW = {"SIL": 0.0, "MBP": 0.0, "FV": 0.10, "TH": 0.18, "TDNL": 0.14, "SZ": 0.08, "SHCH": 0.14,
+            "KGNG": 0.22, "ER": 0.22, "UH": 0.24, "AA": 0.52, "EE": 0.26, "OO": 0.18, "OH": 0.42}
 
 # IPA (espeak-ng, en-us) -> viseme. Multi-character symbols are matched first.
 # Diphthongs follow the split rule (3, 7.8): AY, AW, OW, OY.
@@ -203,6 +206,7 @@ class VisemeSolver:
         self.events = events
         self.spans = [(a - GATE_PAD_S, b + GATE_PAD_S) for a, b, _ in words]
         self.debug = debug
+        self.lock = 0.0                           # lock priority of the active viseme (Rule 3)
         self.state = {"jawOpen": 0.0, "mouthClose": 0.0}
         self.t_prev = None
         self.violations = 0                       # mouthClose > jawOpen before the final clamp
@@ -240,6 +244,8 @@ class VisemeSolver:
         if e is None or self._gated(t):
             return dict(VISEMES["SIL"][1]), True
         weights = dict(VISEMES[e.viseme][1])
+        if FULL_RECIPES:                                   # lip shapes carry the shaping; no mouthClose
+            weights = {"jawOpen": FULL_JAW[e.viseme], "mouthClose": 0.0}
         if e.viseme in VOWEL_VISEMES:
             stress = 1.15 if e.stress == 1 else (1.0 if e.stress == 2 else 0.85)
             gain = self._gain.get(i, 1.0)
@@ -270,11 +276,17 @@ class VisemeSolver:
         hit = [i for i in self.mbp_frames if self.events[i].start < t_now + dt / 2 and self.events[i].end > t_prev]
         if hit:
             self.state = {k: 0.0 for k in self.state}            # snap, unfiltered
+            if FULL_RECIPES:                                     # lips pressed and rolled in (MBP recipe)
+                self.state.update(VISEMES["MBP"][2])
+            self.lock = 1.0
             for i in hit:
                 self.mbp_frames[i] += 1
             return dict(self.state)
         target, gated = self._target(t_now)
-        for name, goal in target.items():
+        _, active = self._active(t_now)
+        self.lock = VISEMES[active.viseme][0] if (active is not None and not gated) else 0.0
+        for name in set(target) | set(self.state):                # shapes not in the target relax to 0
+            goal = target.get(name, 0.0)
             cur = self.state.get(name, 0.0)
             tau = TAU_ATTACK_S if goal > cur else (TAU_GATE_S if gated else TAU_DECAY_S)
             self.state[name] = cur + (goal - cur) * (1.0 - math.exp(-max(dt, 0.0) / tau))
