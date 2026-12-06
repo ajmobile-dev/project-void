@@ -36,7 +36,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -70,6 +70,9 @@ MESHY_MODEL_PATH = "/python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.
 MESHY_FRAME_MS = 33
 REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 band)
 REPLAY_BTN_MARGIN = 14
+CAPTION_HEIGHT = 34       # caption strip between the model and the replay button
+CAPTION_HOLD_S = 1.5      # keep the last line on screen after the voice ends
+CAPTION_PAUSE_S = 0.3     # a gap this long between words starts a new caption phrase
 APP_ID = "vulkan-window-pane"
 RESTORED_SIZE = (960, 600)
 
@@ -1859,6 +1862,11 @@ class OverlayWindow(QWidget):
         self._drag_pos = None
         self._speech_stats = None
         self._last_voice = None
+        self._captions = None
+        self._caption_clear_at = None
+        self._caption_job = None
+        self._pending_voice = None
+        self._caption_idx = None
         self._replay_hover = False
         self._replay_pressed = False
         self.animator = None
@@ -1889,17 +1897,90 @@ class OverlayWindow(QWidget):
         margin = int(round(REPLAY_BTN_MARGIN * self._mid_scale()))
         return QRect(col.x() + (col.width() - size) // 2, col.bottom() - margin - size + 1, size, size)
 
-    def _model_render_rect(self) -> QRect:
-        """Part of Column 3 the model is rendered into: everything above the replay button strip."""
+    def _caption_rect(self) -> QRect:
+        """Caption strip: beneath the model, directly above the replay button."""
         col = self._model_column_rect()
         btn = self._replay_button_rect()
-        return QRect(col.x(), col.y(), col.width(), max(0, btn.y() - col.y() - 4))
+        h = int(round(CAPTION_HEIGHT * self._mid_scale()))
+        return QRect(col.x() + 12, btn.y() - 6 - h, max(0, col.width() - 24), h)
+
+    def _model_render_rect(self) -> QRect:
+        """Part of Column 3 the model is rendered into: everything above the caption strip."""
+        col = self._model_column_rect()
+        cap = self._caption_rect()
+        return QRect(col.x(), col.y(), col.width(), max(0, cap.y() - col.y() - 4))
+
+    def _draw_captions(self, p: QPainter) -> None:
+        """Closed-caption style: one phrase at a time, words revealed as they are heard.
+
+        A phrase ends at a pause (>= CAPTION_PAUSE_S) or a sentence end; the moment the next phrase
+        starts, the previous text is cleared. A phrase too long for one line is shown a line at a
+        time, clearing the earlier line in the same way."""
+        caps, rect = self._captions, self._caption_rect()
+        if caps is None or not caps.words or rect.width() <= 0:
+            return
+        voice = self.animator.voice if self.animator is not None else None
+        idx = caps.index_at(voice.elapsed) if voice is not None else len(caps.words) - 1
+        if idx < 0:
+            return
+        light = QFont("Noto Sans")
+        light.setPixelSize(max(12, int(round(17 * self._mid_scale()))))
+        light.setWeight(QFont.Weight.Light)
+        current_font = QFont(light)
+        current_font.setWeight(QFont.Weight.Normal)
+        fm_light, fm_cur = QFontMetrics(light), QFontMetrics(current_font)
+        space = fm_light.horizontalAdvance(" ")
+
+        # The phrase holding the current word.
+        first = idx
+        while first > 0:
+            prev_start, prev_end, prev_word = caps.words[first - 1]
+            if caps.words[first][0] - prev_end >= CAPTION_PAUSE_S or prev_word[-1:] in ".?!":
+                break
+            first -= 1
+        last = idx
+        while last + 1 < len(caps.words):
+            if caps.words[last + 1][0] - caps.words[last][1] >= CAPTION_PAUSE_S or caps.words[last][2][-1:] in ".?!":
+                break
+            last += 1
+        # Wrap the phrase into lines; show only the line holding the current word.
+        line_start, width = first, 0
+        for i in range(first, idx + 1):
+            w = fm_cur.horizontalAdvance(caps.words[i][2])
+            if i > line_start and width + space + w > rect.width():
+                line_start, width = i, 0
+            width += (space if i > line_start else 0) + w
+        line_end, width = line_start, 0
+        for i in range(line_start, last + 1):
+            w = fm_cur.horizontalAdvance(caps.words[i][2])
+            if i > line_start and width + space + w > rect.width():
+                break
+            width += (space if i > line_start else 0) + w
+            line_end = i
+        full = sum(fm_cur.horizontalAdvance(caps.words[i][2]) for i in range(line_start, line_end + 1))
+        full += space * (line_end - line_start)
+        x = rect.x() + (rect.width() - full) / 2.0              # centred on the whole line: no jumping
+        y = rect.y() + (rect.height() + fm_light.ascent() - fm_light.descent()) / 2.0
+
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        for i in range(line_start, idx + 1):                     # only words already heard
+            word = caps.words[i][2]
+            is_current = i == idx and voice is not None
+            p.setFont(current_font if is_current else light)
+            p.setPen(QColor(0, 0, 0, 140))
+            p.drawText(QPointF(x + 1, y + 1), word)
+            p.setPen(QColor(140, 232, 255, 255) if is_current else QColor(255, 255, 255, 240))
+            p.drawText(QPointF(x, y), word)
+            x += fm_cur.horizontalAdvance(word) + space
+        p.restore()
 
     def _replay_voice(self) -> None:
         if self._last_voice is None:
             print("[voice] replay: nothing has been spoken yet", file=sys.stderr, flush=True)
             return
-        self.speak(*self._last_voice)
+        source, sample_rate, channels, sample_width, captions = self._last_voice
+        self.speak(source, sample_rate, channels, sample_width, captions=captions)
 
     def _draw_replay_button(self, p: QPainter) -> None:
         r = QRectF(self._replay_button_rect())
@@ -1951,6 +2032,24 @@ class OverlayWindow(QWidget):
             frame.setDevicePixelRatio(dpr)
             self._meshy_image = frame
             self.update(rect)
+        if self._caption_job is not None and self._caption_job.done:
+            job, self._caption_job = self._caption_job, None
+            pending, self._pending_voice = self._pending_voice, None
+            if job.error is not None:
+                print(f"[voice] WARNING: transcription failed ({job.error!r}); playing without captions", file=sys.stderr, flush=True)
+            else:
+                print(f"[voice] transcribed in {job.seconds:.1f} s: {len(job.captions.words)} words", flush=True)
+            self._start_voice(*pending, job.captions)
+        if self._captions is not None:
+            voice = self.animator.voice
+            idx = self._captions.index_at(voice.elapsed) if voice is not None else -2
+            if voice is None and self._caption_clear_at is None:
+                self._caption_clear_at = __import__("time").monotonic() + CAPTION_HOLD_S
+            if self._caption_clear_at is not None and __import__("time").monotonic() >= self._caption_clear_at:
+                self._captions, self._caption_clear_at, idx = None, None, None
+            if idx != self._caption_idx:
+                self._caption_idx = idx
+                self.update(self._caption_rect())
         stats = self._speech_stats
         if stats is not None:
             if self.animator.voice is not None:
@@ -1963,13 +2062,18 @@ class OverlayWindow(QWidget):
     def meshy_ready(self) -> bool:
         return self.meshy is not None and self.meshy._ready
 
-    def speak(self, source, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bool:
-        """Play a voice and lip-sync the model. source: WAV file path, WAV bytes, or raw PCM bytes
-        (raw PCM uses sample_rate / channels / sample_width). Returns False if it could not start."""
+    def speak(self, source, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2,
+              text: str = None, captions=None) -> bool:
+        """Play a voice, lip-sync the model and caption the words.
+
+        source: WAV file path, WAV bytes, or raw PCM bytes (raw PCM uses sample_rate / channels /
+        sample_width). text: the spoken words, if known; they are timed to the voice. Without text the
+        voice is transcribed locally with faster-whisper first (a short delay), else no captions.
+        captions: ready-made Captions (used by the replay button). Returns False if it could not start."""
         if self.animator is None:
             print("[voice] ERROR: no model animator", file=sys.stderr, flush=True)
             return False
-        from meshy_animation import VoiceClip, VoicePlayer
+        from meshy_animation import CaptionJob, Captions, VoiceClip
         try:
             clip = VoiceClip.from_source(source, sample_rate, channels, sample_width)
         except Exception as exc:
@@ -1977,14 +2081,33 @@ class OverlayWindow(QWidget):
             return False
         if self.animator.voice is not None:
             self.animator.voice.stop()
-        self._last_voice = (source, sample_rate, channels, sample_width)
+            self.animator.voice = None
+        voice_args = (source, sample_rate, channels, sample_width, clip)
+        if captions is None and Captions.whisper_available():
+            # Whisper supplies real word times; with text it only times the given words.
+            self._pending_voice = voice_args
+            self._caption_job = CaptionJob(clip, text)
+            print(f"[voice] {'timing the given text' if text else 'transcribing'} ({clip.duration:.2f} s) "
+                  f"with faster-whisper before playback...", flush=True)
+            return True
+        if captions is None and text:
+            captions = Captions.from_text(text, clip)           # no Whisper: time words by loudness
+        self._start_voice(*voice_args, captions)
+        return True
+
+    def _start_voice(self, source, sample_rate, channels, sample_width, clip, captions) -> None:
+        from meshy_animation import VoicePlayer
+        self._last_voice = (source, sample_rate, channels, sample_width, captions)
+        self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
         player = VoicePlayer(clip, self)
         player.start()
         self.animator.voice = player
         self._speech_stats = {"clip": clip, "player": player, "jaw": [], "frames": 0, "t0": __import__("time").monotonic()}
+        if captions is not None:
+            print(f"[voice] captions ({captions.source}): {captions.text}", flush=True)
+            print("[voice] word times: " + " ".join(f"{w}@{a:.2f}" for a, _, w in captions.words), flush=True)
         print(f"[voice] speaking: {clip.origin}, {clip.sample_rate} Hz x{clip.channels}, {clip.duration:.2f} s, "
               f"audio={'on (' + getattr(player, 'device_name', '') + ', sink ' + getattr(player, 'audio_state', '?') + ')' if player.audio_ok else 'off'}", flush=True)
-        return True
 
     def _finish_speech(self) -> None:
         st, self._speech_stats = self._speech_stats, None
@@ -2373,6 +2496,7 @@ class OverlayWindow(QWidget):
             p.restore()
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if self.meshy is not None and not self.meshy.failed:
+            self._draw_captions(p)
             self._draw_replay_button(p)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
 
@@ -2484,10 +2608,11 @@ def main() -> None:
         with open(args[args.index("--speak-bytes") + 1], "rb") as fh:
             voice = fh.read()
     win.exit_after_speech = "--exit-after-speech" in args
+    text = args[args.index("--text") + 1] if "--text" in args else None
     if voice is not None:
         def start_voice():
             if win.meshy_ready:
-                win.speak(voice)
+                win.speak(voice, text=text)
             elif win.meshy is not None and not win.meshy.failed:
                 QTimer.singleShot(200, start_voice)
         QTimer.singleShot(500, start_voice)

@@ -2,6 +2,8 @@
 
 VoiceClip   decodes a voice source: a WAV file path, WAV bytes, or raw PCM bytes.
 VoicePlayer plays a clip through QtMultimedia and reports the playback clock.
+Captions   word timings for on-screen captions: from given text (aligned to the voice's loudness)
+            or from a local faster-whisper transcription (real word timestamps).
 MeshyAnimator produces one pose per frame: idle head sway, random blinks, mouse-drag rotation,
             and jawOpen driven by the voice loudness. set_jaw()/set_blink() let other code
             (for example TTS lip-sync) override the face directly.
@@ -10,8 +12,10 @@ MeshyAnimator produces one pose per frame: idle head sway, random blinks, mouse-
 import math
 import os
 import random
+import re
 import struct
 import sys
+import threading
 import time
 
 import numpy as np
@@ -19,6 +23,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QElapsedTimer, QIODevice
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
 ENVELOPE_HOP_S = 0.010          # loudness envelope resolution
+WHISPER_MODEL = "base.en"       # faster-whisper model used when no text is given
 
 
 def _log(msg: str) -> None:
@@ -39,6 +44,7 @@ class VoiceClip:
         self.pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
         mono = samples.mean(axis=1)
+        self.mono = mono.astype(np.float32)
         hop = max(1, int(self.sample_rate * ENVELOPE_HOP_S))
         frames = len(mono) // hop
         rms = np.sqrt((mono[: frames * hop].reshape(frames, hop) ** 2).mean(axis=1)) if frames else np.zeros(1)
@@ -159,6 +165,155 @@ class VoicePlayer:
     def stop(self) -> None:
         if self.sink is not None:
             self.sink.stop()
+
+
+# ---------------------------------------------------------------------------------- captions
+
+class Captions:
+    """Words with start/end times (seconds from the start of the clip)."""
+
+    def __init__(self, words, source: str) -> None:
+        self.words = [(float(a), float(b), str(w).strip()) for a, b, w in words if str(w).strip()]
+        self.source = source
+
+    @property
+    def text(self) -> str:
+        return " ".join(w for _, _, w in self.words)
+
+    def index_at(self, t: float) -> int:
+        """Index of the word being spoken at time t (the last word started), or -1 before the first."""
+        idx = -1
+        for i, (start, _, _) in enumerate(self.words):
+            if start <= t:
+                idx = i
+            else:
+                break
+        return idx
+
+    @classmethod
+    def from_text(cls, text: str, clip: VoiceClip) -> "Captions":
+        """Spread the words over the voiced parts of the clip, in proportion to their length.
+
+        Pauses in the voice get no words, so words land on speech. Timing is approximate."""
+        words = text.split()
+        if not words:
+            return cls([], "text")
+        voiced = clip.jaw_curve > 0.05
+        gap = int(0.12 / ENVELOPE_HOP_S)                    # bridge short dips inside words
+        idx = np.flatnonzero(voiced)
+        if len(idx):
+            for a, b in zip(idx[:-1], idx[1:]):
+                if 1 < b - a <= gap:
+                    voiced[a:b] = True
+        frames = np.flatnonzero(voiced)
+        weights = np.array([max(2, len(re.sub(r"\W", "", w))) for w in words], dtype=np.float64)
+        frac = np.concatenate([[0.0], np.cumsum(weights)]) / weights.sum()   # text position before word i
+        if not len(frames):
+            return cls([(frac[i] * clip.duration, frac[i + 1] * clip.duration, w) for i, w in enumerate(words)], "text")
+
+        # Anchor punctuation to pauses: each pause (>= 0.25 s) in the voice is matched to the phrase
+        # boundary whose text position is closest to the voiced time spoken so far.
+        k_of_pause = [k for k in range(1, len(frames)) if frames[k] - frames[k - 1] >= 25]
+        boundaries = [i + 1 for i, w in enumerate(words[:-1]) if re.search(r"[.,?!;:]$", w)]
+        anchors, last = [(0.0, 0.0)], 0
+        for k in k_of_pause:
+            v = k / len(frames)
+            cands = [b for b in boundaries if b > last]
+            if not cands:
+                break
+            b = min(cands, key=lambda b: abs(frac[b] - v) - (0.03 if re.search(r"[.?!]$", words[b - 1]) else 0.0))
+            if abs(frac[b] - v) < 0.15:
+                anchors.append((frac[b], float(k)))
+                last = b
+        anchors.append((1.0, float(len(frames))))
+        ax, ak = np.array([a[0] for a in anchors]), np.array([a[1] for a in anchors])
+
+        def time_at(f, end=False):
+            k = float(np.interp(f, ax, ak))
+            k = min(len(frames) - 1, max(0, int(math.ceil(k) - 1 if end else math.floor(k))))
+            return frames[k] * ENVELOPE_HOP_S + (ENVELOPE_HOP_S if end else 0.0)
+
+        out = [(time_at(frac[i]), time_at(frac[i + 1], end=True), w) for i, w in enumerate(words)]
+        return cls(out, "text")
+
+    _model = None
+    _model_lock = threading.Lock()
+
+    @classmethod
+    def whisper_available(cls) -> bool:
+        try:
+            import faster_whisper  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    @classmethod
+    def from_whisper(cls, clip: VoiceClip) -> "Captions":
+        """Transcribe with faster-whisper (CPU, int8). Safe to call from a worker thread."""
+        from faster_whisper import WhisperModel
+        with cls._model_lock:
+            if cls._model is None:
+                cls._model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            model = cls._model
+            n16 = int(len(clip.mono) * 16000 / clip.sample_rate)
+            audio = np.interp(np.linspace(0, len(clip.mono) - 1, n16), np.arange(len(clip.mono)), clip.mono).astype(np.float32)
+            segments, _ = model.transcribe(audio, language="en", word_timestamps=True, beam_size=1)
+            words = [(w.start, w.end, w.word) for seg in segments for w in (seg.words or [])]
+        return cls(words, f"whisper {WHISPER_MODEL}")
+
+
+    @classmethod
+    def from_text_and_whisper(cls, text: str, clip: VoiceClip) -> "Captions":
+        """Show the given text, timed by Whisper: matching words take Whisper's times, the rest are
+        interpolated between their matched neighbours (so the words shown are exactly `text`)."""
+        import difflib
+        heard = cls.from_whisper(clip).words
+        words = text.split()
+        if not heard or not words:
+            return cls.from_text(text, clip)
+
+        def norm(w):
+            return re.sub(r"[^a-z0-9']", "", w.lower())
+
+        times = [None] * len(words)
+        matcher = difflib.SequenceMatcher(a=[norm(w) for w in words], b=[norm(h[2]) for h in heard], autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for k in range(block.size):
+                times[block.a + k] = heard[block.b + k][:2]
+        # Interpolate unmatched runs between the matched words around them.
+        i = 0
+        while i < len(words):
+            if times[i] is not None:
+                i += 1
+                continue
+            j = i
+            while j < len(words) and times[j] is None:
+                j += 1
+            lo = times[i - 1][1] if i > 0 else 0.0
+            hi = times[j][0] if j < len(words) else clip.duration
+            span = max(0.05, hi - lo) / (j - i)
+            for k in range(i, j):
+                times[k] = (lo + (k - i) * span, lo + (k - i + 1) * span)
+            i = j
+        return cls([(a, b, w) for (a, b), w in zip(times, words)], f"text timed by whisper {WHISPER_MODEL}")
+
+
+class CaptionJob:
+    """Runs Whisper on a worker thread; poll .done, then read .captions / .error.
+    With text, the text is shown and Whisper only supplies the timing."""
+
+    def __init__(self, clip: VoiceClip, text: str = None) -> None:
+        self.captions, self.error, self.done = None, None, False
+        self.started = time.monotonic()
+        threading.Thread(target=self._run, args=(clip, text), daemon=True).start()
+
+    def _run(self, clip, text):
+        try:
+            self.captions = Captions.from_text_and_whisper(text, clip) if text else Captions.from_whisper(clip)
+        except Exception as exc:
+            self.error = exc
+        self.seconds = time.monotonic() - self.started
+        self.done = True
 
 
 # --------------------------------------------------------------------------------- animation
