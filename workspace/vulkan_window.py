@@ -10,6 +10,7 @@ Tested target: Fedora 44, KDE Plasma (Wayland / KWin).
   hosts a Chromium (QtWebEngine / Vulkan) AI chat UI styled like Gemini.
 """
 
+import json
 import math
 import os
 import sys
@@ -339,6 +340,17 @@ CHAT_HTML = r"""<!DOCTYPE html>
   .model-body p {
     margin-bottom: 10px;
   }
+
+  /* Streamed spoken words: soft blur-to-sharp fade, like streaming AI chat UIs. */
+  .model-body .sw {
+    opacity: 0;
+    display: inline;
+    animation: sw-in 460ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+  }
+  @keyframes sw-in {
+    from { opacity: 0; filter: blur(4px); }
+    to   { opacity: 1; filter: blur(0); }
+  }
   .model-body p:last-child {
     margin-bottom: 0;
   }
@@ -577,7 +589,7 @@ CHAT_HTML = r"""<!DOCTYPE html>
             </linearGradient>
           </defs>
         </svg>
-        <span>Gideon</span>
+        <span id="assistant-name"></span>
       </div>
       <div class="topbar-right">
         <span class="model-pill">Dashboard</span>
@@ -609,7 +621,7 @@ CHAT_HTML = r"""<!DOCTYPE html>
     <section class="composer-wrap">
       <div class="composer">
         <div id="pending-attachments" class="pending-attachments"></div>
-        <textarea id="prompt-input" rows="1" placeholder="Ask Gideon"></textarea>
+        <textarea id="prompt-input" rows="1" placeholder="Ask anything"></textarea>
         <div class="composer-toolbar">
           <div class="toolbar-left">
             <button id="attach-btn" class="icon-btn" title="Add attachment" type="button">
@@ -829,6 +841,59 @@ CHAT_HTML = r"""<!DOCTYPE html>
   const MOON_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
     <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>
   </svg>`;
+
+  // Assistant name comes from the app's --name parameter (never hard-coded).
+  window.setAssistantName = function(name) {
+    const clean = (name || "").trim();
+    const nameEl = document.getElementById("assistant-name");
+    nameEl.textContent = clean;
+    nameEl.style.display = clean ? "" : "none";
+    inputEl.placeholder = clean ? `Ask ${clean}` : "Ask anything";
+    document.title = clean || "Dashboard";
+  };
+  window.setAssistantName("");
+
+  // Spoken replies stream into the thread word by word, in time with the voice.
+  const spoken = {};
+  function nearBottom() {
+    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
+  }
+  window.beginSpokenReply = function(id) {
+    const row = document.createElement("div");
+    row.className = "msg-row model";
+    row.innerHTML = `<div class="sparkle-badge">${sparkleSvg()}</div><div class="model-body"><p class="spoken"></p></div>`;
+    messagesEl.appendChild(row);
+    spoken[id] = row;
+    scrollBottom();
+  };
+  window.appendSpokenWord = function(id, word) {
+    const row = spoken[id];
+    if (!row) return;
+    const stick = nearBottom();
+    const span = document.createElement("span");
+    span.className = "sw";
+    span.textContent = word + " ";
+    row.querySelector(".spoken").appendChild(span);
+    if (stick) scrollBottom();
+  };
+  window.endSpokenReply = function(id) {
+    const row = spoken[id];
+    if (!row) return;
+    const body = row.querySelector(".model-body");
+    const actions = document.createElement("div");
+    actions.className = "model-actions";
+    actions.innerHTML = `<button class="action-btn copy-btn" title="Copy response" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg></button>`;
+    body.appendChild(actions);
+    actions.querySelector(".copy-btn").addEventListener("click", () => {
+      navigator.clipboard?.writeText(body.querySelector(".spoken").innerText.trim());
+    });
+    delete spoken[id];
+    if (nearBottom()) scrollBottom();
+  };
 
   window.setTheme = function(isDark) {
     document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
@@ -1842,6 +1907,8 @@ class OverlayWindow(QWidget):
         self.chat_view.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
         )
+        self.assistant_name = ""
+        self.chat_view.loadFinished.connect(lambda ok: ok and self.set_assistant_name(self.assistant_name))
         self.chat_view.setHtml(CHAT_HTML)
 
         # Split Filesystem + Drag-and-Drop panel for the Filesystem tab
@@ -1870,6 +1937,8 @@ class OverlayWindow(QWidget):
         self._caption_job = None
         self._pending_voice = None
         self._caption_idx = None
+        self._chat_reply = None        # {"id", "words", "sent"} while a spoken reply streams into the chat
+        self._chat_reply_seq = 0
         self._replay_hover = False
         self._replay_pressed = False
         self._wire_on = False          # switch state (target)
@@ -2042,7 +2111,7 @@ class OverlayWindow(QWidget):
             print("[voice] replay: nothing has been spoken yet", file=sys.stderr, flush=True)
             return
         source, sample_rate, channels, sample_width, captions = self._last_voice
-        self.speak(source, sample_rate, channels, sample_width, captions=captions)
+        self.speak(source, sample_rate, channels, sample_width, captions=captions, chat=False)
 
     def _draw_replay_button(self, p: QPainter) -> None:
         r = QRectF(self._replay_button_rect())
@@ -2128,6 +2197,8 @@ class OverlayWindow(QWidget):
                 self._caption_clear_at = __import__("time").monotonic() + CAPTION_HOLD_S
             if self._caption_clear_at is not None and __import__("time").monotonic() >= self._caption_clear_at:
                 self._captions, self._caption_clear_at, idx = None, None, None
+            if voice is not None and idx is not None and idx >= 0:
+                self._stream_chat_words(idx)                    # words appear as they are spoken
             if idx != self._caption_idx:
                 self._caption_idx = idx
                 self.update(self._caption_rect())
@@ -2147,13 +2218,14 @@ class OverlayWindow(QWidget):
         return self.meshy is not None and self.meshy._ready
 
     def speak(self, source, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2,
-              text: str = None, captions=None) -> bool:
+              text: str = None, captions=None, chat: bool = True) -> bool:
         """Play a voice, lip-sync the model and caption the words.
 
         source: WAV file path, WAV bytes, or raw PCM bytes (raw PCM uses sample_rate / channels /
         sample_width). text: the spoken words, if known; they are timed to the voice. Without text the
         voice is transcribed locally with faster-whisper first (a short delay), else no captions.
-        captions: ready-made Captions (used by the replay button). Returns False if it could not start."""
+        captions: ready-made Captions (used by the replay button). chat: also stream the words into the
+        Dashboard thread (the replay button passes False). Returns False if it could not start."""
         if self.animator is None:
             print("[voice] ERROR: no model animator", file=sys.stderr, flush=True)
             return False
@@ -2167,6 +2239,7 @@ class OverlayWindow(QWidget):
             self.animator.voice.stop()
             self.animator.voice = None
         voice_args = (source, sample_rate, channels, sample_width, clip)
+        self._voice_to_chat = chat
         if captions is None and Captions.whisper_available():
             # Whisper supplies real word times; with text it only times the given words.
             self._pending_voice = voice_args
@@ -2183,6 +2256,11 @@ class OverlayWindow(QWidget):
         from meshy_animation import VoicePlayer
         self._last_voice = (source, sample_rate, channels, sample_width, captions)
         self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
+        self._end_chat_reply()
+        if captions is not None and captions.words and getattr(self, "_voice_to_chat", True):
+            self._chat_reply_seq += 1
+            self._chat_reply = {"id": self._chat_reply_seq, "words": [w for _, _, w in captions.words], "sent": 0}
+            self.chat_page.runJavaScript(f"window.beginSpokenReply({self._chat_reply_seq});")
         player = VoicePlayer(clip, self)
         player.solver = None
         if captions is not None and captions.words:
@@ -2203,7 +2281,25 @@ class OverlayWindow(QWidget):
         print(f"[voice] speaking: {clip.origin}, {clip.sample_rate} Hz x{clip.channels}, {clip.duration:.2f} s, "
               f"audio={'on (' + getattr(player, 'device_name', '') + ', sink ' + getattr(player, 'audio_state', '?') + ')' if player.audio_ok else 'off'}", flush=True)
 
+    def _stream_chat_words(self, upto: int) -> None:
+        """Send words [sent .. upto] of the current spoken reply to the Dashboard thread."""
+        reply = self._chat_reply
+        if reply is None:
+            return
+        upto = min(upto, len(reply["words"]) - 1)
+        while reply["sent"] <= upto:
+            word = reply["words"][reply["sent"]]
+            self.chat_page.runJavaScript(f"window.appendSpokenWord({reply['id']}, {json.dumps(word)});")
+            reply["sent"] += 1
+
+    def _end_chat_reply(self) -> None:
+        if self._chat_reply is not None:
+            self._stream_chat_words(len(self._chat_reply["words"]) - 1)    # nothing left unsaid
+            self.chat_page.runJavaScript(f"window.endSpokenReply({self._chat_reply['id']});")
+            self._chat_reply = None
+
     def _finish_speech(self) -> None:
+        self._end_chat_reply()
         st, self._speech_stats = self._speech_stats, None
         jaw = st["jaw"] or [0.0]
         wall = __import__("time").monotonic() - st["t0"]
@@ -2242,6 +2338,11 @@ class OverlayWindow(QWidget):
         if self.meshy is not None:
             self.meshy.close()
         super().closeEvent(event)
+
+    def set_assistant_name(self, name: str) -> None:
+        """Name shown in the Dashboard header and input placeholder (from --name)."""
+        self.assistant_name = name or ""
+        self.chat_page.runJavaScript(f"window.setAssistantName && window.setAssistantName({json.dumps(self.assistant_name)});")
 
     def _toggle_theme(self) -> None:
         self.dark_theme = not self.dark_theme
@@ -2743,6 +2844,7 @@ def main() -> None:
             voice = fh.read()
     win.exit_after_speech = "--exit-after-speech" in args
     win.lipsync_debug = "--lipsync-debug" in args
+    win.set_assistant_name(args[args.index("--name") + 1] if "--name" in args and args.index("--name") + 1 < len(args) else "")
     if "--wireframe" in args:                       # start with the switch on (cross-dissolves in)
         QTimer.singleShot(1500, lambda: win._set_wireframe(True))
     text = args[args.index("--text") + 1] if "--text" in args else None
