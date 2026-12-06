@@ -13,7 +13,7 @@ layout(set = 0, binding = 0) uniform Frame {
     vec4 baseColorFactor;
     vec4 emissiveFactor;
     vec4 mrn;
-    vec4 morphWeights[2];
+    vec4 morphWeights[4];
     uvec4 morphInfo;
 } f;
 layout(set = 0, binding = 1) uniform sampler2D baseColorMap;          // _SRGB

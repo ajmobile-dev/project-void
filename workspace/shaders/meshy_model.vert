@@ -14,7 +14,7 @@ layout(set = 0, binding = 0) uniform Frame {
     vec4 baseColorFactor;
     vec4 emissiveFactor;
     vec4 mrn;            // x metallic factor, y roughness factor, z normal scale
-    vec4 morphWeights[2]; // up to 8 morph target weights, GLB target order
+    vec4 morphWeights[4]; // up to 16 morph target weights, GLB target order
     uvec4 morphInfo;      // x vertex count, y target count
 } f;
 
@@ -31,7 +31,7 @@ void main() {
     vec3 pos = inPos;
     vec3 nrm = inNormal;
     uint vcount = f.morphInfo.x;
-    for (uint t = 0u; t < min(f.morphInfo.y, 8u); ++t) {
+    for (uint t = 0u; t < min(f.morphInfo.y, 16u); ++t) {
         float w = f.morphWeights[t >> 2][t & 3u];
         if (abs(w) > 0.0001) {
             uint i = (t * vcount + uint(gl_VertexIndex)) * 2u;

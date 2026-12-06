@@ -67,7 +67,8 @@ from PySide6.QtWidgets import (
 TITLE = "Vulkan Window Pane"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
 MESHY_MODEL_PATH = "/python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.glb"
-MESHY_FRAME_MS = 33
+MESHY_FRAME_MS = 33       # 16 ms (60 fps) measured 37-47 fps on the Quadro M600M: readback cannot sustain it
+IDLE_CHECK_S = 2.0        # after a voice ends, jawOpen is watched this long (must stay 0)
 REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 band)
 REPLAY_BTN_MARGIN = 14
 CAPTION_HEIGHT = 34       # caption strip between the model and the replay button
@@ -2050,10 +2051,13 @@ class OverlayWindow(QWidget):
             if idx != self._caption_idx:
                 self._caption_idx = idx
                 self.update(self._caption_rect())
+        if getattr(self, "_idle_check", None) is not None:
+            self._idle_tick(pose["morphs"]["jawOpen"])
         stats = self._speech_stats
         if stats is not None:
             if self.animator.voice is not None:
                 stats["jaw"].append(pose["morphs"]["jawOpen"])
+                stats["close_gt_jaw"] += pose["morphs"].get("mouthClose", 0.0) > pose["morphs"]["jawOpen"] + 1e-9
                 stats["frames"] += frame is not None
             else:
                 self._finish_speech()
@@ -2100,9 +2104,19 @@ class OverlayWindow(QWidget):
         self._last_voice = (source, sample_rate, channels, sample_width, captions)
         self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
         player = VoicePlayer(clip, self)
+        player.solver = None
+        if captions is not None and captions.words:
+            try:
+                from meshy_visemes import VisemeSolver, build_timeline
+                player.solver = VisemeSolver(build_timeline(captions.words), captions.words, clip,
+                                             debug=getattr(self, "lipsync_debug", False))
+            except Exception as exc:
+                print(f"[visemes] WARNING: no phoneme timeline ({exc!r}); using the loudness fallback",
+                      file=sys.stderr, flush=True)
         player.start()
         self.animator.voice = player
-        self._speech_stats = {"clip": clip, "player": player, "jaw": [], "frames": 0, "t0": __import__("time").monotonic()}
+        self._speech_stats = {"clip": clip, "player": player, "jaw": [], "frames": 0, "close_gt_jaw": 0,
+                              "t0": __import__("time").monotonic()}
         if captions is not None:
             print(f"[voice] captions ({captions.source}): {captions.text}", flush=True)
             print("[voice] word times: " + " ".join(f"{w}@{a:.2f}" for a, _, w in captions.words), flush=True)
@@ -2114,9 +2128,32 @@ class OverlayWindow(QWidget):
         jaw = st["jaw"] or [0.0]
         wall = __import__("time").monotonic() - st["t0"]
         active = sum(j > 0.1 for j in jaw) / len(jaw)
+        print(f"[voice] audio clock: device buffer {1000 * st['player'].latency_s:.0f} ms subtracted, "
+              f"LIPSYNC_OFFSET_MS {__import__('meshy_animation').LIPSYNC_OFFSET_MS}", flush=True)
         print(f"[voice] done: {st['clip'].origin}, played {wall:.2f} s of {st['clip'].duration:.2f} s, "
               f"frames {st['frames']} ({st['frames'] / max(wall, 1e-6):.1f} fps), jawOpen max {max(jaw):.2f}, "
-              f"mean {sum(jaw) / len(jaw):.2f}, open (>0.1) {100 * active:.0f}% of frames", flush=True)
+              f"mean {sum(jaw) / len(jaw):.2f}, open (>0.1) {100 * active:.0f}% of frames, "
+              f"mouthClose>jawOpen frames {st['close_gt_jaw']}", flush=True)
+        solver = getattr(st["player"], "solver", None)
+        if solver is not None:
+            report = solver.mbp_report()
+            short = [r for r in report if r[3] < 2]
+            print(f"[visemes] MBP closed frames per phoneme ({len(report)} total, {len(short)} under 2 frames): "
+                  + " ".join(f"{w}/{ph}@{t:.2f}={n}" for w, ph, t, n in report), flush=True)
+            print(f"[visemes] solver clamp events (mouthClose>jawOpen before clamp): {solver.violations}", flush=True)
+        else:
+            print("[visemes] no phoneme timeline: loudness fallback was used", flush=True)
+        # 2 s idle check (7.9): jawOpen must stay 0 after the voice ends.
+        self._idle_check = {"until": __import__("time").monotonic() + IDLE_CHECK_S, "jaw": []}
+
+    def _idle_tick(self, jaw: float) -> None:
+        chk = self._idle_check
+        chk["jaw"].append(jaw)
+        if __import__("time").monotonic() < chk["until"]:
+            return
+        self._idle_check = None
+        print(f"[voice] idle {IDLE_CHECK_S:.0f} s after speech: jawOpen max {max(chk['jaw']):.3f} "
+              f"over {len(chk['jaw'])} frames", flush=True)
         if getattr(self, "exit_after_speech", False):
             self.close()
 
@@ -2608,6 +2645,7 @@ def main() -> None:
         with open(args[args.index("--speak-bytes") + 1], "rb") as fh:
             voice = fh.read()
     win.exit_after_speech = "--exit-after-speech" in args
+    win.lipsync_debug = "--lipsync-debug" in args
     text = args[args.index("--text") + 1] if "--text" in args else None
     if voice is not None:
         def start_voice():

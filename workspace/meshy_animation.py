@@ -24,6 +24,8 @@ from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
 ENVELOPE_HOP_S = 0.010          # loudness envelope resolution
 WHISPER_MODEL = "base.en"       # faster-whisper model used when no text is given
+LIPSYNC_OFFSET_MS = 0           # + shifts the mouth later, - earlier, relative to the audio clock (7.7)
+JAW_CAP = 0.55                  # conversational jawOpen cap (bug-fixes.md 6A.2)
 
 
 def _log(msg: str) -> None:
@@ -48,9 +50,12 @@ class VoiceClip:
         hop = max(1, int(self.sample_rate * ENVELOPE_HOP_S))
         frames = len(mono) // hop
         rms = np.sqrt((mono[: frames * hop].reshape(frames, hop) ** 2).mean(axis=1)) if frames else np.zeros(1)
-        ref = np.percentile(rms[rms > 1e-4], 95) if np.any(rms > 1e-4) else 1.0
-        level = np.clip(rms / max(ref, 1e-6), 0.0, 1.5)
-        self.jaw_curve = np.clip((level - 0.12) / 0.88, 0.0, 1.0) ** 0.8 * 0.9
+        self.rms, self.hop_s = rms.astype(np.float32), ENVELOPE_HOP_S
+        # Fallback when there is no phoneme timeline: floor = max(20th percentile, -50 dBFS),
+        # 0.65-gamma compression, capped at the conversational jawOpen limit (4.2, 7.5).
+        floor = max(float(np.percentile(rms, 20)), 10 ** (-50 / 20))
+        ceil = max(float(np.percentile(rms, 95)), floor * 1.5)
+        self.jaw_curve = np.clip((np.maximum(rms - floor, 0.0) / (ceil - floor)), 0.0, 1.0) ** 0.65 * JAW_CAP
 
     @classmethod
     def from_source(cls, source, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2):
@@ -156,11 +161,37 @@ class VoicePlayer:
 
     @property
     def elapsed(self) -> float:
-        return self._clock.elapsed() / 1000.0 if self._clock.isValid() else 0.0
+        """Playback position in seconds. With a sink: samples handed to the device minus the device
+        buffer (what is actually audible), else the wall-clock timer; plus LIPSYNC_OFFSET_MS (7.7)."""
+        if not self._clock.isValid():
+            return 0.0
+        t = self._clock.elapsed() / 1000.0
+        if self.sink is not None and self.audio_ok:
+            bytes_per_s = self.clip.sample_rate * self.clip.channels * 2
+            played = self.sink.processedUSecs() / 1e6 - self.sink.bufferSize() / bytes_per_s
+            if played > 0.0 or self.sink.processedUSecs() > 0:
+                t = max(0.0, played)
+        t -= LIPSYNC_OFFSET_MS / 1000.0
+        self._last_elapsed = max(getattr(self, "_last_elapsed", 0.0), t)     # never runs backwards
+        return self._last_elapsed
 
     @property
     def finished(self) -> bool:
-        return self.elapsed >= self.clip.duration + 0.15
+        # Wall clock, not the audio clock: the audio clock stops one device buffer short of the end.
+        if not self._clock.isValid():
+            return False
+        wall = self._clock.elapsed() / 1000.0
+        if self.sink is not None and self.audio_ok and wall > self.clip.duration * 0.5:
+            if getattr(self.sink.state(), "name", "").startswith("Idle"):
+                return True
+        return wall >= self.clip.duration + 0.4
+
+    @property
+    def latency_s(self) -> float:
+        """Device buffer subtracted by the audio clock (0 without a sink)."""
+        if self.sink is None or not self.audio_ok:
+            return 0.0
+        return self.sink.bufferSize() / (self.clip.sample_rate * self.clip.channels * 2)
 
     def stop(self) -> None:
         if self.sink is not None:
@@ -310,6 +341,11 @@ class CaptionJob:
     def _run(self, clip, text):
         try:
             self.captions = Captions.from_text_and_whisper(text, clip) if text else Captions.from_whisper(clip)
+            try:                                   # warm the espeak-ng IPA cache off the GUI thread
+                from meshy_visemes import build_timeline
+                build_timeline(self.captions.words)
+            except Exception as exc:
+                _log(f"WARNING: phoneme timeline unavailable: {exc!r}")
         except Exception as exc:
             self.error = exc
         self.seconds = time.monotonic() - self.started
@@ -326,7 +362,9 @@ class MeshyAnimator:
     def __init__(self) -> None:
         self._t0 = time.monotonic()
         self._last = self._t0
-        self.voice = None                  # VoicePlayer while speaking
+        self.voice = None                  # VoicePlayer while speaking (optionally .solver)
+        self.close = 0.0
+        self.nod = 0.0
         self.jaw = 0.0
         self.blink = 0.0
         self._blink_start = None
@@ -354,7 +392,7 @@ class MeshyAnimator:
         if self._blink_start is None:
             return 0.0
         t = now - self._blink_start
-        close, hold, open_ = 0.07, 0.04, 0.11
+        close, hold, open_ = 0.05, 0.03, 0.07                  # 150 ms blink (7.8)
         if t < close:
             return t / close
         if t < close + hold:
@@ -371,26 +409,40 @@ class MeshyAnimator:
         self._last = now
         t = now - self._t0
 
-        target_jaw = 0.0
-        if self.voice is not None:
-            target_jaw = self.voice.clip.jaw_at(self.voice.elapsed)
-            if self.voice.finished:
-                self.voice.stop()
-                self.voice = None
-        if self._jaw_override is not None:
-            target_jaw = self._jaw_override
-        rate = 28.0 if target_jaw > self.jaw else 14.0          # quick attack, softer release
-        self.jaw += (target_jaw - self.jaw) * min(1.0, dt * rate)
+        stress = 0.0
+        solver = getattr(self.voice, "solver", None) if self.voice is not None else None
+        if solver is not None and self._jaw_override is None:
+            # Phoneme timeline (meshy_visemes): MBP seals, silence gate, filter and clamp happen there.
+            at = self.voice.elapsed
+            w = solver.weights(at, dt)
+            self.jaw, self.close = w["jawOpen"], w["mouthClose"]
+            stress = solver.stress_pulse(at)
+        else:
+            target_jaw = 0.0
+            if self.voice is not None:
+                target_jaw = self.voice.clip.jaw_at(self.voice.elapsed)
+            if self._jaw_override is not None:
+                target_jaw = self._jaw_override
+            tau = 0.025 if target_jaw > self.jaw else 0.060           # exp() filter (7.3)
+            self.jaw += (target_jaw - self.jaw) * (1.0 - math.exp(-dt / tau))
+            self.close = 0.0
+        if self.voice is not None and self.voice.finished:
+            self.voice.stop()
+            self.voice = None
+        self.close = min(self.close, self.jaw)                        # 7.1: mouthClose <= jawOpen
 
         self.blink = self._blink_override if self._blink_override is not None else self._blink_value(now)
 
-        pitch = 0.030 * math.sin(t * 0.9) + 0.05 * self.jaw     # slight nod while talking
+        # Head pitch follows stressed syllables, not the jaw (6A.3, 7.8).
+        self.nod += (stress - self.nod) * (1.0 - math.exp(-dt / 0.12))
+        pitch = 0.030 * math.sin(t * 0.9) + 0.035 * self.nod
         yaw = 0.060 * math.sin(t * 0.43 + 1.1)
         roll = 0.025 * math.sin(t * 0.31 + 0.4)
         n, h = self.NECK_SHARE, 1.0 - self.NECK_SHARE
         return {
             "bones": {"Neck": (pitch * n, yaw * n, roll * n), "Head": (pitch * h, yaw * h, roll * h)},
-            "morphs": {"jawOpen": self.jaw, "eyeBlinkLeft": self.blink, "eyeBlinkRight": self.blink},
+            "morphs": {"jawOpen": self.jaw, "mouthClose": self.close,
+                       "eyeBlinkLeft": self.blink, "eyeBlinkRight": self.blink},
             "yaw": self.yaw,
             "pitch": self.pitch,
         }

@@ -23,8 +23,8 @@ from PySide6.QtGui import QImage
 SHADER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shaders")
 TEXTURE_MAX = 2048          # textures are downscaled to this; Column 3 is about 1000 px wide
 VERTEX_STRIDE = 64          # pos 12 | normal 12 | uv 8 | joints uvec4 16 | weights 16
-UBO_SIZE = 752              # view, proj, joints[8], cameraPos, baseColor, emissive, mrn, morphWeights[2], morphInfo
-MAX_MORPHS = 8
+UBO_SIZE = 784              # view, proj, joints[8], cameraPos, baseColor, emissive, mrn, morphWeights[4], morphInfo
+MAX_MORPHS = 16             # GLB targets beyond this are dropped (logged once)
 MAX_JOINTS = 8
 FOV_Y = math.radians(24.0)
 FIT_MARGIN = 1.08
@@ -116,6 +116,8 @@ class GlbModel:
 
         # Morph targets: dense deltas[(t * V + v) * 2 + {0 position, 1 normal}] as vec4.
         mesh = gltf["meshes"][gltf["nodes"][mesh_node]["mesh"]]
+        if len(prim.get("targets", [])) > MAX_MORPHS:
+            _log(f"WARNING: GLB has {len(prim['targets'])} morph targets; only the first {MAX_MORPHS} are used")
         targets = prim.get("targets", [])[:MAX_MORPHS]
         names = mesh.get("extras", {}).get("targetNames", [])
         self.target_names = [names[t] if t < len(names) else f"target{t}" for t in range(len(targets))]
@@ -250,6 +252,7 @@ class MeshyModelRenderer:
         self._ready = False
         self._size = None
         self._resources = []          # (destroy_fn, handle) in creation order
+        self._unknown_morphs = set()  # pose morph names the GLB lacks (each logged once)
         self._target = []             # per-size render target resources
         self.device = None
         self.instance = None
@@ -628,6 +631,10 @@ class MeshyModelRenderer:
         blob += np.array([*m.emissive_factor, 0.0], np.float32).tobytes()
         blob += np.array([m.metallic_factor, m.roughness_factor, m.normal_scale, 0.0], np.float32).tobytes()
         morphs = pose.get("morphs", {})
+        for name in morphs:
+            if name not in m.target_names and name not in self._unknown_morphs:
+                self._unknown_morphs.add(name)
+                _log(f"WARNING: morph '{name}' is not in the GLB (targets: {', '.join(m.target_names)}); ignored")
         weights = [float(morphs.get(name, 0.0)) for name in m.target_names] + [0.0] * MAX_MORPHS
         blob += np.array(weights[:MAX_MORPHS], np.float32).tobytes()
         blob += np.array([m.vertex_count, len(m.target_names), 0, 0], np.uint32).tobytes()
