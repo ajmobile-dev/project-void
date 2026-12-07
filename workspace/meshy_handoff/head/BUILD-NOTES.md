@@ -70,3 +70,39 @@ blender -b --factory-startup --python tools/render_poses.py -- head/rigged/avata
 * **Bug 3, teeth and depth:** teeth are a curved horseshoe arch 10 mm (0.045) behind the seam plus 0–5 mm toward the sides, 62 % of the commissure span, gumline darker and pink, edge ~2 mm below the lip line; hidden at rest, a shadowed sliver on wide openings. The mouth is a closed pocket (inner-lip ring with roll → deep ring → cap), kept behind the face surface; mucosa AO 0.22 → 0.0 deep, roughness 0.92, metallic 0.
 
 Gates: `tools/mouth_gates.py` renders G1–G6 through the Vulkan renderer (`mouth_seam_stills/gates_after.png`). G5 uses the runtime clamp `mouthClose ≤ jawOpen`. G7: live 31.3 fps with voice, no errors; cyborg renders bit-identical to the pre-change reference (0 differing values, two poses); 16 morphs and 4 joints intact.
+
+## Visual defect fix (2026-12-07, `visual_defect_audit/fix-immediately.md`)
+
+Rebuilt from the Meshy source in three stages; the previous build is kept in `rigged/pre_defect_fix/`.
+
+```bash
+python tools/make_head_maps.py head/Meshy_AI_blue_streaked_hair_100k_retexture_20261207_texture.glb head/rigged
+```
+
+```bash
+blender -b --factory-startup --python tools/build_head_avatar.py -- head/Meshy_AI_blue_streaked_hair_100k_retexture_20261207_texture.blend head/rigged
+```
+
+```bash
+python tools/make_head_textures.py head/Meshy_AI_blue_streaked_hair_100k_retexture_20261207_texture.glb head/rigged
+```
+
+`tools/audit_views.py <glb> <out_dir>` renders the audit's 12 views and 6 macro crops through the Vulkan renderer.
+
+| Defect | Fix |
+| :--- | :--- |
+| D1 boxy hair | Real MikkTSpace TANGENT in the GLB and the shader (no dFdx frame); 4096 x 4096 maps, no non-power-of-two rescale; normal map converted per texel into the new tangent frames, stored 16-bit and uploaded 16-bit; geometric specular AA; area x angle weighted normals |
+| D2 ear tears | Mesh 2-manifold (holes, >2-face edges, bow-tie vertices repaired); ears re-unwrapped ANGLE_BASED; whole atlas repacked: every island has >= 38 px gutter per side (checked, 16 required), gutters filled with the nearest island colour; hair/skin patches on the ears repainted |
+| D3 earrings | Studs and stray piercing flaps deleted on both lobes, lobes re-bridged with quad rings placed by biharmonic fairing; grey crust repainted |
+| D4 bangs | Open strand tips closed; folded hooks (edges bending > 120 deg) Taubin-faired; skin shards inside hair repainted |
+| D5 nape | Fine follicle stipple in an 8 mm band under the nape hairline |
+| D6 nostrils / lids | Inner nostrils #1A0E0B; eye whites flat-normal, roughness 0.2; continuous pink-tan lower-lid wetline, roughness 0.10 along its centre |
+| D7 iris | Soft limbal falloff on the glow, dark limbal ring |
+| D8 lips | Texture now matches the source exactly; no self-intersections (BVH test 0 pairs, pocket rebuilt to enclose the teeth) |
+| D9 sheen / collar | Skin roughness 0.56 (0.30 nose bridge, lip wetline, forehead centre), hair 0.72, metallic 0, skin F0 0.028; collar rounded (r 0.02) and capped dark neutral |
+
+Pre-flight gate (fix-immediately.md Section 3) runs before export on the object `Avatar_Bust`: 0 non-manifold edges/vertices, 0 faces under 1e-7, no earring vertices left, one consistent winding. The texture stage reads the GLB's own UVs and refuses to run if the GLB and the build data differ.
+
+Renderer: tangents, 16-bit maps, per-material `avatar_texture_max` and the skin path (F0, front-face normals, specular AA) are enabled only by this head's material extras; the cyborg renders bit-identical (checked on 3 poses).
+
+Known residual: two tiny dark marks and a jagged edge on the back of the right ear's helix rim where it meets the hair (Meshy source texture), visible only in macro crops, under 1 px in the app window.

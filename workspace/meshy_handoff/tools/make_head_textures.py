@@ -99,6 +99,48 @@ def write_glb(path, gltf, binc, replace):
         fh.write(struct.pack("<I4s", len(out), b"BIN\0") + bytes(out))
 
 
+# ------------------------------------------------ the GLB's own triangles and UVs are the truth
+# The atlas is rasterised from the exact TEXCOORD_0 of the GLB it is written into; every GLB triangle is
+# matched to its build triangle (same corner positions) for the source UV, kind, normals and aux data.
+def glb_accessor(gltf, binc, i):
+    a = gltf["accessors"][i]
+    v = gltf["bufferViews"][a["bufferView"]]
+    nc = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
+    dt = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}[a["componentType"]]
+    size = np.dtype(dt).itemsize * nc
+    st = v.get("byteStride") or size
+    off = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+    raw = np.frombuffer(binc, np.uint8, count=st * (a["count"] - 1) + size, offset=off)
+    return np.lib.stride_tricks.as_strided(raw, (a["count"], size), (st, 1)).copy().view(dt).reshape(a["count"], nc)
+
+
+_g, _b = read_glb(os.path.join(rig_dir, "avatar_core.glb"))
+_pr = _g["meshes"][0]["primitives"][0]
+_gp = glb_accessor(_g, _b, _pr["attributes"]["POSITION"]).astype(np.float64)
+GP = np.stack([_gp[:, 0], -_gp[:, 2], _gp[:, 1]], 1)                 # glTF -> Blender coordinates
+_gu = glb_accessor(_g, _b, _pr["attributes"]["TEXCOORD_0"]).astype(np.float64)
+GUV = np.stack([_gu[:, 0], 1.0 - _gu[:, 1]], 1)                      # glTF v down -> Blender v up
+GT = glb_accessor(_g, _b, _pr["indices"]).reshape(-1, 3).astype(np.int64)
+PC = P[tri_v]
+d_, tmatch = cKDTree(PC.mean(1)).query(GP[GT].mean(1))
+assert d_.max() < 1e-5 and len(GT) == T, f"GLB / build triangles differ (max {d_.max():.2e}, {len(GT)} vs {T})"
+cd_ = np.linalg.norm(GP[GT][:, :, None, :] - PC[tmatch][:, None, :, :], axis=3)     # (T, glb corner, build corner)
+perm = cd_.argmin(2)
+assert np.take_along_axis(cd_, perm[:, :, None], 2).max() < 1e-5
+rows = tmatch[:, None]
+UVs = UVs[rows, perm]
+LN = LN[rows, perm]
+kind = kind[tmatch]
+ear_tri = ear_tri[tmatch]
+aux_a_v = np.zeros(len(GP), np.float32)
+aux_b_v = np.zeros(len(GP), np.float32)
+aux_a_v[GT] = aux_a[tri_v[rows, perm]]
+aux_b_v[GT] = aux_b[tri_v[rows, perm]]
+aux_a, aux_b = aux_a_v, aux_b_v
+P, tri_v, UVn = GP, GT, GUV[GT]
+uv_dev = np.abs(UVn - D["uv"][rows, perm]).max()
+log(f"GLB triangles matched to the build: {T}; GLB vs build UV max difference {uv_dev:.5f}")
+
 # -------------------------------------------------------------------------- source maps
 sg, sbin = read_glb(src_glb)
 smat = sg["materials"][0]
@@ -405,13 +447,8 @@ ns = cKDTree(feat[skin_pool]).query_ball_point(feat[q], 0.012, return_length=Tru
 fh = nh / np.maximum(nh + ns, 1)
 v_hair = np.zeros(len(tt), bool)
 v_skin = np.zeros(len(tt), bool)
-# Head sides: decided by the same-surface majority within 8 mm, so specks vanish and the texel-stepped
-# hair / skin boundary behind the ears becomes a smooth curve at that scale.
-nh8 = cKDTree(feat[hair_pool]).query_ball_point(feat[q], 0.008, return_length=True)
-ns8 = cKDTree(feat[skin_pool]).query_ball_point(feat[q], 0.008, return_length=True)
-fh8 = nh8 / np.maximum(nh8 + ns8, 1)
-v_hair[q] = ~hair_now[q] & (((fh > 0.80) & (nh + ns > 20)) | ((fh8 > 0.5) & (nh8 + ns8 > 8)))
-v_skin[q] = hair_now[q] & (((fh < 0.20) & (nh + ns > 20)) | ((fh8 < 0.5) & (nh8 + ns8 > 8)))
+v_hair[q] = ~hair_now[q] & (fh > 0.80) & (nh + ns > 20)
+v_skin[q] = hair_now[q] & (fh < 0.20) & (nh + ns > 20)
 repaint |= v_hair | v_skin
 target_cls = np.where(v_hair, 1, np.where(v_skin, 0, target_cls))
 log(f"same-surface vote on the head sides: {int(v_hair.sum())} texels -> hair, {int(v_skin.sum())} texels -> skin")
@@ -487,6 +524,9 @@ for c in studs:
     crust = near & o & (sat(base) < 0.30) & (lum(base) > 0.22) & ~hair_now
     repaint |= crust
     target_cls = np.where(crust, 0, target_cls)
+if os.environ.get("HEAD_TEX_DEBUG"):
+    np.savez(os.environ["HEAD_TEX_DEBUG"], pos=pos, repaint=repaint, target=target_cls, flip=flip_tri[tt], to_hair=to_hair,
+             v_hair=v_hair, v_blob=v_blob, m_hair=m_hair, face=face_zone, kt=kt)
 fill = (kt == K_FILL) | repaint
 good = o & ~repaint
 good_cls = is_hair_col(base).astype(np.int8)
@@ -509,13 +549,6 @@ for cls in (-1, 0, 1):
     rough[sel] = np.einsum("nk,nk->n", w, rough[src_i])
     nts[sel] = [0.0, 0.0, 1.0]
 log("inpainting done")
-# Ear skin: every skin texel on the ears takes the median of its 24 nearest clean ear-skin texels
-# (lum > 0.30), so no dark speck or crust can survive while the broad ear shading stays.
-ear_skin = o & ear_zone & ~is_hair_col(base)
-clean = np.flatnonzero(ear_skin & (lum(base) > 0.30))[::2]
-_, jj = cKDTree(pos[clean]).query(pos[ear_skin], k=24)
-base[ear_skin] = np.median(base[clean][jj], axis=1)
-log(f"ear skin cleaned: {int(ear_skin.sum())} texels")
 
 # ------------------------------------------------------------------ 5. procedural surfaces
 ao = np.ones(len(tt))
