@@ -22,8 +22,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 SHADER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shaders")
-TEXTURE_MAX = 2048          # textures are downscaled to this; Column 3 is about 1000 px wide
-VERTEX_STRIDE = 64          # pos 12 | normal 12 | uv 8 | joints uvec4 16 | weights 16
+# Per-channel texture limits (rendering-instructions.md 6): full 4K detail for colour and normal maps.
+TEXTURE_MAX = {"base": 4096, "normal": 4096, "mr": 2048, "emissive": 2048}
+MSAA_SAMPLES = 4            # on-GPU resolve before readback; falls back to 1 if unsupported
+MAX_ANISOTROPY = 16.0
+VERTEX_STRIDE = 80          # pos 12 | normal 12 | uv 8 | joints uvec4 16 | weights 16 | tangent 16 (xyz, w sign; 0 = none)
 UBO_SIZE = 784              # view, proj, joints[8], cameraPos, baseColor, emissive, mrn, morphWeights[4], morphInfo
 MAX_MORPHS = 16             # GLB targets beyond this are dropped (logged once)
 MAX_JOINTS = 8
@@ -77,8 +80,12 @@ class GlbModel:
             joints = np.zeros((count, 4), np.uint32)
             weights = np.tile(np.array([1, 0, 0, 0], np.float32), (count, 1))
 
-        vtx = np.zeros(count, dtype=[("p", "<f4", 3), ("n", "<f4", 3), ("t", "<f4", 2), ("j", "<u4", 4), ("w", "<f4", 4)])
-        vtx["p"], vtx["n"], vtx["t"], vtx["j"], vtx["w"] = pos, normal, uv, joints, weights
+        # glTF TANGENT (MikkTSpace, w = bitangent sign); a GLB without it keeps the screen-derivative frame
+        tangent = self._read(attrs["TANGENT"]).astype(np.float32) if "TANGENT" in attrs else np.zeros((count, 4), np.float32)
+        self.has_tangents = "TANGENT" in attrs
+        vtx = np.zeros(count, dtype=[("p", "<f4", 3), ("n", "<f4", 3), ("t", "<f4", 2), ("j", "<u4", 4), ("w", "<f4", 4),
+                                     ("tg", "<f4", 4)])
+        vtx["p"], vtx["n"], vtx["t"], vtx["j"], vtx["w"], vtx["tg"] = pos, normal, uv, joints, weights, tangent
         assert vtx.itemsize == VERTEX_STRIDE
         self.vertices = vtx.tobytes()
         idx = self._read(prim["indices"]).ravel()
@@ -141,14 +148,24 @@ class GlbModel:
         self.base_color_factor = pbr.get("baseColorFactor", [1, 1, 1, 1])
         self.metallic_factor = pbr.get("metallicFactor", 1.0)
         self.roughness_factor = pbr.get("roughnessFactor", 1.0)
-        self.emissive_factor = mat.get("emissiveFactor", [0, 0, 0])
+        strength = mat.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
+        self.emissive_factor = [c * strength for c in mat.get("emissiveFactor", [0, 0, 0])]
+        extras = mat.get("extras", {})
+        self.skin_sss = float(extras.get("avatar_skin_sss", 0.0))   # 0 = hard-surface (cyborg)
+        # Skin path (head avatar, fix-immediately.md Directive 5): dielectric F0 from the material extras,
+        # front-face normals and geometric specular anti-aliasing. 0 = the cyborg's original shading.
+        self.skin_f0 = float(extras.get("avatar_skin_f0", 0.0))
         self.normal_scale = mat.get("normalTexture", {}).get("scale", 1.0)
+        # A material may ask for all of its maps at one size (the head: a single 4K atlas).
+        tex_max = dict(TEXTURE_MAX)
+        if extras.get("avatar_texture_max"):
+            tex_max = {k: int(extras["avatar_texture_max"]) for k in tex_max}
         # name -> (list of mip QImages or None, srgb)
         self.textures = {
-            "base": (self._texture(pbr.get("baseColorTexture"), (255, 255, 255, 255)), True),
-            "mr": (self._texture(pbr.get("metallicRoughnessTexture"), (255, 255, 255, 255)), False),
-            "normal": (self._texture(mat.get("normalTexture"), (128, 128, 255, 255)), False),
-            "emissive": (self._texture(mat.get("emissiveTexture"), (255, 255, 255, 255)), True),
+            "base": (self._texture(pbr.get("baseColorTexture"), (255, 255, 255, 255), tex_max["base"]), True),
+            "mr": (self._texture(pbr.get("metallicRoughnessTexture"), (255, 255, 255, 255), tex_max["mr"]), False),
+            "normal": (self._texture(mat.get("normalTexture"), (128, 128, 255, 255), tex_max["normal"]), False),
+            "emissive": (self._texture(mat.get("emissiveTexture"), (255, 255, 255, 255), tex_max["emissive"]), True),
         }
         self._data = None
 
@@ -216,7 +233,7 @@ class GlbModel:
             out = out.astype(np.float32) / np.iinfo(dtype).max
         return out
 
-    def _texture(self, ref, fallback):
+    def _texture(self, ref, fallback, max_size):
         if not ref:
             img = QImage(1, 1, QImage.Format.Format_RGBA8888)
             img.fill(int.from_bytes(bytes(fallback[::-1]), "big"))
@@ -227,15 +244,19 @@ class GlbModel:
         img = QImage.fromData(self._data[start:start + view["byteLength"]])
         if img.isNull():
             raise ValueError(f"could not decode texture image {ref['index']}")
-        img = img.convertToFormat(QImage.Format.Format_RGBA8888)
-        if max(img.width(), img.height()) > TEXTURE_MAX:
-            img = img.scaled(TEXTURE_MAX, TEXTURE_MAX, Qt.AspectRatioMode.KeepAspectRatio,
+        # 16-bit maps (the head's normal map) stay 16-bit end to end; everything else is RGBA8
+        wide = img.depth() == 64 or img.format() in (QImage.Format.Format_RGBX64, QImage.Format.Format_RGBA64,
+                                                       QImage.Format.Format_Grayscale16)
+        img = img.convertToFormat(QImage.Format.Format_RGBA64 if wide else QImage.Format.Format_RGBA8888)
+        if max(img.width(), img.height()) > max_size:
+            img = img.scaled(max_size, max_size, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
         mips = [img]
         while mips[-1].width() > 1 or mips[-1].height() > 1:
             last = mips[-1]
             mips.append(last.scaled(max(1, last.width() // 2), max(1, last.height() // 2),
-                                    Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                                    Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+                                    ).convertToFormat(img.format()))
         return mips
 
 
@@ -292,8 +313,15 @@ class MeshyModelRenderer:
             try:
                 self._init_vulkan()
                 self._ready = True
+                try:
+                    import meshy_visemes
+                    meshy_visemes.set_targets(self._model.target_names)
+                except Exception as exc:
+                    _log(f"WARNING: viseme solver not told the GLB shapes: {exc!r}")
                 _log(f"Vulkan renderer ready on {self.gpu_name}: {self._model.vertex_count} vertices, "
-                     f"{self._model.index_count // 3} triangles from {self.path}")
+                     f"{self._model.index_count // 3} triangles, {len(self._model.target_names)} morph targets, "
+                     f"MSAA x{self.samples}, anisotropy {self.aniso:.0f}, skin SSS {self._model.skin_sss:.2f} "
+                     f"from {self.path}")
             except Exception as exc:
                 self.failed = True
                 _log(f"ERROR: Vulkan init failed: {exc!r} (Column 3 stays empty)")
@@ -357,7 +385,14 @@ class MeshyModelRenderer:
         self.wire_supported = bool(feats.fillModeNonSolid)
         if not self.wire_supported:
             _log("WARNING: GPU lacks fillModeNonSolid; wireframe mode unavailable")
-        enabled = vk.VkPhysicalDeviceFeatures(fillModeNonSolid=vk.VK_TRUE if self.wire_supported else vk.VK_FALSE)
+        self.aniso = min(MAX_ANISOTROPY, float(vk.vkGetPhysicalDeviceProperties(self.gpu).limits.maxSamplerAnisotropy)) \
+            if feats.samplerAnisotropy else 1.0
+        limits = vk.vkGetPhysicalDeviceProperties(self.gpu).limits
+        want = {4: vk.VK_SAMPLE_COUNT_4_BIT, 2: vk.VK_SAMPLE_COUNT_2_BIT}.get(MSAA_SAMPLES, vk.VK_SAMPLE_COUNT_1_BIT)
+        both = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts
+        self.samples = want if both & want else vk.VK_SAMPLE_COUNT_1_BIT
+        enabled = vk.VkPhysicalDeviceFeatures(fillModeNonSolid=vk.VK_TRUE if self.wire_supported else vk.VK_FALSE,
+                                              samplerAnisotropy=vk.VK_TRUE if self.aniso > 1.0 else vk.VK_FALSE)
         self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(
             queueCreateInfoCount=1, pQueueCreateInfos=[qinfo], pEnabledFeatures=enabled), None)
         self.queue = vk.vkGetDeviceQueue(self.device, qfam, 0)
@@ -369,18 +404,19 @@ class MeshyModelRenderer:
         self.fence = self._keep(vk.vkDestroyFence, vk.vkCreateFence(d, vk.VkFenceCreateInfo(), None))
 
         host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-        self.vbuf = self._buffer_with_data(m.vertices, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-        self.ibuf = self._buffer_with_data(m.indices, vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
+        self.vbuf = self._buffer_device_local(m.vertices, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        self.ibuf = self._buffer_device_local(m.indices, vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
         self.ubuf, self.umem = self._buffer(UBO_SIZE, vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, host)
-        self.mbuf = self._buffer_with_data(m.morph_deltas, vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+        self.mbuf = self._buffer_device_local(m.morph_deltas, vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
         self.morph_size = len(m.morph_deltas)
         m.morph_deltas = None
 
         self.sampler = self._keep(vk.vkDestroySampler, vk.vkCreateSampler(d, vk.VkSamplerCreateInfo(
             magFilter=vk.VK_FILTER_LINEAR, minFilter=vk.VK_FILTER_LINEAR, mipmapMode=vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
             addressModeU=vk.VK_SAMPLER_ADDRESS_MODE_REPEAT, addressModeV=vk.VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            addressModeW=vk.VK_SAMPLER_ADDRESS_MODE_REPEAT, mipLodBias=0.0, anisotropyEnable=vk.VK_FALSE,
-            maxAnisotropy=1.0, compareEnable=vk.VK_FALSE, compareOp=vk.VK_COMPARE_OP_ALWAYS, minLod=0.0,
+            addressModeW=vk.VK_SAMPLER_ADDRESS_MODE_REPEAT, mipLodBias=0.0,
+            anisotropyEnable=vk.VK_TRUE if self.aniso > 1.0 else vk.VK_FALSE,
+            maxAnisotropy=self.aniso, compareEnable=vk.VK_FALSE, compareOp=vk.VK_COMPARE_OP_ALWAYS, minLod=0.0,
             maxLod=16.0, borderColor=vk.VK_BORDER_COLOR_INT_OPAQUE_BLACK, unnormalizedCoordinates=vk.VK_FALSE), None))
         views = {name: self._texture(mips, srgb) for name, (mips, srgb) in m.textures.items()}
         m.textures = None                                   # free the CPU copies
@@ -445,6 +481,23 @@ class MeshyModelRenderer:
             self._keep(vk.vkDestroyBuffer, buf)
         return buf, mem
 
+    def _buffer_device_local(self, data: bytes, usage):
+        """Upload through a staging buffer into DEVICE_LOCAL memory (vertex fetch / SSBO speed)."""
+        host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        sbuf, smem = self._buffer(len(data), vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, keep=False)
+        ptr = vk.vkMapMemory(self.device, smem, 0, len(data), 0)
+        vk.ffi.memmove(ptr, data, len(data))
+        vk.vkUnmapMemory(self.device, smem)
+        buf, _ = self._buffer(len(data), usage | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        vk.vkBeginCommandBuffer(self.cmd, vk.VkCommandBufferBeginInfo(flags=vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT))
+        vk.vkCmdCopyBuffer(self.cmd, sbuf, buf, 1, [vk.VkBufferCopy(srcOffset=0, dstOffset=0, size=len(data))])
+        vk.vkEndCommandBuffer(self.cmd)
+        self._submit_and_wait()
+        vk.vkDestroyBuffer(self.device, sbuf, None)
+        vk.vkFreeMemory(self.device, smem, None)
+        return buf
+
     def _buffer_with_data(self, data: bytes, usage):
         host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         buf, mem = self._buffer(len(data), usage, host)
@@ -453,11 +506,12 @@ class MeshyModelRenderer:
         vk.vkUnmapMemory(self.device, mem)
         return buf
 
-    def _image(self, w, h, fmt, usage, mips=1, aspect=vk.VK_IMAGE_ASPECT_COLOR_BIT, keep=True):
+    def _image(self, w, h, fmt, usage, mips=1, aspect=vk.VK_IMAGE_ASPECT_COLOR_BIT, keep=True,
+               samples=vk.VK_SAMPLE_COUNT_1_BIT):
         d = self.device
         img = vk.vkCreateImage(d, vk.VkImageCreateInfo(
             imageType=vk.VK_IMAGE_TYPE_2D, format=fmt, extent=vk.VkExtent3D(width=w, height=h, depth=1),
-            mipLevels=mips, arrayLayers=1, samples=vk.VK_SAMPLE_COUNT_1_BIT, tiling=vk.VK_IMAGE_TILING_OPTIMAL,
+            mipLevels=mips, arrayLayers=1, samples=samples, tiling=vk.VK_IMAGE_TILING_OPTIMAL,
             usage=usage, sharingMode=vk.VK_SHARING_MODE_EXCLUSIVE, initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED), None)
         req = vk.vkGetImageMemoryRequirements(d, img)
         mem = vk.vkAllocateMemory(d, vk.VkMemoryAllocateInfo(
@@ -486,11 +540,16 @@ class MeshyModelRenderer:
         vk.vkResetFences(self.device, 1, [self.fence])
 
     def _texture(self, mips, srgb):
-        fmt = vk.VK_FORMAT_R8G8B8A8_SRGB if srgb else vk.VK_FORMAT_R8G8B8A8_UNORM
+        wide = mips[0].format() == QImage.Format.Format_RGBA64
+        if wide:
+            assert not srgb, "16-bit maps are linear data"
+            fmt, bpp = vk.VK_FORMAT_R16G16B16A16_UNORM, 8
+        else:
+            fmt, bpp = (vk.VK_FORMAT_R8G8B8A8_SRGB if srgb else vk.VK_FORMAT_R8G8B8A8_UNORM), 4
         levels = len(mips)
         img, view, _ = self._image(mips[0].width(), mips[0].height(), fmt,
                                    vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT, mips=levels)
-        blobs = [bytes(m.constBits())[: m.width() * m.height() * 4] for m in mips]
+        blobs = [bytes(m.constBits())[: m.width() * m.height() * bpp] for m in mips]
         total = sum(len(b) for b in blobs)
         host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         sbuf, smem = self._buffer(total, vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, keep=False)
@@ -520,20 +579,30 @@ class MeshyModelRenderer:
         return view
 
     def _make_render_pass(self):
+        msaa = self.samples != vk.VK_SAMPLE_COUNT_1_BIT
         color = vk.VkAttachmentDescription(
+            format=vk.VK_FORMAT_R8G8B8A8_UNORM, samples=self.samples,
+            loadOp=vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp=vk.VK_ATTACHMENT_STORE_OP_DONT_CARE if msaa else vk.VK_ATTACHMENT_STORE_OP_STORE,
+            stencilLoadOp=vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE, stencilStoreOp=vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL if msaa else vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        resolve = vk.VkAttachmentDescription(
             format=vk.VK_FORMAT_R8G8B8A8_UNORM, samples=vk.VK_SAMPLE_COUNT_1_BIT,
-            loadOp=vk.VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp=vk.VK_ATTACHMENT_STORE_OP_STORE,
+            loadOp=vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE, storeOp=vk.VK_ATTACHMENT_STORE_OP_STORE,
             stencilLoadOp=vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE, stencilStoreOp=vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
             initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED, finalLayout=vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
         depth = vk.VkAttachmentDescription(
-            format=self.depth_format, samples=vk.VK_SAMPLE_COUNT_1_BIT,
+            format=self.depth_format, samples=self.samples,
             loadOp=vk.VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp=vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
             stencilLoadOp=vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE, stencilStoreOp=vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
             initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED, finalLayout=vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
         subpass = vk.VkSubpassDescription(
             pipelineBindPoint=vk.VK_PIPELINE_BIND_POINT_GRAPHICS, colorAttachmentCount=1,
             pColorAttachments=[vk.VkAttachmentReference(attachment=0, layout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)],
-            pDepthStencilAttachment=vk.VkAttachmentReference(attachment=1, layout=vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL))
+            pDepthStencilAttachment=vk.VkAttachmentReference(attachment=1, layout=vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+            pResolveAttachments=[vk.VkAttachmentReference(attachment=2, layout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)]
+            if msaa else None)
         deps = [
             vk.VkSubpassDependency(srcSubpass=vk.VK_SUBPASS_EXTERNAL, dstSubpass=0,
                                    srcStageMask=vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -547,7 +616,8 @@ class MeshyModelRenderer:
                                    dstAccessMask=vk.VK_ACCESS_TRANSFER_READ_BIT),
         ]
         return vk.vkCreateRenderPass(self.device, vk.VkRenderPassCreateInfo(
-            attachmentCount=2, pAttachments=[color, depth], subpassCount=1, pSubpasses=[subpass],
+            attachmentCount=3 if msaa else 2, pAttachments=[color, depth, resolve] if msaa else [color, depth],
+            subpassCount=1, pSubpasses=[subpass],
             dependencyCount=len(deps), pDependencies=deps), None)
 
     def _shader(self, name):
@@ -566,7 +636,8 @@ class MeshyModelRenderer:
                   vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT, module=frag, pName="main")]
         attrs = [vk.VkVertexInputAttributeDescription(location=loc, binding=0, format=fmt, offset=off) for loc, fmt, off in (
             (0, vk.VK_FORMAT_R32G32B32_SFLOAT, 0), (1, vk.VK_FORMAT_R32G32B32_SFLOAT, 12), (2, vk.VK_FORMAT_R32G32_SFLOAT, 24),
-            (3, vk.VK_FORMAT_R32G32B32A32_UINT, 32), (4, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 48))]
+            (3, vk.VK_FORMAT_R32G32B32A32_UINT, 32), (4, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 48),
+            (5, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 64))]
         info = vk.VkGraphicsPipelineCreateInfo(
             stageCount=2, pStages=stages,
             pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
@@ -581,7 +652,7 @@ class MeshyModelRenderer:
                 depthBiasEnable=vk.VK_TRUE if depth_bias else vk.VK_FALSE,
                 depthBiasConstantFactor=depth_bias[0] if depth_bias else 0.0,
                 depthBiasSlopeFactor=depth_bias[1] if depth_bias else 0.0, depthBiasClamp=0.0),
-            pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=vk.VK_SAMPLE_COUNT_1_BIT),
+            pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=self.samples),
             pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(
                 depthTestEnable=vk.VK_TRUE, depthWriteEnable=vk.VK_TRUE if depth_write else vk.VK_FALSE,
                 depthCompareOp=compare),
@@ -611,12 +682,19 @@ class MeshyModelRenderer:
     def _create_target(self, w, h):
         vk.vkDeviceWaitIdle(self.device)
         self._destroy_target()
+        msaa = self.samples != vk.VK_SAMPLE_COUNT_1_BIT
         color, cview, ch = self._image(w, h, vk.VK_FORMAT_R8G8B8A8_UNORM,
                                        vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, keep=False)
         _, dview, dh = self._image(w, h, self.depth_format, vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                                   aspect=vk.VK_IMAGE_ASPECT_DEPTH_BIT, keep=False)
+                                   aspect=vk.VK_IMAGE_ASPECT_DEPTH_BIT, keep=False, samples=self.samples)
+        views = [cview, dview]
+        if msaa:                      # multisampled colour; `color` (1 sample) becomes the resolve target
+            _, mview, mh = self._image(w, h, vk.VK_FORMAT_R8G8B8A8_UNORM, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                       keep=False, samples=self.samples)
+            views = [mview, dview, cview]
+            dh = dh + mh
         fb = vk.vkCreateFramebuffer(self.device, vk.VkFramebufferCreateInfo(
-            renderPass=self.render_pass, attachmentCount=2, pAttachments=[cview, dview], width=w, height=h, layers=1), None)
+            renderPass=self.render_pass, attachmentCount=len(views), pAttachments=views, width=w, height=h, layers=1), None)
         host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         rbuf, rmem = self._buffer(w * h * 4, vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, keep=False)
         self._readback = vk.vkMapMemory(self.device, rmem, 0, w * h * 4, 0)
@@ -653,7 +731,7 @@ class MeshyModelRenderer:
         blob = b"".join(mat.T.astype(np.float32).tobytes() for mat in [view, proj, *joints])
         blob += np.array([*eye, 1.0], np.float32).tobytes()
         blob += np.array(m.base_color_factor, np.float32).tobytes()
-        blob += np.array([*m.emissive_factor, 0.0], np.float32).tobytes()
+        blob += np.array([*m.emissive_factor, m.skin_sss], np.float32).tobytes()       # w: skin SSS amount
         anim_t = (time.monotonic() - self._t0) % 1000.0          # mrn.w: animation clock (wireframe data flow)
         blob += np.array([m.metallic_factor, m.roughness_factor, m.normal_scale, anim_t], np.float32).tobytes()
         morphs = pose.get("morphs", {})
@@ -663,7 +741,10 @@ class MeshyModelRenderer:
                 _log(f"WARNING: morph '{name}' is not in the GLB (targets: {', '.join(m.target_names)}); ignored")
         weights = [float(morphs.get(name, 0.0)) for name in m.target_names] + [0.0] * MAX_MORPHS
         blob += np.array(weights[:MAX_MORPHS], np.float32).tobytes()
-        blob += np.array([m.vertex_count, len(m.target_names), 0, 0], np.uint32).tobytes()
+        # morphInfo.z: shading flags (bit 0: skin path), .w: skin F0 as float bits
+        flags = 1 if m.skin_f0 > 0.0 else 0
+        blob += np.array([m.vertex_count, len(m.target_names), flags, 0], np.uint32).tobytes()[:12]
+        blob += np.array([m.skin_f0], np.float32).tobytes()
         assert len(blob) == UBO_SIZE
         ptr = vk.vkMapMemory(self.device, self.umem, 0, UBO_SIZE, 0)
         vk.ffi.memmove(ptr, blob, UBO_SIZE)

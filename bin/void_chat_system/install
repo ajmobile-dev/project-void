@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd /python/bin/void_chat_system
+install -m 644 void-chat-window.service /etc/systemd/system/void-chat-window.service
+install -D -m 644 window.conf /etc/systemd/system/void_mcp_server.service.d/window.conf
+install -m 644 50-void-chat-window.rules /etc/polkit-1/rules.d/50-void-chat-window.rules
+systemctl daemon-reload
+systemctl start void-chat-window.service

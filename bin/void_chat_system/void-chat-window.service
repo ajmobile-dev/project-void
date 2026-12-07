@@ -1,0 +1,8 @@
+[Unit]
+Description=Track Void Moderator window lifetime
+PartOf=void_mcp_server.service
+
+[Service]
+Type=exec
+User=python
+ExecStart=/usr/bin/python3 /python/bin/void_chat_desktop.py --watch-window

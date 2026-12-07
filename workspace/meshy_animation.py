@@ -366,6 +366,8 @@ class MeshyAnimator:
         self.close = 0.0
         self.nod = 0.0
         self.mouth = {}                    # speech lip shapes from the solver (Phase B recipes)
+        self.bangs, self.bangs_vel = 0.0, 0.0   # hairBangsSway spring state
+        self._prev_turn = None
         self.base_emote = {}               # Rule 3 baseline emotion weights (set_emote)
         self.jaw = 0.0
         self.blink = 0.0
@@ -450,12 +452,25 @@ class MeshyAnimator:
         yaw = 0.060 * math.sin(t * 0.43 + 1.1)
         roll = 0.025 * math.sin(t * 0.31 + 0.4)
         n, h = self.NECK_SHARE, 1.0 - self.NECK_SHARE
+        import meshy_visemes
         from meshy_visemes import blend_emote
         speech = {"jawOpen": self.jaw, "mouthClose": self.close, **self.mouth}
         morphs = blend_emote(self.base_emote, speech, lock)          # Rule 3 (4.3)
         morphs["mouthClose"] = min(morphs.get("mouthClose", 0.0), morphs.get("jawOpen", 0.0))   # 7.1
         for eye in ("eyeBlinkLeft", "eyeBlinkRight"):
             morphs[eye] = max(self.blink, self.base_emote.get(eye, 0.0))
+        if "hairBangsSway" in meshy_visemes.TARGETS:
+            # Inertia: a damped spring pushed opposite to how fast the head (or the dragged model) turns.
+            turn = yaw + self.yaw
+            vel = 0.0 if self._prev_turn is None or dt <= 0 else (turn - self._prev_turn) / dt
+            self._prev_turn = turn
+            target = max(-1.0, min(1.0, -vel * 1.2)) + 0.12 * math.sin(t * 0.7)
+            omega, zeta = 7.0, 0.35
+            acc = -omega * omega * (self.bangs - target) - 2.0 * zeta * omega * self.bangs_vel
+            self.bangs_vel += acc * dt
+            self.bangs += self.bangs_vel * dt
+            self.bangs = max(-1.0, min(1.0, self.bangs))
+            morphs["hairBangsSway"] = self.bangs
         return {
             "bones": {"Neck": (pitch * n, yaw * n, roll * n), "Head": (pitch * h, yaw * h, roll * h)},
             "morphs": morphs,

@@ -58,7 +58,35 @@ VISEMES = {
 }
 VOWEL_VISEMES = {"UH", "AA", "EE", "OO", "OH", "ER"}
 ROUNDED_OR_SPREAD = {"OO", "OH", "ER", "SHCH", "EE"}       # lookahead targets (4.1)
-FULL_RECIPES = True            # Phase B: full ARKit recipes (needs the 16-target GLB)
+FULL_RECIPES = True            # use lip-shape recipes when the GLB has the shapes (see set_targets)
+
+# Recipe set for the human head GLB (rendering-instructions.md Sections 3 and 4.1 shape names).
+# Lip shapes come from its phoneme table; jawOpen / mouthClose keep the 4-target column above, so the
+# bug-fixes.md rules (jaw cap 0.55, MBP = jaw 0 / close 0 seal, mouthClose <= jawOpen) still hold.
+DOC_LIPS = {
+    "SIL": {}, "MBP": {},
+    "FV": {"mouthFrown": 0.22}, "TH": {"mouthSmile": 0.15}, "TDNL": {"mouthSmile": 0.15},
+    "SZ": {"mouthSmile": 0.30}, "SHCH": {"mouthFunnel": 0.65, "mouthPucker": 0.30}, "KGNG": {"mouthSmile": 0.10},
+    "ER": {"mouthFunnel": 0.45, "mouthPucker": 0.35}, "UH": {"mouthFunnel": 0.10}, "AA": {"mouthFunnel": 0.15},
+    "EE": {"mouthSmile": 0.80}, "OO": {"mouthPucker": 0.95, "mouthFunnel": 0.25}, "OH": {"mouthFunnel": 0.70},
+}
+RECIPE_SET = "arkit"           # "arkit" (cyborg Phase B shapes), "doc" (human head), "fallback" (jaw only)
+TARGETS = set()                # morph target names of the loaded GLB
+
+
+def set_targets(names) -> None:
+    """Pick the recipe set from the morph targets the loaded GLB has (called by the renderer)."""
+    global RECIPE_SET, TARGETS
+    names = set(names)
+    TARGETS = names
+    RECIPE_SET = "arkit" if "mouthPressLeft" in names else ("doc" if "mouthSmile" in names else "fallback")
+    _log(f"recipe set: {RECIPE_SET}")
+
+
+def lips(viseme: str) -> dict:
+    if not FULL_RECIPES or RECIPE_SET == "fallback":
+        return {}
+    return dict(DOC_LIPS[viseme] if RECIPE_SET == "doc" else VISEMES[viseme][2])
 # Section 3 full-recipe jawOpen per viseme (TH without tongueOut, 7.2); all still capped at JAW_CAP.
 FULL_JAW = {"SIL": 0.0, "MBP": 0.0, "FV": 0.10, "TH": 0.18, "TDNL": 0.14, "SZ": 0.08, "SHCH": 0.14,
             "KGNG": 0.22, "ER": 0.22, "UH": 0.24, "AA": 0.52, "EE": 0.26, "OO": 0.18, "OH": 0.42}
@@ -244,19 +272,19 @@ class VisemeSolver:
         if e is None or self._gated(t):
             return dict(VISEMES["SIL"][1]), True
         weights = dict(VISEMES[e.viseme][1])
-        if FULL_RECIPES:                                   # lip shapes carry the shaping; no mouthClose
+        if FULL_RECIPES and RECIPE_SET == "arkit":         # lip shapes carry the shaping; no mouthClose
             weights = {"jawOpen": FULL_JAW[e.viseme], "mouthClose": 0.0}
         if e.viseme in VOWEL_VISEMES:
             stress = 1.15 if e.stress == 1 else (1.0 if e.stress == 2 else 0.85)
             gain = self._gain.get(i, 1.0)
             weights["jawOpen"] *= stress * (0.6 + 0.4 * gain)
         weights["jawOpen"] = min(weights["jawOpen"], JAW_CAP)
-        if FULL_RECIPES:
-            recipe = dict(VISEMES[e.viseme][2])
+        recipe = lips(e.viseme)
+        if recipe or RECIPE_SET != "fallback":
             j, nxt = self._active(t + LOOKAHEAD_S)
             if nxt is not None and nxt is not e and nxt.viseme in ROUNDED_OR_SPREAD and e.viseme != "MBP":
                 k = 1.0 - (nxt.start - t) / LOOKAHEAD_S
-                for name, v in VISEMES[nxt.viseme][2].items():
+                for name, v in lips(nxt.viseme).items():
                     recipe[name] = max(recipe.get(name, 0.0), v * k)
             weights.update(recipe)
         return weights, False
@@ -276,8 +304,7 @@ class VisemeSolver:
         hit = [i for i in self.mbp_frames if self.events[i].start < t_now + dt / 2 and self.events[i].end > t_prev]
         if hit:
             self.state = {k: 0.0 for k in self.state}            # snap, unfiltered
-            if FULL_RECIPES:                                     # lips pressed and rolled in (MBP recipe)
-                self.state.update(VISEMES["MBP"][2])
+            self.state.update(lips("MBP"))                      # lips pressed and rolled in (arkit set)
             self.lock = 1.0
             for i in hit:
                 self.mbp_frames[i] += 1

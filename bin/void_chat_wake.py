@@ -13,9 +13,9 @@ import psycopg
 from void_chat_server import DEFAULT_DSN, STATE_DIR
 
 
-def addressed(text, parent_author, parent_role):
-    return (parent_author, parent_role) == ("jerry", "ai") or bool(
-        re.search(r"(?<![\w@])@jerry(?![\w-])", text, re.I))
+def addressed(text, parent_author, parent_role, participant="jerry"):
+    return (parent_author, parent_role) == (participant, "ai") or bool(
+        re.search(rf"(?<![\w@])@{re.escape(participant)}(?![\w-])", text, re.I))
 
 
 def run(thread, codex):
@@ -38,6 +38,9 @@ def run(thread, codex):
                             ORDER BY m.id LIMIT 50""", (last,)).fetchall()
                         for mid, body, parent, role in rows:
                             if addressed(body, parent, role):
+                                if db.execute("SELECT 1 FROM chat.moderation_state_floor WHERE paused").fetchone():
+                                    time.sleep(2)
+                                    break
                                 prompt = (f"Andy addressed Jerry in void-chat message #{mid}. Use the "
                                           f"void-chat tools to read message #{mid} and reply there as Jerry "
                                           f"with reply_to={mid}. Skip hidden or already answered messages.")

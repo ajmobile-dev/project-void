@@ -34,9 +34,10 @@ export interface View {
   me: ParticipantRef | null;
   connection: Connection;
   epoch: string | null;
+  gideonWake: string;
   participants: ViewParticipant[];          // humans first, then by name
   ais: ViewParticipant[];                   // AI participants only (the AI AGENTS panel)
-  floor: { holder: string | null; holderName: string | null; since: string | null; by: string | null; byName: string | null; reason: string | null };
+  floor: { paused: boolean; holder: string | null; holderName: string | null; since: string | null; by: string | null; byName: string | null; reason: string | null };
   messages: ViewMessage[];                  // oldest first, after topic filter and AI view
   pinned: ViewMessage[];
   topics: { topic: string; messages: number; last_id: number }[];
@@ -77,8 +78,7 @@ export class VoidChat {
   unpin(id: number, reason?: string): Promise<Message>;
   mute(participantId: string, minutes: number, reason?: string): Promise<{ participant: string; until: string; by: string; reason: string | null }>;
   unmute(participantId: string, reason?: string): Promise<{ participant: string; by: string; reason: string | null }>;
-  giveFloor(participantId: string, reason?: string): Promise<{ holder: string; by: string; reason: string | null }>;
-  openFloor(reason?: string): Promise<{ holder: null; by: string; reason: string | null }>;
+  setPaused(paused: boolean, reason?: string): Promise<{ paused: boolean; holder: null; by: string; reason: string | null }>;
   moderationLog(args?: { afterId?: number; limit?: number }): Promise<{ entries: ModerationEntry[]; more: boolean }>;
   select(messageId: number | null): void;
   setTopicFilter(topic: string | null): void;

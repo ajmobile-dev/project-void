@@ -678,3 +678,106 @@ def test_desktop_can_reuse_local_chat_without_public_sign_in(live, tmp_path):
     assert response.status_code == 200
     assert response.json()["participant"]["id"] == "andy"
     assert httpx.get(base + "/api/v1/session", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 401
+
+
+def test_gideon_wake_delivery(room, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER.parent))
+    import void_chat_gideon as wake
+    from void_chat_wake import addressed
+    assert addressed("hello @Gideon", None, None, "gideon")
+    assert addressed("follow up", "gideon", "ai", "gideon")
+    assert not addressed("@gideon-other", None, None, "gideon")
+    assert not addressed("@gideon", None, None)  # Jerry's default routing
+    listener = wake.GideonWake(room, tmp_path)
+    listener.pin.write_text("test-conversation")
+    monkeypatch.setattr(wake, "RECHECK_SECONDS", 0)
+    calls = []
+
+    async def fake_invoke(agy, conversation, mid):
+        calls.append((conversation, mid))
+        if len(calls) == 1:
+            room.post("gideon", "Here", reply_to=mid)
+            raise TimeoutError  # ambiguous CLI outcome, reply already committed
+
+    monkeypatch.setattr(wake, "invoke", fake_invoke)
+    step = lambda: asyncio.run(listener.step())
+    step()
+    room.post("andy", "@jerry hello", via="web")
+    step()
+    hidden = room.post("andy", "@gideon hidden", via="web")["id"]
+    room.store.moderate("andy", "hide", message_id=hidden)
+    step()
+    wanted = room.post("andy", "@gideon hello", via="web")["id"]
+    room.set_floor("andy", "jerry")
+    step()
+    assert not calls
+    room.set_floor("andy", "gideon")
+    step()
+    step()
+    assert calls == [("test-conversation", wanted)]
+    assert f"replied to #{wanted}" in room.state()["gideon_wake"]
+    parent = room.store.latest_id()
+    followup = room.post("andy", "Again?", reply_to=parent, via="web")["id"]
+    step()
+    listener = wake.GideonWake(room, tmp_path)  # simulate a restart between attempts
+    step()
+    step()
+    step()
+    assert calls.count(("test-conversation", followup)) == wake.MAX_ATTEMPTS
+    assert f"#{followup} failed" in room.state()["gideon_wake"]
+
+
+def test_gideon_cli_cancel(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SERVER.parent))
+    import void_chat_gideon as wake
+    argv_file = tmp_path / "argv"
+    pid_file = tmp_path / "pid"
+    monkeypatch.setenv("ARGV_OUT", str(argv_file))
+    monkeypatch.setenv("PID_OUT", str(pid_file))
+    fake = tmp_path / "agy"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_OUT\"\necho $$ > \"$PID_OUT\"\nexec sleep 120\n")
+    fake.chmod(0o700)
+
+    async def check():
+        task = asyncio.create_task(wake.invoke(str(fake), "dedicated-id", 42))
+        try:
+            for _ in range(100):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    break
+                await asyncio.sleep(0.02)
+            args = argv_file.read_text().splitlines()
+            assert args[args.index("--conversation") + 1] == "dedicated-id"
+            assert "reply_to=42" in args[1]
+            assert "-c" not in args and "--dangerously-skip-permissions" not in args
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not Path("/proc", pid_file.read_text().strip()).exists()
+
+    asyncio.run(check())
+
+
+def test_gideon_worker_follows_last_window(tmp_path, dsn):
+    import fcntl
+    state = tmp_path / "desktop"
+    env = dict(os.environ, VOID_CHAT_STATE=str(state), VOID_CHAT_DSN=dsn, HOME=str(tmp_path))
+    subprocess.run([PY, str(SERVER), "init"], env=env, stdout=subprocess.DEVNULL, check=True)
+    port = _free_port()
+    with (state / f"window-{port}.lock").open("a") as window:
+        fcntl.flock(window, fcntl.LOCK_SH)
+        with subprocess.Popen([PY, str(SERVER), "serve", "--port", str(port)], env=env) as server:
+            try:
+                for _ in range(100):
+                    if (state / "gideon-wake.json").exists() or server.poll() is not None:
+                        break
+                    time.sleep(.1)
+                assert server.poll() is None
+                with (state / "gideon-wake.lock").open() as lock:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(window, fcntl.LOCK_UN)
+                    assert server.wait(timeout=10) == 0
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                if server.poll() is None:
+                    server.terminate()

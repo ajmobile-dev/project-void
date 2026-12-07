@@ -5,6 +5,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 layout(location = 3) in uvec4 inJoints;
 layout(location = 4) in vec4 inWeights;
+layout(location = 5) in vec4 inTangent;   // glTF TANGENT (xyz, w = bitangent sign); all zero when the GLB has none
 
 layout(set = 0, binding = 0) uniform Frame {
     mat4 view;
@@ -24,6 +25,7 @@ layout(std430, set = 0, binding = 5) readonly buffer Morphs { vec4 deltas[]; } m
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUV;
+layout(location = 3) out vec4 vTangent;
 
 void main() {
     mat4 skin = inWeights.x * f.joints[inJoints.x] + inWeights.y * f.joints[inJoints.y] +
@@ -43,5 +45,6 @@ void main() {
     vWorld = world.xyz;
     vNormal = mat3(skin) * nrm;
     vUV = inUV;
+    vTangent = vec4(mat3(skin) * inTangent.xyz, inTangent.w);
     gl_Position = f.proj * f.view * world;
 }

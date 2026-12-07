@@ -34,10 +34,11 @@ export class VoidChat {
     this._me = null;
     this._participants = new Map(); // id -> {id, name, role, presence, mutedUntil(ms|null)}
     this._messages = new Map();     // id -> message (contract §3)
-    this._floor = { holder: null, since: null, by: null, reason: null };
+    this._floor = { paused: false, holder: null, since: null, by: null, reason: null };
     this._topics = [];
     this._limits = null;
     this._epoch = null;
+    this._gideonWake = "";
     this._connection = "stopped";
     this._clearedThrough = 0;
     this._selectedId = null;
@@ -111,9 +112,10 @@ export class VoidChat {
     this._me = room.you;
     const before = this._epoch;
     this._epoch = room.epoch;
+    this._gideonWake = room.gideon_wake || "";
     this._participants.clear();
     for (const p of room.participants) this._participants.set(p.id, this._participantFrom(p));
-    this._floor = { holder: room.floor.holder, since: room.floor.since, by: room.floor.by, reason: room.floor.reason };
+    this._floor = { paused: !!room.floor.paused, holder: null, since: room.floor.since, by: room.floor.by, reason: room.floor.reason };
     for (const m of room.pinned) this._upsert(m);
     this._topics = room.topics;
     this._limits = room.limits;
@@ -206,8 +208,11 @@ export class VoidChat {
         this._participants.delete(d.participant.id);
         this._notice("left", `${d.participant.name} left`, d.participant);
         break;
+      case "gideon.wake":
+        this._gideonWake = d.text;
+        break;
       case "room.floor":
-        this._floor = { holder: d.holder, since: ev.time, by: d.by, reason: d.reason };
+        this._floor = { paused: !!d.paused, holder: null, since: ev.time, by: d.by, reason: d.reason };
         break;
       case "stream.resync":
         this.resync().then(() => this._notice("resync", "Reconnected and caught up.")).catch((e) => this._fail(e));
@@ -252,15 +257,11 @@ export class VoidChat {
     const p = this._participants.get(participantId); if (p) p.mutedUntil = null;
     this._armMuteTimer(); this._changed(); return r;
   }
-  async giveFloor(participantId, reason) {
-    const r = await this._do(this.api.setFloor(participantId, reason));
-    this._floor = { holder: participantId, since: new Date().toISOString(), by: this._me?.id, reason: reason ?? null };
-    this._changed(); return r;
-  }
-  async openFloor(reason) {
-    const r = await this._do(this.api.setFloor(null, reason));
-    this._floor = { holder: null, since: new Date().toISOString(), by: this._me?.id, reason: reason ?? null };
-    this._changed(); return r;
+  async setPaused(paused, reason) {
+    const r = await this._do(this.api.setFloor(paused, reason));
+    this._floor = { ...r, since: new Date().toISOString() };
+    this._changed();
+    return r;
   }
   /** The moderation history (contract §4.5); not kept in state. */
   moderationLog({ afterId = 0, limit = 50 } = {}) { return this._do(this.api.moderationLog({ afterId, limit })); }
@@ -313,6 +314,7 @@ export class VoidChat {
       me: this._me,
       connection: this._connection,
       epoch: this._epoch,
+      gideonWake: this._gideonWake,
       participants,
       ais: participants.filter((p) => p.role === "ai"),
       floor: { ...this._floor, holderName: this._floor.holder ? nameOf(this._floor.holder) : null, byName: this._floor.by ? nameOf(this._floor.by) : null },

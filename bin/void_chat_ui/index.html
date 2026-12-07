@@ -46,6 +46,8 @@
             <span id="agent-count" class="number"></span>
           </div>
           <div id="agents"></div>
+          <button id="wake-gideon" hidden>☀ Wake Gideon</button>
+          <small id="wake-status" role="status" hidden></small>
           <button id="about">ⓘ　About</button>
         </aside>
         <main class="stream panel">
@@ -59,7 +61,7 @@
             <select id="filter" aria-label="Filter by topic"></select
             ><label
               ><input id="ai-view" type="checkbox" /> What the AIs see</label
-            ><span id="floor"></span><button id="reopen" hidden>Reopen</button>
+            ><span id="floor"></span><button id="pause-ai" type="button" aria-pressed="false" title="Toggle between free chat and listening only">No floor</button>
           </div>
           <div id="banner" role="status" hidden></div>
           <form id="compose">

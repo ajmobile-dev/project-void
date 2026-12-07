@@ -112,7 +112,7 @@ export class VoidChatApi {
     return this.request("POST", `/api/v1/participants/${encodeURIComponent(participantId)}/unmute`, { reason });
   }
   floor() { return this.request("GET", "/api/v1/floor"); }
-  setFloor(holder, reason = null) { return this.request("PUT", "/api/v1/floor", { holder, reason }); }
+  setFloor(paused, reason = null) { return this.request("PUT", "/api/v1/floor", { paused, reason }); }
   moderationLog({ afterId = 0, limit = 50 } = {}) {
     return this.request("GET", `/api/v1/moderation?after_id=${Number(afterId) || 0}&limit=${Number(limit) || 50}`);
   }

@@ -197,7 +197,6 @@ function drawCards(ais) {
       head.append(avatar(p), name, badge(p.role), menu);
       const tags = el("div", null, "tags");
       tags.append(status(p));
-      if (p.hasFloor) tags.append(el("span", "Has floor", "pill floor"));
       if (p.muteLeft) tags.append(el("span", "", "pill muted"));
       const actions = el("div", null, "actions");
       if (p.muteLeft) actions.append(button("Unmute", () => chat.unmute(p.id)));
@@ -213,8 +212,6 @@ function drawCards(ais) {
         };
         actions.append(mute);
       }
-      if (!p.hasFloor)
-        actions.append(button("Give Floor", () => chat.giveFloor(p.id)));
       const wake = button("☀ Wake", async () => {
         await chat.send({text: "@" + p.id + " are you there?", topic: "wake"});
         toast("Called " + p.name + " in the room.");
@@ -492,8 +489,8 @@ function render(v) {
     }[v.connection] || v.connection;
   $("connection").className = "pill " + v.connection;
   banner();
-  $("floor").textContent = "Floor: " + (v.floor.holderName || "open");
-  $("reopen").hidden = !v.floor.holder;
+  $("floor").textContent = v.floor.paused ? "AI replies paused" : "Free chat";
+  $("pause-ai").setAttribute("aria-pressed", String(v.floor.paused));
   const filter = $("filter"),
     topics = v.topics.map((t) => t.topic);
   if (filter.dataset.key !== JSON.stringify(topics)) {
@@ -508,6 +505,10 @@ function render(v) {
   $("draft").maxLength = v.limits?.max_text_chars || 8000;
   $("topic").maxLength = v.limits?.max_topic_chars || 40;
   count();
+  const gideon = v.ais.find((p) => p.id === "gideon");
+  $("wake-gideon").hidden = !gideon || gideon.status === "active";
+  $("wake-status").textContent = v.gideonWake;
+  $("wake-status").hidden = !v.gideonWake;
   drawCards(v.ais.filter((p) => p.status === "active"));
   const visibleIds = new Set(v.messages.map((m) => m.id));
   $("clear-view").disabled = !v.messages.length;
@@ -521,6 +522,8 @@ function render(v) {
   );
   if (section === "Roster") drawRoster();
 }
+$("wake-gideon").onclick = (e) => run(e.currentTarget, () =>
+  chat.send({text: "@gideon are you there?", topic: "wake"}));
 $("clear-view").onclick = () => {
   setReply(null);
   chat.clearView();
@@ -528,7 +531,7 @@ $("clear-view").onclick = () => {
 $("show-earlier").onclick = () => chat.showEarlier();
 $("filter").onchange = (e) => chat.setTopicFilter(e.target.value || null);
 $("ai-view").onchange = (e) => chat.setAiView(e.target.checked);
-$("reopen").onclick = (e) => run(e.currentTarget, () => chat.openFloor());
+$("pause-ai").onclick = (e) => run(e.currentTarget, () => chat.setPaused(!view.floor.paused));
 function count() {
   $("counter").textContent =
     $("draft").value.length +

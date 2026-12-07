@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "python" &&
+        action.lookup("unit") == "void_mcp_server.service" &&
+        action.lookup("verb") == "start") {
+        return polkit.Result.YES;
+    }
+});

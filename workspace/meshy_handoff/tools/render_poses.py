@@ -109,6 +109,35 @@ cases = [
                       "mouthUpperUpLeft": 0.18, "mouthUpperUpRight": 0.18}, (0, 0, 0), MOUTH, FRONT, 0.6),
     ("28_viseme_MBP", {"mouthPressLeft": 0.45, "mouthPressRight": 0.45, "mouthRollLower": 0.20}, (0, 0, 0), MOUTH, FRONT, 0.6),
 ]
+if "mouthSmile" in keys:
+    # Human head (rendering-instructions.md Section 3 shape set): its own framing and shapes.
+    HM, HE, HF = (0.03, -0.4, -0.03), (0.04, -0.4, 0.27), (0, 0, 0.25)
+    cases = [
+        ("01_neutral_full", {}, (0, 0, 0), HF, FRONT, 1.6),
+        ("02_neutral_mouth", {}, (0, 0, 0), HM, FRONT, 0.42),
+        ("03_jawOpen", {"jawOpen": 1}, (0, 0, 0), HM, FRONT, 0.42),
+        ("04_jawOpen_side", {"jawOpen": 1}, (0, 0, 0), HM, SIDE, 0.5),
+        ("05_jawOpen_half", {"jawOpen": 0.5}, (0, 0, 0), HM, FRONT, 0.42),
+        ("06_jaw+mouthClose", {"jawOpen": 0.6, "mouthClose": 0.6}, (0, 0, 0), HM, FRONT, 0.42),
+        ("07_mouthFunnel", {"mouthFunnel": 1}, (0, 0, 0), HM, FRONT, 0.42),
+        ("08_mouthPucker_side", {"mouthPucker": 1}, (0, 0, 0), HM, SIDE, 0.5),
+        ("09_mouthSmile", {"mouthSmile": 1}, (0, 0, 0), HM, FRONT, 0.42),
+        ("10_mouthFrown", {"mouthFrown": 1}, (0, 0, 0), HM, FRONT, 0.42),
+        ("11_mouthUpperUp", {"mouthUpperUp": 1}, (0, 0, 0), HM, FRONT, 0.42),
+        ("12_viseme_AA", {"jawOpen": 0.52, "mouthFunnel": 0.15}, (0, 0, 0), HM, FRONT, 0.42),
+        ("13_neutral_eyes", {}, (0, 0, 0), HE, FRONT, 0.6),
+        ("14_blink_both", {"eyeBlinkLeft": 1, "eyeBlinkRight": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("15_blink_left", {"eyeBlinkLeft": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("16_eyeSquint", {"eyeSquint": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("17_eyeWide", {"eyeWide": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("18_browInnerUp", {"browInnerUp": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("19_browDown", {"browDown": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("20_cheekSquint_LR", {"cheekSquintLeft": 1, "cheekSquintRight": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("21_hairBangsSway", {"hairBangsSway": 1}, (0, 0, 0), HE, FRONT, 0.6),
+        ("22_side", {}, (0, 0, 0), HF, SIDE, 1.6),
+        ("23_nod+talk", {"jawOpen": 0.5}, (nod, 0, 0), HF, SIDE, 1.6),
+        ("24_turn+tilt", {}, (0, turn, tilt), HF, FRONT, 1.6),
+    ]
 for name, shapes, rot, centre, direction, scale in cases:
     # SkeletalState split: Neck takes 40% of the head rotation, Head the other 60%.
     pose(shapes, neck=tuple(0.4 * r for r in rot), head=tuple(0.6 * r for r in rot))

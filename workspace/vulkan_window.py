@@ -14,6 +14,8 @@ import json
 import math
 import os
 import sys
+from pathlib import Path
+import time
 
 # Ensure Chromium inside QtWebEngine uses Vulkan/Wayland cleanly on KDE Plasma.
 os.environ.setdefault(
@@ -35,15 +37,19 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
+    QUrl,
+    QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
+    QCheckBox,
+    QColorDialog,
     QFileDialog,
     QFileIconProvider,
     QFileSystemModel,
@@ -53,7 +59,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QListView,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
     QPushButton,
+    QSlider,
     QSplitter,
     QStackedWidget,
     QStyle,
@@ -66,6 +76,7 @@ from PySide6.QtWidgets import (
 )
 
 TITLE = "Vulkan Window Pane"
+SETTINGS_PATH = Path.home() / ".void_dashboard" / "settings.json"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
 MESHY_MODEL_PATH = "/python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.glb"
 MESHY_FRAME_MS = 33       # 16 ms (60 fps) measured 37-47 fps on the Quadro M600M: readback cannot sustain it
@@ -81,21 +92,22 @@ APP_ID = "vulkan-window-pane"
 RESTORED_SIZE = (960, 600)
 
 # Overlay & column colors (matching original Vulkan CLEAR_COLOR)
-CLEAR_RGBA = (20, 26, 41, 140)         # ~0.55 alpha
-TAB_COLUMN_RGBA = (20, 26, 41, 210)    # +50% opacity (~0.825 alpha)
+CLEAR_RGBA = (20, 26, 41, 140)         # legacy default fallback
+TAB_COLUMN_RGBA = (20, 26, 41, 210)    # legacy default fallback
+LIGHT_PANEL_RGBA = (248, 250, 253, 215)  # Unified Light theme base (#F8FAFD, ~84%)
+DARK_PANEL_RGBA = (19, 19, 20, 215)      # Unified Dark theme base (#131314, ~84%)
 
 # Cinematic IMAX top & bottom framing (1/16 top, 1/16 bottom -> center 7/8 viewport)
 IMAX_BAR_RATIO = 1 / 16
 IMAX_BAR_COLOR = QColor(4, 5, 8, 255)
 IMAX_EDGE_COLOR = QColor(255, 255, 255, 55)
 
-# Vertical separators (logical pixels)
-SEPARATOR_WIDTH = 2
-SEPARATOR_COLOR = QColor(255, 255, 255, 255)
+# Column boundary (logical pixels; columns meet flush with no white divider lines)
+SEPARATOR_WIDTH = 0
 TAB_SEPARATOR_X = 298
 
 # Static vertical tabs (left of TAB_SEPARATOR_X)
-TABS = ("Dashboard", "Filesystem", "Instruction Sets")
+TABS = ("Dashboard", "Filesystem", "Instruction Sets", "Settings")
 TAB_START_Y = 50
 TAB_MARGIN_X = 10
 TAB_HEIGHT = 32
@@ -107,13 +119,12 @@ TAB_HOVER_BG = QColor(194, 200, 210, 191)           # 75% opacity, brighter tint
 TAB_ACTIVE_FG = QColor(32, 33, 36, 255)             # 100% opacity (#202124)
 TAB_INACTIVE_FG = QColor(32, 33, 36, 191)           # 75% opacity
 
-# Top-right window controls
-BTN_W = 44
-BTN_H = 32
-BTN_GAP = 4
-BAR_PAD = 6
-BAR_MARGIN_X = 12
-BAR_MARGIN_Y = 10
+# Apple macOS Dark Mode titlebar (always dark, empty title, controls on the right)
+TITLEBAR_HEIGHT = 32
+TITLEBAR_BTN_DIAM = 12
+TITLEBAR_BTN_HIT = 20
+TITLEBAR_BTN_GAP = 8
+TITLEBAR_RIGHT_PAD = 14
 BUTTON_ORDER = ("minimize", "maximize", "close")
 
 
@@ -125,16 +136,16 @@ CHAT_HTML = r"""<!DOCTYPE html>
 <title>Dashboard Chat</title>
 <style>
   :root {
-    --bg-canvas: rgba(248, 250, 253, 0.94);
-    --bg-composer: #ffffff;
-    --bg-user-bubble: #e9eef6;
-    --bg-hover: rgba(68, 71, 70, 0.08);
-    --bg-chip: #eef3fc;
+    --bg-canvas: rgba(248, 250, 253, 0.96);
+    --bg-composer: rgba(255, 255, 255, 0.98);
+    --bg-user-bubble: rgba(233, 238, 246, 0.98);
+    --bg-hover: rgba(68, 71, 70, 0.10);
+    --bg-chip: rgba(238, 243, 252, 0.98);
     --text-primary: #1f1f1f;
-    --bg-topbar: rgba(248, 250, 253, 0.85);
-    --bg-pill: rgba(68, 71, 70, 0.07);
-    --bg-code: rgba(68, 71, 70, 0.08);
-    --bg-att: rgba(255, 255, 255, 0.78);
+    --bg-topbar: rgba(248, 250, 253, 0.96);
+    --bg-pill: rgba(68, 71, 70, 0.11);
+    --bg-code: rgba(68, 71, 70, 0.10);
+    --bg-att: rgba(255, 255, 255, 0.96);
     --bg-canvas-fade: rgba(248, 250, 253, 0);
     --text-secondary: #5f6368;
     --icon-color: #444746;
@@ -150,15 +161,15 @@ CHAT_HTML = r"""<!DOCTYPE html>
   }
 
   :root[data-theme="dark"] {
-    --bg-canvas: rgba(19, 19, 20, 0.94);
-    --bg-topbar: rgba(19, 19, 20, 0.88);
-    --bg-composer: #1e1f20;
-    --bg-user-bubble: #282a2c;
-    --bg-hover: rgba(232, 234, 237, 0.10);
-    --bg-chip: #2b2d30;
-    --bg-pill: rgba(232, 234, 237, 0.10);
-    --bg-code: rgba(232, 234, 237, 0.12);
-    --bg-att: rgba(30, 31, 32, 0.88);
+    --bg-canvas: rgba(19, 19, 20, 0.96);
+    --bg-topbar: rgba(19, 19, 20, 0.96);
+    --bg-composer: rgba(30, 31, 32, 0.98);
+    --bg-user-bubble: rgba(40, 42, 44, 0.98);
+    --bg-hover: rgba(232, 234, 237, 0.12);
+    --bg-chip: rgba(43, 45, 48, 0.98);
+    --bg-pill: rgba(232, 234, 237, 0.14);
+    --bg-code: rgba(232, 234, 237, 0.14);
+    --bg-att: rgba(30, 31, 32, 0.96);
     --bg-canvas-fade: rgba(19, 19, 20, 0);
     --text-primary: #e3e3e3;
     --text-secondary: #9aa0a6;
@@ -593,7 +604,6 @@ CHAT_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="topbar-right">
         <span class="model-pill">Dashboard</span>
-        <button id="theme-btn" class="theme-toggle" title="Switch to dark theme" type="button" aria-label="Toggle theme"></button>
       </div>
     </header>
 
@@ -666,7 +676,7 @@ CHAT_HTML = r"""<!DOCTYPE html>
 
   let pendingFiles = [];
   let recording = false;
-  let recognition = null;
+  let micStream = null;
 
   function sparkleSvg() {
     return `<svg width="22" height="22" viewBox="0 0 24 24" fill="none">
@@ -724,31 +734,41 @@ CHAT_HTML = r"""<!DOCTYPE html>
     micStatus.classList.toggle("active", recording);
   }
 
-  micBtn.addEventListener("click", () => {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function stopMicStream() {
+    if (micStream) {
+      try {
+        for (const track of micStream.getTracks()) track.stop();
+      } catch (_) {}
+      micStream = null;
+    }
+  }
+
+  // Note: Do NOT invoke window.webkitSpeechRecognition in QtWebEngine —
+  // QtWebEngine omits the media.mojom.SpeechRecognizer Mojo binder and kills
+  // the renderer process (reason 123) if SpeechRecognition.start() is called.
+  micBtn.addEventListener("click", async () => {
     if (recording) {
-      if (recognition) {
-        try { recognition.stop(); } catch (_) {}
-      }
+      stopMicStream();
       setRecording(false);
+      console.log("__VOID_MIC_STOP__");
       return;
     }
     setRecording(true);
-    if (SpeechRec) {
-      recognition = new SpeechRec();
-      recognition.continuous = false;
-      recognition.interimResults = true;
-      recognition.onresult = (ev) => {
-        let transcript = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          transcript += ev.results[i][0].transcript;
+    console.log("__VOID_MIC_START__");
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!recording) {
+          stopMicStream();
         }
-        inputEl.value = transcript;
-        autoResize();
-      };
-      recognition.onerror = () => setRecording(false);
-      recognition.onend = () => setRecording(false);
-      try { recognition.start(); } catch (_) { setRecording(false); }
+      } catch (err) {
+        micStatus.textContent = "Mic unavailable";
+        setTimeout(() => {
+          if (!recording) micStatus.textContent = "Listening...";
+        }, 1800);
+        setRecording(false);
+        console.log("__VOID_MIC_STOP__");
+      }
     }
   });
 
@@ -897,14 +917,18 @@ CHAT_HTML = r"""<!DOCTYPE html>
 
   window.setTheme = function(isDark) {
     document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
-    themeBtn.innerHTML = isDark ? SUN_SVG : MOON_SVG;
-    themeBtn.title = isDark ? "Switch to light theme" : "Switch to dark theme";
+    if (themeBtn) {
+      themeBtn.innerHTML = isDark ? SUN_SVG : MOON_SVG;
+      themeBtn.title = isDark ? "Switch to light theme" : "Switch to dark theme";
+    }
   };
   window.setTheme(false);
 
-  themeBtn.addEventListener("click", () => {
-    console.log("__VOID_THEME_TOGGLE__");
-  });
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      console.log("__VOID_THEME_TOGGLE__");
+    });
+  }
 </script>
 </body>
 </html>
@@ -1108,20 +1132,20 @@ class DropStagingTree(QTreeWidget):
     def _apply_style(self, drag_active: bool) -> None:
         if self._dark:
             border = "2px dashed #8ab4f8" if drag_active else "1px solid rgba(232, 234, 237, 0.14)"
-            bg = "rgba(40, 52, 74, 0.92)" if drag_active else "rgba(30, 31, 32, 0.94)"
+            bg = "rgba(40, 52, 74, 0.97)" if drag_active else "rgba(30, 31, 32, 0.98)"
             fg = "#e3e3e3"
             sel_bg = "rgba(138, 180, 248, 0.22)"
             sel_fg = "#e3e3e3"
-            hdr_bg = "rgba(38, 40, 43, 0.96)"
+            hdr_bg = "rgba(38, 40, 43, 0.99)"
             hdr_fg = "#9aa0a6"
             hdr_bdr = "rgba(232, 234, 237, 0.10)"
         else:
             border = "2px dashed #1a73e8" if drag_active else "1px solid rgba(68, 71, 70, 0.14)"
-            bg = "rgba(232, 240, 254, 0.92)" if drag_active else "rgba(255, 255, 255, 0.92)"
+            bg = "rgba(232, 240, 254, 0.97)" if drag_active else "rgba(255, 255, 255, 0.98)"
             fg = "#1f1f1f"
             sel_bg = "#e8f0fe"
             sel_fg = "#1f1f1f"
-            hdr_bg = "rgba(241, 243, 244, 0.95)"
+            hdr_bg = "rgba(241, 243, 244, 0.99)"
             hdr_fg = "#5f6368"
             hdr_bdr = "rgba(68, 71, 70, 0.12)"
         self.setStyleSheet(
@@ -1424,14 +1448,7 @@ class FilesystemPanel(QWidget):
         self.view_group.idClicked.connect(self._set_view_mode)
         toolbar.addWidget(view_bar)
 
-        self.theme_btn = QToolButton(top_pane)
-        self.theme_btn.setIcon(_make_view_icon("moon", QColor(48, 52, 58)))
-        self.theme_btn.setIconSize(QSize(16, 16))
-        self.theme_btn.setFixedSize(28, 28)
-        self.theme_btn.setToolTip("Switch to dark theme")
-        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_btn.clicked.connect(self.themeToggleRequested.emit)
-        toolbar.addWidget(self.theme_btn)
+
 
         top_layout.addLayout(toolbar)
 
@@ -1581,34 +1598,33 @@ class FilesystemPanel(QWidget):
         self.up_btn.setIcon(_make_view_icon("up", icon_col))
         for btn, kind in self._view_buttons:
             btn.setIcon(_make_view_icon(kind, icon_col))
-        self.theme_btn.setIcon(_make_view_icon("sun" if dark else "moon", icon_col))
-        self.theme_btn.setToolTip("Switch to light theme" if dark else "Switch to dark theme")
+
 
         if dark:
-            root_bg = "rgba(19, 19, 20, 0.94)"
-            surf_bg = "rgba(30, 31, 32, 0.94)"
-            ctrl_bg = "rgba(30, 31, 32, 0.90)"
+            root_bg = "rgba(19, 19, 20, 0.96)"
+            surf_bg = "rgba(30, 31, 32, 0.98)"
+            ctrl_bg = "rgba(30, 31, 32, 0.96)"
             fg = "#e3e3e3"
             muted = "#9aa0a6"
             bdr = "rgba(232, 234, 237, 0.14)"
             hover_bg = "rgba(232, 234, 237, 0.10)"
             checked_bg = "rgba(138, 180, 248, 0.22)"
             sel_bg = "rgba(138, 180, 248, 0.22)"
-            hdr_bg = "rgba(38, 40, 43, 0.96)"
+            hdr_bg = "rgba(38, 40, 43, 0.99)"
             hdr_bdr = "rgba(232, 234, 237, 0.10)"
             handle_bg = "rgba(232, 234, 237, 0.14)"
             handle_hover = "#8ab4f8"
         else:
-            root_bg = "rgba(248, 250, 253, 0.94)"
-            surf_bg = "rgba(255, 255, 255, 0.92)"
-            ctrl_bg = "rgba(255, 255, 255, 0.85)"
+            root_bg = "rgba(248, 250, 253, 0.96)"
+            surf_bg = "rgba(255, 255, 255, 0.98)"
+            ctrl_bg = "rgba(255, 255, 255, 0.96)"
             fg = "#1f1f1f"
             muted = "#5f6368"
             bdr = "rgba(68, 71, 70, 0.14)"
             hover_bg = "rgba(68, 71, 70, 0.08)"
             checked_bg = "#e8f0fe"
             sel_bg = "#e8f0fe"
-            hdr_bg = "rgba(241, 243, 244, 0.95)"
+            hdr_bg = "rgba(241, 243, 244, 0.99)"
             hdr_bdr = "rgba(68, 71, 70, 0.12)"
             handle_bg = "rgba(68, 71, 70, 0.16)"
             handle_hover = "#1a73e8"
@@ -1638,7 +1654,6 @@ class FilesystemPanel(QWidget):
             QToolButton:disabled {{ opacity: 0.4; }}
         """
         self.up_btn.setStyleSheet(solo_btn_qss)
-        self.theme_btn.setStyleSheet(solo_btn_qss)
         self.path_label.setStyleSheet(
             f"""
             QLabel {{
@@ -1782,71 +1797,488 @@ class FilesystemPanel(QWidget):
 
 
 
-class InstructionSetsPanel(QWidget):
-    """Minimal Instruction Sets view for the third tab with light/dark theme toggle."""
+class _InstructionRowWidget(QWidget):
+    """Single row in the instruction files list: checkbox, filename + path, and remove button."""
 
-    themeToggleRequested = Signal()
+    toggled = Signal(str, bool)
+    removeRequested = Signal(str)
+
+    def __init__(self, path: str, enabled: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.path = path
+        self._dark = False
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 8, 6)
+        layout.setSpacing(8)
+
+        self.checkbox = QCheckBox(self)
+        self.checkbox.setChecked(bool(enabled))
+        self.checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.checkbox.toggled.connect(self._on_toggled)
+        layout.addWidget(self.checkbox)
+
+        p_obj = Path(path)
+        self.name_label = QLabel(p_obj.name, self)
+        self.name_label.setToolTip(path)
+        layout.addWidget(self.name_label, 1)
+
+        parent_str = str(p_obj.parent)
+        home_str = str(Path.home())
+        if parent_str.startswith(home_str):
+            parent_str = "~" + parent_str[len(home_str):]
+        self.dir_label = QLabel(parent_str, self)
+        self.dir_label.setToolTip(path)
+        layout.addWidget(self.dir_label)
+
+        self.remove_btn = QToolButton(self)
+        self.remove_btn.setText("×")
+        self.remove_btn.setToolTip("Remove instruction file")
+        self.remove_btn.setFixedSize(22, 22)
+        self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_btn.clicked.connect(lambda: self.removeRequested.emit(self.path))
+        layout.addWidget(self.remove_btn)
+
+        self.set_dark_theme(False)
+
+    def is_enabled(self) -> bool:
+        return self.checkbox.isChecked()
+
+    def _on_toggled(self, checked: bool) -> None:
+        self._apply_text_style()
+        self.toggled.emit(self.path, checked)
+
+    def _apply_text_style(self) -> None:
+        enabled = self.checkbox.isChecked()
+        if self._dark:
+            fg = "#e3e3e3" if enabled else "#7d8288"
+            muted = "#9aa0a6" if enabled else "#666a70"
+        else:
+            fg = "#1f1f1f" if enabled else "#9aa0a6"
+            muted = "#5f6368" if enabled else "#aeb3b9"
+        weight = "500" if enabled else "400"
+        self.name_label.setStyleSheet(
+            f"font-size: 12.5px; font-weight: {weight}; color: {fg}; background: transparent;"
+        )
+        self.dir_label.setStyleSheet(
+            f"font-size: 11px; color: {muted}; background: transparent;"
+        )
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self._dark = dark
+        if dark:
+            muted = "#9aa0a6"
+            fg = "#e3e3e3"
+            hover = "rgba(232, 234, 237, 0.12)"
+            accent = "#8ab4f8"
+            cb_bdr = "rgba(232, 234, 237, 0.35)"
+        else:
+            muted = "#5f6368"
+            fg = "#1f1f1f"
+            hover = "rgba(68, 71, 70, 0.10)"
+            accent = "#1a73e8"
+            cb_bdr = "rgba(68, 71, 70, 0.35)"
+
+        self.checkbox.setStyleSheet(
+            f"""
+            QCheckBox {{ spacing: 0px; background: transparent; }}
+            QCheckBox::indicator {{
+                width: 15px;
+                height: 15px;
+                border-radius: 4px;
+                border: 1.5px solid {cb_bdr};
+                background: transparent;
+            }}
+            QCheckBox::indicator:checked {{
+                background: {accent};
+                border-color: {accent};
+            }}
+            """
+        )
+        self.remove_btn.setStyleSheet(
+            f"""
+            QToolButton {{
+                border: none;
+                border-radius: 5px;
+                background: transparent;
+                color: {muted};
+                font-size: 15px;
+                font-weight: 500;
+            }}
+            QToolButton:hover {{
+                background: {hover};
+                color: {fg};
+            }}
+            """
+        )
+        self._apply_text_style()
+
+
+class _InstructionDropList(QListWidget):
+    """QListWidget accepting drag-and-drop instruction files, one per row with checkboxes."""
+
+    filesChanged = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("InstrDropList")
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setSpacing(2)
+        self._dark = False
+        self._drag_active = False
+        self._rows: dict[str, tuple[QListWidgetItem, _InstructionRowWidget]] = {}
+
+    def _extract_paths(self, mime) -> list[str]:
+        paths: list[str] = []
+        if mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    local = url.toLocalFile()
+                    if local and os.path.isfile(local):
+                        paths.append(os.path.abspath(local))
+        elif mime.hasText():
+            for raw in mime.text().splitlines():
+                candidate = raw.strip().removeprefix("file://")
+                if candidate and os.path.isfile(candidate):
+                    paths.append(os.path.abspath(candidate))
+        return paths
+
+    def dragEnterEvent(self, event) -> None:
+        if self._extract_paths(event.mimeData()):
+            self._drag_active = True
+            self._apply_style()
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._extract_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._drag_active = False
+        self._apply_style()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        self._drag_active = False
+        self._apply_style()
+        paths = self._extract_paths(event.mimeData())
+        if paths:
+            added = False
+            for path in paths:
+                if self.add_instruction_file(path, enabled=True, emit=False):
+                    added = True
+            if added:
+                self.filesChanged.emit()
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def add_instruction_file(self, path: str, enabled: bool = True, emit: bool = True) -> bool:
+        norm = os.path.abspath(path)
+        if norm in self._rows:
+            return False
+        item = QListWidgetItem(self)
+        row_w = _InstructionRowWidget(norm, enabled=enabled, parent=self)
+        row_w.set_dark_theme(self._dark)
+        row_w.toggled.connect(lambda _p, _en: self.filesChanged.emit())
+        row_w.removeRequested.connect(self.remove_instruction_file)
+        item.setSizeHint(QSize(0, 34))
+        self.addItem(item)
+        self.setItemWidget(item, row_w)
+        self._rows[norm] = (item, row_w)
+        if emit:
+            self.filesChanged.emit()
+        return True
+
+    def remove_instruction_file(self, path: str) -> None:
+        entry = self._rows.pop(path, None)
+        if entry is None:
+            return
+        item, _row_w = entry
+        row_idx = self.row(item)
+        if row_idx >= 0:
+            self.takeItem(row_idx)
+        self.filesChanged.emit()
+
+    def clear_all(self) -> None:
+        if not self._rows:
+            return
+        self.clear()
+        self._rows.clear()
+        self.filesChanged.emit()
+
+    def entries(self) -> list[dict]:
+        out: list[dict] = []
+        for i in range(self.count()):
+            item = self.item(i)
+            w = self.itemWidget(item)
+            if isinstance(w, _InstructionRowWidget):
+                out.append({"path": w.path, "enabled": w.is_enabled()})
+        return out
+
+    def load_entries(self, entries: list[dict]) -> None:
+        self.clear()
+        self._rows.clear()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            path = entry.get("path")
+            if isinstance(path, str) and path.strip():
+                self.add_instruction_file(path, enabled=bool(entry.get("enabled", True)), emit=False)
+
+    def _apply_style(self) -> None:
+        if self._dark:
+            bg = "rgba(30, 31, 32, 0.98)"
+            bdr = "#8ab4f8" if self._drag_active else "rgba(232, 234, 237, 0.16)"
+            bdr_style = "solid" if self._drag_active else "dashed"
+            item_bg = "rgba(255, 255, 255, 0.04)"
+            item_hover = "rgba(255, 255, 255, 0.08)"
+        else:
+            bg = "rgba(255, 255, 255, 0.98)"
+            bdr = "#1a73e8" if self._drag_active else "rgba(68, 71, 70, 0.22)"
+            bdr_style = "solid" if self._drag_active else "dashed"
+            item_bg = "rgba(68, 71, 70, 0.04)"
+            item_hover = "rgba(68, 71, 70, 0.08)"
+
+        self.setStyleSheet(
+            f"""
+            QListWidget#InstrDropList {{
+                background: {bg};
+                border: 1.5px {bdr_style} {bdr};
+                border-radius: 10px;
+                padding: 4px;
+                outline: none;
+            }}
+            QListWidget#InstrDropList::item {{
+                background: {item_bg};
+                border-radius: 6px;
+                margin: 1px 0px;
+            }}
+            QListWidget#InstrDropList::item:hover {{
+                background: {item_hover};
+            }}
+            """
+        )
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self._dark = dark
+        self._apply_style()
+        for _item, row_w in self._rows.values():
+            row_w.set_dark_theme(dark)
+
+
+class InstructionSetsPanel(QWidget):
+    """Split Instruction Sets view: top drag-and-drop file list (with checkboxes), bottom supplemental text."""
+
+    instructionsChanged = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("InstrRoot")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._dark = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 12, 18, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 12, 18, 16)
+        layout.setSpacing(10)
 
         header_row = QHBoxLayout()
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(8)
-
         self.header_label = QLabel("Instruction Sets", self)
         header_row.addWidget(self.header_label)
         header_row.addStretch(1)
-
-        self.theme_btn = QToolButton(self)
-        self.theme_btn.setIconSize(QSize(16, 16))
-        self.theme_btn.setFixedSize(28, 28)
-        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_btn.clicked.connect(self.themeToggleRequested.emit)
-        header_row.addWidget(self.theme_btn)
         layout.addLayout(header_row)
 
         self.divider = QFrame(self)
         self.divider.setFixedHeight(1)
         layout.addWidget(self.divider)
 
-        self.subtitle = QLabel(
-            "Manage system prompts, persona rules, and reusable instruction profiles here.",
-            self,
+        # Vertical 50/50 split: top = instruction files drop list, bottom = supplemental text entry
+        self.splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(8)
+
+        # --- Top Half: Drag & Drop Instruction Files ---
+        top_pane = QWidget(self.splitter)
+        top_layout = QVBoxLayout(top_pane)
+        top_layout.setContentsMargins(0, 2, 0, 4)
+        top_layout.setSpacing(8)
+
+        top_hdr = QHBoxLayout()
+        top_hdr.setContentsMargins(0, 0, 0, 0)
+        top_hdr.setSpacing(6)
+        self.files_title = QLabel("Instruction Files", top_pane)
+        top_hdr.addWidget(self.files_title)
+        self.count_pill = QLabel("0 files", top_pane)
+        top_hdr.addWidget(self.count_pill)
+        top_hdr.addStretch(1)
+
+        self.clear_files_btn = QPushButton("Clear", top_pane)
+        self.clear_files_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_files_btn.setFixedHeight(26)
+        self.clear_files_btn.clicked.connect(self._on_clear_files)
+        self.clear_files_btn.hide()
+        top_hdr.addWidget(self.clear_files_btn)
+
+        self.add_file_btn = QPushButton("+ Add File", top_pane)
+        self.add_file_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_file_btn.setFixedHeight(26)
+        self.add_file_btn.clicked.connect(self._on_add_file_clicked)
+        top_hdr.addWidget(self.add_file_btn)
+        top_layout.addLayout(top_hdr)
+
+        self.drop_list = _InstructionDropList(top_pane)
+        self.drop_list.filesChanged.connect(self._on_files_changed)
+        top_layout.addWidget(self.drop_list, 1)
+
+        self.drop_hint = QLabel(
+            "Drag & drop instruction files here (one per row) or click + Add File. Use checkboxes to enable/disable.",
+            top_pane,
         )
-        self.subtitle.setWordWrap(True)
-        layout.addWidget(self.subtitle)
-        layout.addStretch(1)
+        self.drop_hint.setWordWrap(True)
+        top_layout.addWidget(self.drop_hint)
+
+        # --- Bottom Half: Supplemental Text Entry (Optional) ---
+        bottom_pane = QWidget(self.splitter)
+        bottom_layout = QVBoxLayout(bottom_pane)
+        bottom_layout.setContentsMargins(0, 6, 0, 0)
+        bottom_layout.setSpacing(8)
+
+        bot_hdr = QHBoxLayout()
+        bot_hdr.setContentsMargins(0, 0, 0, 0)
+        bot_hdr.setSpacing(6)
+        self.supp_title = QLabel("Supplemental Instructions", bottom_pane)
+        bot_hdr.addWidget(self.supp_title)
+        self.supp_opt_lbl = QLabel("Optional", bottom_pane)
+        bot_hdr.addWidget(self.supp_opt_lbl)
+        bot_hdr.addStretch(1)
+
+        self.clear_text_btn = QPushButton("Clear", bottom_pane)
+        self.clear_text_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_text_btn.setFixedHeight(24)
+        self.clear_text_btn.clicked.connect(self._on_clear_text)
+        self.clear_text_btn.hide()
+        bot_hdr.addWidget(self.clear_text_btn)
+        bottom_layout.addLayout(bot_hdr)
+
+        self.supplemental_edit = QPlainTextEdit(bottom_pane)
+        self.supplemental_edit.setObjectName("InstrSupplemental")
+        self.supplemental_edit.setPlaceholderText(
+            "Add supplemental instructions, overrides, or extra context here (leave blank if not needed)..."
+        )
+        self.supplemental_edit.textChanged.connect(self._on_supplemental_changed)
+        bottom_layout.addWidget(self.supplemental_edit, 1)
+
+        self.splitter.addWidget(top_pane)
+        self.splitter.addWidget(bottom_pane)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([320, 320])
+        layout.addWidget(self.splitter, 1)
 
         self.set_dark_theme(False)
+        self._refresh_counts()
+
+    def _on_add_file_clicked(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            None,
+            "Add Instruction File(s)",
+            str(Path.home()),
+            "Instruction Files (*.md *.txt *.json *.yaml *.yml *.prompt);;All Files (*)",
+        )
+        if not files:
+            return
+        added = False
+        for path in files:
+            if path and os.path.isfile(path):
+                if self.drop_list.add_instruction_file(path, enabled=True, emit=False):
+                    added = True
+        if added:
+            self._on_files_changed()
+
+    def _on_clear_files(self) -> None:
+        self.drop_list.clear_all()
+
+    def _on_clear_text(self) -> None:
+        self.supplemental_edit.clear()
+
+    def _on_files_changed(self) -> None:
+        self._refresh_counts()
+        self.instructionsChanged.emit()
+
+    def _on_supplemental_changed(self) -> None:
+        has_text = bool(self.supplemental_edit.toPlainText().strip())
+        self.clear_text_btn.setVisible(has_text)
+        self.instructionsChanged.emit()
+
+    def _refresh_counts(self) -> None:
+        items = self.drop_list.entries()
+        total = len(items)
+        enabled = sum(1 for it in items if it["enabled"])
+        if total == 0:
+            self.count_pill.setText("0 files")
+        else:
+            self.count_pill.setText(f"{enabled}/{total} enabled")
+        self.drop_hint.setVisible(total == 0)
+        self.clear_files_btn.setVisible(total > 0)
+
+    def get_state(self) -> dict:
+        return {
+            "files": self.drop_list.entries(),
+            "supplemental_text": self.supplemental_edit.toPlainText(),
+        }
+
+    def load_state(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            return
+        files = data.get("files")
+        if isinstance(files, list):
+            self.drop_list.load_entries(files)
+        supp = data.get("supplemental_text")
+        if isinstance(supp, str):
+            self.supplemental_edit.blockSignals(True)
+            self.supplemental_edit.setPlainText(supp)
+            self.supplemental_edit.blockSignals(False)
+            self.clear_text_btn.setVisible(bool(supp.strip()))
+        self._refresh_counts()
 
     def set_dark_theme(self, dark: bool) -> None:
-        icon_col = QColor(210, 214, 222) if dark else QColor(48, 52, 58)
-        self.theme_btn.setIcon(_make_view_icon("sun" if dark else "moon", icon_col))
-        self.theme_btn.setToolTip("Switch to light theme" if dark else "Switch to dark theme")
-
+        self._dark = dark
         if dark:
-            root_bg = "rgba(19, 19, 20, 0.94)"
+            root_bg = "rgba(19, 19, 20, 0.96)"
             fg = "#e3e3e3"
             muted = "#9aa0a6"
-            bdr = "rgba(232, 234, 237, 0.14)"
-            div = "rgba(232, 234, 237, 0.10)"
-            ctrl_bg = "rgba(30, 31, 32, 0.90)"
-            hover_bg = "rgba(232, 234, 237, 0.10)"
+            bdr = "rgba(232, 234, 237, 0.16)"
+            div = "rgba(232, 234, 237, 0.12)"
+            ctrl_bg = "rgba(30, 31, 32, 0.96)"
+            hover_bg = "rgba(232, 234, 237, 0.12)"
+            accent = "#8ab4f8"
+            pill_bg = "rgba(138, 180, 248, 0.20)"
+            add_fg = "#111317"
+            edit_bg = "rgba(30, 31, 32, 0.98)"
+            handle_bg = "rgba(232, 234, 237, 0.16)"
         else:
-            root_bg = "rgba(248, 250, 253, 0.94)"
+            root_bg = "rgba(248, 250, 253, 0.96)"
             fg = "#1f1f1f"
             muted = "#5f6368"
-            bdr = "rgba(68, 71, 70, 0.14)"
-            div = "rgba(68, 71, 70, 0.12)"
-            ctrl_bg = "rgba(255, 255, 255, 0.85)"
-            hover_bg = "rgba(68, 71, 70, 0.08)"
+            bdr = "rgba(68, 71, 70, 0.16)"
+            div = "rgba(68, 71, 70, 0.14)"
+            ctrl_bg = "rgba(255, 255, 255, 0.96)"
+            hover_bg = "rgba(68, 71, 70, 0.10)"
+            accent = "#1a73e8"
+            pill_bg = "#e8f0fe"
+            add_fg = "#ffffff"
+            edit_bg = "rgba(255, 255, 255, 0.98)"
+            handle_bg = "rgba(68, 71, 70, 0.16)"
 
         self.setStyleSheet(
             f"""
@@ -1855,22 +2287,824 @@ class InstructionSetsPanel(QWidget):
                 color: {fg};
                 font-family: "Noto Sans", "Inter", sans-serif;
             }}
+            QSplitter::handle:vertical {{
+                background: {handle_bg};
+                height: 2px;
+                margin: 3px 36px;
+                border-radius: 1px;
+            }}
             """
         )
         self.header_label.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {fg};")
         self.divider.setStyleSheet(f"background: {div}; border: none;")
-        self.subtitle.setStyleSheet(f"font-size: 13px; color: {muted};")
-        self.theme_btn.setStyleSheet(
+        self.files_title.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {fg}; background: transparent;")
+        self.supp_title.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {fg}; background: transparent;")
+        self.supp_opt_lbl.setStyleSheet(f"font-size: 11.5px; color: {muted}; background: transparent;")
+        self.drop_hint.setStyleSheet(f"font-size: 11.5px; color: {muted}; background: transparent;")
+        self.count_pill.setStyleSheet(
             f"""
-            QToolButton {{
+            QLabel {{
+                background: {pill_bg};
+                color: {accent};
+                border-radius: 8px;
+                padding: 1px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            """
+        )
+        self.add_file_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: {accent};
+                color: {add_fg};
+                border: none;
+                border-radius: 7px;
+                padding: 0 11px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ opacity: 0.9; }}
+            """
+        )
+        subtle_btn_qss = f"""
+            QPushButton {{
+                background: {ctrl_bg};
+                color: {muted};
                 border: 1px solid {bdr};
                 border-radius: 7px;
-                background: {ctrl_bg};
+                padding: 0 9px;
+                font-size: 11.5px;
             }}
-            QToolButton:hover {{ background: {hover_bg}; }}
+            QPushButton:hover {{
+                background: {hover_bg};
+                color: {fg};
+            }}
+        """
+        self.clear_files_btn.setStyleSheet(subtle_btn_qss)
+        self.clear_text_btn.setStyleSheet(subtle_btn_qss)
+        self.supplemental_edit.setStyleSheet(
+            f"""
+            QPlainTextEdit#InstrSupplemental {{
+                background: {edit_bg};
+                color: {fg};
+                border: 1px solid {bdr};
+                border-radius: 10px;
+                padding: 10px;
+                font-family: "Noto Sans", "Inter", sans-serif;
+                font-size: 12.5px;
+                selection-background-color: {accent};
+                selection-color: #ffffff;
+            }}
+            QPlainTextEdit#InstrSupplemental:focus {{
+                border: 1.5px solid {accent};
+            }}
+            """
+        )
+        self.drop_list.set_dark_theme(dark)
+
+class _ColumnBgControl(QFrame):
+    """Card with an opacity slider + color picker button + preset swatches for one column."""
+
+    changed = Signal(QColor)
+
+    PRESETS = (
+        ("#f8fafd", "Cloud Light"),
+        ("#eceff4", "Soft Mist"),
+        ("#131314", "Carbon Dark"),
+        ("#141a29", "Void Slate"),
+        ("#0f203d", "Midnight Blue"),
+        ("#0d262b", "Deep Teal"),
+    )
+
+    def __init__(self, title: str, subtitle: str, initial: QColor, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BgCard")
+        self._color = QColor(initial)
+        self._dark = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        # Header row: Title + live RGBA pill
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(8)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        self.title_lbl = QLabel(title, self)
+        self.sub_lbl = QLabel(subtitle, self)
+        title_col.addWidget(self.title_lbl)
+        title_col.addWidget(self.sub_lbl)
+        hdr.addLayout(title_col, 1)
+
+        self.opacity_val_lbl = QLabel(self)
+        hdr.addWidget(self.opacity_val_lbl)
+        layout.addLayout(hdr)
+
+        # Opacity slider row
+        op_row = QHBoxLayout()
+        op_row.setContentsMargins(0, 0, 0, 0)
+        op_row.setSpacing(10)
+        self.op_lbl = QLabel("Opacity", self)
+        self.op_lbl.setFixedWidth(56)
+        op_row.addWidget(self.op_lbl)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.slider.setRange(0, 100)
+        self.slider.setValue(int(round(self._color.alpha() * 100 / 255)))
+        self.slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.slider.valueChanged.connect(self._on_slider_changed)
+        op_row.addWidget(self.slider, 1)
+        layout.addLayout(op_row)
+
+        # Color selector row: Custom color picker button + preset swatches
+        col_row = QHBoxLayout()
+        col_row.setContentsMargins(0, 0, 0, 0)
+        col_row.setSpacing(8)
+
+        self.col_lbl = QLabel("Color", self)
+        self.col_lbl.setFixedWidth(56)
+        col_row.addWidget(self.col_lbl)
+
+        self.pick_btn = QPushButton(self)
+        self.pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pick_btn.setFixedHeight(28)
+        self.pick_btn.clicked.connect(self._open_color_dialog)
+        col_row.addWidget(self.pick_btn)
+
+        col_row.addSpacing(4)
+        self._preset_btns: list[tuple[QToolButton, str]] = []
+        for hex_col, tip in self.PRESETS:
+            b = QToolButton(self)
+            b.setFixedSize(22, 22)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(f"{tip} ({hex_col.upper()})")
+            b.clicked.connect(lambda _checked=False, hc=hex_col: self._apply_hex(hc))
+            self._preset_btns.append((b, hex_col))
+            col_row.addWidget(b)
+
+        col_row.addStretch(1)
+        layout.addLayout(col_row)
+
+        self._refresh_readout()
+        self.set_dark_theme(False)
+
+    def color(self) -> QColor:
+        return QColor(self._color)
+
+    def set_color(self, color: QColor, emit: bool = False) -> None:
+        self._color = QColor(color)
+        pct = int(round(self._color.alpha() * 100 / 255))
+        self.slider.blockSignals(True)
+        self.slider.setValue(pct)
+        self.slider.blockSignals(False)
+        self._refresh_readout()
+        if emit:
+            self.changed.emit(QColor(self._color))
+
+    def _on_slider_changed(self, pct: int) -> None:
+        self._color.setAlpha(int(round(pct * 255 / 100)))
+        self._refresh_readout()
+        self.changed.emit(QColor(self._color))
+
+    def _apply_hex(self, hex_col: str) -> None:
+        c = QColor(hex_col)
+        if not c.isValid():
+            return
+        c.setAlpha(self._color.alpha())
+        self._color = c
+        self._refresh_readout()
+        self.changed.emit(QColor(self._color))
+
+    def _open_color_dialog(self) -> None:
+        orig_color = QColor(self._color)
+        initial = QColor(self._color.red(), self._color.green(), self._color.blue(), 255)
+
+        # Parentless non-native dialog with explicit theme styling so it never inherits
+        # WA_TranslucentBackground or black-on-black palette roles from OverlayWindow.
+        dlg = QColorDialog(initial, None)
+        dlg.setWindowTitle("Select Background Color")
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+
+        if self._dark:
+            bg, surf, fg, muted, bdr, acc = (
+                "#1e1f20", "#2a2b2e", "#e3e3e3", "#9aa0a6", "#444746", "#8ab4f8"
+            )
+            btn_hover = "#35373b"
+        else:
+            bg, surf, fg, muted, bdr, acc = (
+                "#f8fafd", "#ffffff", "#1f1f1f", "#5f6368", "#dadce0", "#1a73e8"
+            )
+            btn_hover = "#e8f0fe"
+
+        dlg.setStyleSheet(
+            f"""
+            QColorDialog, QDialog {{
+                background-color: {bg};
+                color: {fg};
+                font-family: "Noto Sans", "Inter", sans-serif;
+                font-size: 12.5px;
+            }}
+            QLabel {{
+                color: {fg};
+                background: transparent;
+            }}
+            QLineEdit, QSpinBox {{
+                background-color: {surf};
+                color: {fg};
+                border: 1px solid {bdr};
+                border-radius: 6px;
+                padding: 3px 6px;
+                selection-background-color: {acc};
+                selection-color: #ffffff;
+            }}
+            QPushButton {{
+                background-color: {surf};
+                color: {fg};
+                border: 1px solid {bdr};
+                border-radius: 7px;
+                padding: 5px 14px;
+                min-height: 24px;
+                font-weight: 500;
+            }}
+            QPushButton:hover {{
+                background-color: {btn_hover};
+                border-color: {acc};
+            }}
+            QPushButton:default {{
+                background-color: {acc};
+                color: #ffffff;
+                border-color: {acc};
+            }}
             """
         )
 
+        # Live preview as the user drags/clicks inside the color picker
+        def _on_live_color(c: QColor) -> None:
+            if c.isValid():
+                preview = QColor(c.red(), c.green(), c.blue(), self._color.alpha())
+                self._color = preview
+                self._refresh_readout()
+                self.changed.emit(QColor(self._color))
+
+        dlg.currentColorChanged.connect(_on_live_color)
+
+        if dlg.exec() == QColorDialog.DialogCode.Accepted:
+            chosen = dlg.selectedColor()
+            if chosen.isValid():
+                chosen.setAlpha(orig_color.alpha())
+                self._color = chosen
+                self._refresh_readout()
+                self.changed.emit(QColor(self._color))
+        else:
+            # Revert live preview if cancelled
+            self._color = orig_color
+            self._refresh_readout()
+            self.changed.emit(QColor(self._color))
+
+    def _refresh_readout(self) -> None:
+        pct = int(round(self._color.alpha() * 100 / 255))
+        hex_str = self._color.name(QColor.NameFormat.HexRgb).upper()
+        self.opacity_val_lbl.setText(f"{pct}%")
+        self.pick_btn.setText(f"  {hex_str}  ")
+        # Contrast text color for the swatch button
+        lum = 0.299 * self._color.red() + 0.587 * self._color.green() + 0.114 * self._color.blue()
+        btn_fg = "#1f1f1f" if lum > 155 else "#f5f7fa"
+        bdr = "rgba(232, 234, 237, 0.28)" if self._dark else "rgba(68, 71, 70, 0.28)"
+        self.pick_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: {hex_str};
+                color: {btn_fg};
+                border: 1px solid {bdr};
+                border-radius: 7px;
+                padding: 0 8px;
+                font-family: "Noto Sans Mono", monospace;
+                font-size: 11.5px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ border-color: #1a73e8; }}
+            """
+        )
+        cur_hex = hex_str.lower()
+        for btn, hc in self._preset_btns:
+            selected = hc.lower() == cur_hex
+            ring = "2px solid #8ab4f8" if (selected and self._dark) else (
+                "2px solid #1a73e8" if selected else f"1px solid {bdr}"
+            )
+            btn.setStyleSheet(
+                f"""
+                QToolButton {{
+                    background: {hc};
+                    border: {ring};
+                    border-radius: 6px;
+                }}
+                QToolButton:hover {{ border: 2px solid #8ab4f8; }}
+                """
+            )
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self._dark = dark
+        if dark:
+            card_bg = "rgba(30, 31, 32, 0.98)"
+            fg = "#e3e3e3"
+            muted = "#9aa0a6"
+            bdr = "rgba(232, 234, 237, 0.12)"
+            groove = "rgba(232, 234, 237, 0.16)"
+            accent = "#8ab4f8"
+            pill_bg = "rgba(138, 180, 248, 0.16)"
+        else:
+            card_bg = "rgba(255, 255, 255, 0.98)"
+            fg = "#1f1f1f"
+            muted = "#5f6368"
+            bdr = "rgba(68, 71, 70, 0.14)"
+            groove = "rgba(68, 71, 70, 0.16)"
+            accent = "#1a73e8"
+            pill_bg = "#e8f0fe"
+
+        self.setStyleSheet(
+            f"""
+            QFrame#BgCard {{
+                background: {card_bg};
+                border: 1px solid {bdr};
+                border-radius: 12px;
+            }}
+            """
+        )
+        self.title_lbl.setStyleSheet(f"font-size: 13.5px; font-weight: 600; color: {fg}; background: transparent;")
+        self.sub_lbl.setStyleSheet(f"font-size: 11.5px; color: {muted}; background: transparent;")
+        self.op_lbl.setStyleSheet(f"font-size: 12px; color: {muted}; background: transparent;")
+        self.col_lbl.setStyleSheet(f"font-size: 12px; color: {muted}; background: transparent;")
+        self.opacity_val_lbl.setStyleSheet(
+            f"""
+            QLabel {{
+                background: {pill_bg};
+                color: {accent};
+                border-radius: 9px;
+                padding: 2px 9px;
+                font-size: 12px;
+                font-weight: 600;
+                font-family: "Noto Sans Mono", monospace;
+            }}
+            """
+        )
+        self.slider.setStyleSheet(
+            f"""
+            QSlider::groove:horizontal {{
+                height: 5px;
+                background: {groove};
+                border-radius: 2px;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {accent};
+                border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                background: {accent};
+                border: 2px solid {card_bg};
+                width: 14px;
+                height: 14px;
+                margin: -5px 0;
+                border-radius: 8px;
+            }}
+            """
+        )
+        self._refresh_readout()
+
+
+class SettingsPanel(QWidget):
+    """Unified Settings view controlling theme, color, and opacity across all three panels."""
+
+    themeChanged = Signal(bool)
+    panelBackgroundChanged = Signal(QColor)
+
+    def __init__(self, panel_bg_initial: QColor, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("SettingsRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._dark = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 12, 18, 20)
+        layout.setSpacing(12)
+
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+        self.header_label = QLabel("Settings", self)
+        header_row.addWidget(self.header_label)
+        header_row.addStretch(1)
+        layout.addLayout(header_row)
+
+        self.divider = QFrame(self)
+        self.divider.setFixedHeight(1)
+        layout.addWidget(self.divider)
+
+        self.subtitle = QLabel(
+            "Unified theme, color, and translucency applied identically across all three panels.",
+            self,
+        )
+        self.subtitle.setWordWrap(True)
+        layout.addWidget(self.subtitle)
+
+        # Appearance (Light / Dark) card — unified across Columns 1, 2, and 3
+        self.theme_card = QFrame(self)
+        self.theme_card.setObjectName("BgCard")
+        tc_layout = QVBoxLayout(self.theme_card)
+        tc_layout.setContentsMargins(14, 12, 14, 12)
+        tc_layout.setSpacing(10)
+
+        tc_hdr = QHBoxLayout()
+        tc_hdr.setContentsMargins(0, 0, 0, 0)
+        tc_title_col = QVBoxLayout()
+        tc_title_col.setContentsMargins(0, 0, 0, 0)
+        tc_title_col.setSpacing(2)
+        self.theme_title_lbl = QLabel("Appearance", self.theme_card)
+        self.theme_sub_lbl = QLabel("Synchronizes Light/Dark mode across all three panels", self.theme_card)
+        tc_title_col.addWidget(self.theme_title_lbl)
+        tc_title_col.addWidget(self.theme_sub_lbl)
+        tc_hdr.addLayout(tc_title_col, 1)
+        tc_layout.addLayout(tc_hdr)
+
+        tc_btns = QHBoxLayout()
+        tc_btns.setContentsMargins(0, 0, 0, 0)
+        tc_btns.setSpacing(8)
+
+        self.light_btn = QPushButton("  Light", self.theme_card)
+        self.light_btn.setCheckable(True)
+        self.light_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.light_btn.setFixedHeight(32)
+        self.light_btn.setIconSize(QSize(15, 15))
+        self.light_btn.clicked.connect(lambda: self._select_theme(False))
+
+        self.dark_btn = QPushButton("  Dark", self.theme_card)
+        self.dark_btn.setCheckable(True)
+        self.dark_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dark_btn.setFixedHeight(32)
+        self.dark_btn.setIconSize(QSize(15, 15))
+        self.dark_btn.clicked.connect(lambda: self._select_theme(True))
+
+        tc_btns.addWidget(self.light_btn, 1)
+        tc_btns.addWidget(self.dark_btn, 1)
+        tc_layout.addLayout(tc_btns)
+        layout.addWidget(self.theme_card)
+
+        # Single unified background controller for all three panels
+        self.panel_bg_ctrl = _ColumnBgControl(
+            "Unified Panel Background",
+            "Shared color and opacity for Sidebar, Views, and 3D Avatar",
+            panel_bg_initial,
+            self,
+        )
+        self.panel_bg_ctrl.changed.connect(self.panelBackgroundChanged.emit)
+        layout.addWidget(self.panel_bg_ctrl)
+
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 4, 0, 0)
+        footer_row.addStretch(1)
+        self.reset_btn = QPushButton("Reset to Defaults", self)
+        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_btn.clicked.connect(self._reset_defaults)
+        footer_row.addWidget(self.reset_btn)
+        layout.addLayout(footer_row)
+
+        layout.addStretch(1)
+        self.set_dark_theme(False)
+
+    def _select_theme(self, dark: bool) -> None:
+        if dark == self._dark:
+            self.light_btn.setChecked(not dark)
+            self.dark_btn.setChecked(dark)
+            return
+        self.themeChanged.emit(dark)
+
+    def _reset_defaults(self) -> None:
+        if self._dark:
+            self.themeChanged.emit(False)
+        self.panel_bg_ctrl.set_color(QColor(*LIGHT_PANEL_RGBA), emit=True)
+
+    def set_panel_bg(self, color: QColor) -> None:
+        self.panel_bg_ctrl.set_color(color, emit=False)
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self._dark = dark
+        self.light_btn.blockSignals(True)
+        self.dark_btn.blockSignals(True)
+        self.light_btn.setChecked(not dark)
+        self.dark_btn.setChecked(dark)
+        self.light_btn.blockSignals(False)
+        self.dark_btn.blockSignals(False)
+
+        if dark:
+            root_bg = "rgba(19, 19, 20, 0.96)"
+            card_bg = "rgba(30, 31, 32, 0.98)"
+            fg = "#e3e3e3"
+            muted = "#9aa0a6"
+            bdr = "rgba(232, 234, 237, 0.16)"
+            div = "rgba(232, 234, 237, 0.12)"
+            ctrl_bg = "rgba(30, 31, 32, 0.96)"
+            hover_bg = "rgba(232, 234, 237, 0.10)"
+            accent = "#8ab4f8"
+            active_bg = "rgba(138, 180, 248, 0.18)"
+            light_icon_col = QColor(154, 160, 166)
+            dark_icon_col = QColor(138, 180, 248)
+        else:
+            root_bg = "rgba(248, 250, 253, 0.96)"
+            card_bg = "rgba(255, 255, 255, 0.98)"
+            fg = "#1f1f1f"
+            muted = "#5f6368"
+            bdr = "rgba(68, 71, 70, 0.16)"
+            div = "rgba(68, 71, 70, 0.14)"
+            ctrl_bg = "rgba(255, 255, 255, 0.96)"
+            hover_bg = "rgba(68, 71, 70, 0.08)"
+            accent = "#1a73e8"
+            active_bg = "#e8f0fe"
+            light_icon_col = QColor(26, 115, 232)
+            dark_icon_col = QColor(95, 99, 104)
+
+        self.light_btn.setIcon(_make_view_icon("sun", light_icon_col))
+        self.dark_btn.setIcon(_make_view_icon("moon", dark_icon_col))
+
+        self.setStyleSheet(
+            f"""
+            QWidget#SettingsRoot {{
+                background: {root_bg};
+                color: {fg};
+                font-family: "Noto Sans", "Inter", sans-serif;
+            }}
+            """
+        )
+        self.header_label.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {fg};")
+        self.divider.setStyleSheet(f"background: {div}; border: none;")
+        self.subtitle.setStyleSheet(f"font-size: 12.5px; color: {muted};")
+        self.theme_card.setStyleSheet(
+            f"""
+            QFrame#BgCard {{
+                background: {card_bg};
+                border: 1px solid {bdr};
+                border-radius: 12px;
+            }}
+            """
+        )
+        self.theme_title_lbl.setStyleSheet(f"font-size: 13.5px; font-weight: 600; color: {fg}; background: transparent;")
+        self.theme_sub_lbl.setStyleSheet(f"font-size: 11.5px; color: {muted}; background: transparent;")
+
+        seg_qss = f"""
+            QPushButton {{
+                border: 1px solid {bdr};
+                border-radius: 8px;
+                background: {ctrl_bg};
+                color: {muted};
+                font-size: 12.5px;
+                font-weight: 500;
+                padding: 0 10px;
+            }}
+            QPushButton:hover {{
+                background: {hover_bg};
+                color: {fg};
+            }}
+            QPushButton:checked {{
+                background: {active_bg};
+                color: {accent};
+                border: 1.5px solid {accent};
+                font-weight: 600;
+            }}
+        """
+        self.light_btn.setStyleSheet(seg_qss)
+        self.dark_btn.setStyleSheet(seg_qss)
+
+        self.reset_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                border: 1px solid {bdr};
+                border-radius: 8px;
+                background: {ctrl_bg};
+                color: {muted};
+                padding: 5px 12px;
+                font-size: 12px;
+            }}
+            QPushButton:hover {{ background: {hover_bg}; color: {fg}; }}
+            """
+        )
+        self.panel_bg_ctrl.set_dark_theme(dark)
+
+class _Spring1D:
+    """Analytical Material 3 Expressive 1D damped harmonic oscillator (0.0 -> 1.0).
+
+    - Underdamped (damping_ratio < 1.0): Spatial spring — overshoots slightly and settles organically.
+    - Critically damped (damping_ratio >= 1.0): Effects spring — smooth transition with zero overshoot.
+    """
+
+    def __init__(self, stiffness: float, damping_ratio: float) -> None:
+        self.stiffness = max(1.0, float(stiffness))
+        self.damping_ratio = max(0.2, float(damping_ratio))
+        self._omega0 = math.sqrt(self.stiffness)
+
+    def evaluate(self, elapsed_s: float) -> tuple[float, float]:
+        """Return (position, velocity) for target=1.0 starting from pos=0.0, vel=0.0."""
+        t = max(0.0, float(elapsed_s))
+        w0 = self._omega0
+        z = self.damping_ratio
+
+        if z < 1.0:
+            # Underdamped spatial spring
+            wd = w0 * math.sqrt(1.0 - z * z)
+            decay = math.exp(-z * w0 * t)
+            cos_v = math.cos(wd * t)
+            sin_v = math.sin(wd * t)
+            disp = -decay * (cos_v + (z * w0 / wd) * sin_v)
+            vel = decay * (w0 * w0 / wd) * sin_v
+            return 1.0 + disp, vel
+
+        # Critically damped effects spring (z == 1.0, zero overshoot)
+        decay = math.exp(-w0 * t)
+        disp = -decay * (1.0 + w0 * t)
+        vel = decay * (w0 * w0 * t)
+        return max(0.0, min(1.0, 1.0 + disp)), vel
+
+    def is_settled(self, pos: float, vel: float) -> bool:
+        return abs(1.0 - pos) < 0.0012 and abs(vel) < 0.005
+
+
+class ContainerTransformOverlay(QWidget):
+    """MaterialContainerTransform + Material 3 Expressive dual-spring overlay.
+
+    - Spatial spring (underdamped): drives position, size, corner radius, and elastic content scale
+      with an organic slight overshoot and settle.
+    - Effects spring (critically damped, damping=1.0): drives opacity cross-fades, surface color,
+      and edge rim glow smoothly with zero overshoot.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget,
+        bounds: QRect,
+        start_rect: QRectF,
+        end_rect: QRectF,
+        start_radius: float,
+        end_radius: float,
+        start_color: QColor,
+        end_color: QColor,
+        pill_pixmap: QPixmap | None,
+        panel_pixmap: QPixmap | None,
+        opening: bool,
+        outgoing_rect: QRectF | None = None,
+        outgoing_pixmap: QPixmap | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setGeometry(bounds)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet("background: transparent;")
+
+        self._start_rect = start_rect
+        self._end_rect = end_rect
+        self._start_radius = start_radius
+        self._end_radius = end_radius
+        self._start_color = start_color
+        self._end_color = end_color
+        self._pill_pixmap = pill_pixmap
+        self._panel_pixmap = panel_pixmap
+        self._opening = opening
+        self._outgoing_rect = outgoing_rect
+        self._outgoing_pixmap = outgoing_pixmap
+
+        self._t_spatial = 0.0
+        self._t_effects = 0.0
+
+    def set_spring_state(self, t_spatial: float, t_effects: float) -> None:
+        self._t_spatial = float(t_spatial)
+        self._t_effects = max(0.0, min(1.0, float(t_effects)))
+        self.update()
+
+    @staticmethod
+    def _lerp(a: float, b: float, t: float) -> float:
+        return a + (b - a) * t
+
+    @staticmethod
+    def _lerp_color(c0: QColor, c1: QColor, t: float) -> QColor:
+        tc = max(0.0, min(1.0, t))
+        return QColor(
+            int(round(c0.red() + (c1.red() - c0.red()) * tc)),
+            int(round(c0.green() + (c1.green() - c0.green()) * tc)),
+            int(round(c0.blue() + (c1.blue() - c0.blue()) * tc)),
+            int(round(c0.alpha() + (c1.alpha() - c0.alpha()) * tc)),
+        )
+
+    def paintEvent(self, _event) -> None:
+        ts = self._t_spatial   # Spatial spring (can overshoot > 1.0 slightly)
+        te = self._t_effects   # Effects spring (strictly 0.0 .. 1.0, zero overshoot)
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        # 1. Effects spring: quickly fade out outgoing view underneath with zero overshoot
+        if (
+            self._outgoing_pixmap is not None
+            and not self._outgoing_pixmap.isNull()
+            and self._outgoing_rect is not None
+            and te < 0.45
+        ):
+            out_alpha = max(0.0, 1.0 - (te / 0.45))
+            p.save()
+            p.setOpacity(out_alpha)
+            p.drawPixmap(self._outgoing_rect.toRect(), self._outgoing_pixmap)
+            p.restore()
+
+        # 2. Spatial spring: morph container bounds & corner radius with organic overshoot
+        raw_x = self._lerp(self._start_rect.x(), self._end_rect.x(), ts)
+        raw_y = self._lerp(self._start_rect.y(), self._end_rect.y(), ts)
+        raw_w = max(8.0, self._lerp(self._start_rect.width(), self._end_rect.width(), ts))
+        raw_h = max(8.0, self._lerp(self._start_rect.height(), self._end_rect.height(), ts))
+
+        # Keep the morphed box inside Columns 1+2 and the 7/8 IMAX band while preserving
+        # a visible inward/elastic overshoot settle on the leading edge and content scale.
+        bw, bh = float(self.width()), float(self.height())
+        if self._opening and ts > 1.0:
+            overshoot = ts - 1.0
+            # Subtle elastic pull on left/vertical edges so overshoot is clearly visible
+            # without bleeding into the IMAX bars or Column 3 Vulkan viewport.
+            inset_x = min(14.0, overshoot * 240.0)
+            inset_y = min(10.0, overshoot * 160.0)
+            cur_rect = QRectF(
+                self._end_rect.x() + inset_x,
+                self._end_rect.y() + inset_y,
+                max(8.0, self._end_rect.width() - inset_x),
+                max(8.0, self._end_rect.height() - 2.0 * inset_y),
+            )
+            content_scale = 1.0 + overshoot * 0.35
+        else:
+            clamped_x = max(0.0, min(raw_x, bw - 8.0))
+            clamped_y = max(0.0, min(raw_y, bh - 8.0))
+            clamped_w = min(raw_w, bw - clamped_x)
+            clamped_h = min(raw_h, bh - clamped_y)
+            cur_rect = QRectF(clamped_x, clamped_y, max(8.0, clamped_w), max(8.0, clamped_h))
+            content_scale = 1.0
+
+        cur_radius = max(0.0, self._lerp(self._start_radius, self._end_radius, ts))
+        # Effects spring: smooth zero-overshoot surface color
+        cur_color = self._lerp_color(self._start_color, self._end_color, te)
+
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(cur_rect, cur_radius, cur_radius)
+
+        p.save()
+        p.setClipPath(clip_path)
+        p.fillRect(cur_rect, cur_color)
+
+        # 3. Effects spring: cross-fade pill <-> panel opacity with zero overshoot
+        if self._opening:
+            pill_alpha = max(0.0, 1.0 - (te / 0.35)) if te < 0.35 else 0.0
+            panel_alpha = max(0.0, min(1.0, (te - 0.16) / 0.74))
+        else:
+            panel_alpha = max(0.0, 1.0 - (te / 0.62)) if te < 0.62 else 0.0
+            pill_alpha = max(0.0, min(1.0, (te - 0.48) / 0.52))
+
+        if (
+            self._panel_pixmap is not None
+            and not self._panel_pixmap.isNull()
+            and panel_alpha > 0.005
+        ):
+            pm = self._panel_pixmap
+            base_scale = cur_rect.width() / max(1.0, float(pm.width()))
+            draw_w = cur_rect.width() * content_scale
+            draw_h = pm.height() * base_scale * content_scale
+            dx = cur_rect.x() - (draw_w - cur_rect.width()) * 0.5
+            dy = cur_rect.y() - (draw_h - cur_rect.height()) * 0.15
+            target = QRectF(dx, dy, draw_w, draw_h)
+            p.save()
+            p.setOpacity(panel_alpha)
+            p.drawPixmap(target, pm, QRectF(0, 0, pm.width(), pm.height()))
+            p.restore()
+
+        if (
+            self._pill_pixmap is not None
+            and not self._pill_pixmap.isNull()
+            and pill_alpha > 0.005
+        ):
+            pm = self._pill_pixmap
+            pill_target = QRectF(cur_rect.x(), cur_rect.y(), pm.width(), pm.height())
+            p.save()
+            p.setOpacity(pill_alpha)
+            p.drawPixmap(pill_target, pm, QRectF(0, 0, pm.width(), pm.height()))
+            p.restore()
+
+        p.restore()
+
+        # 4. Effects spring: subtle luminous rim glow peaking mid-flight, zero overshoot
+        rim_alpha = int(round(math.sin(te * math.pi) * 145))
+        if rim_alpha > 2:
+            p.setPen(QPen(QColor(255, 255, 255, rim_alpha), 1.25))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+
+        p.end()
 
 class OverlayWindow(QWidget):
     def __init__(self) -> None:
@@ -1881,11 +3115,12 @@ class OverlayWindow(QWidget):
         self.setMouseTracking(True)
         self.resize(*RESTORED_SIZE)
 
-        self.active_tab = 0
+        self.active_tab = None
         self.hovered_tab = None
         self.hovered_btn = None
         self.pressed_btn = None
         self._tab_anim = None
+        self._morph_overlay = None
         self._fade_overlay = None
         self._fade_in_overlay = None
         self._active_fade_panel = None
@@ -1908,8 +3143,16 @@ class OverlayWindow(QWidget):
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
         )
         self.assistant_name = ""
-        self.chat_view.loadFinished.connect(lambda ok: ok and self.set_assistant_name(self.assistant_name))
-        self.chat_view.setHtml(CHAT_HTML)
+        self.chat_view.loadFinished.connect(
+            lambda ok: ok and (
+                self.set_assistant_name(self.assistant_name),
+                self.chat_page.runJavaScript(
+                    f"window.setTheme && window.setTheme({'true' if self.dark_theme else 'false'});"
+                ),
+            )
+        )
+        self.chat_view.renderProcessTerminated.connect(self._on_chat_renderer_terminated)
+        self.chat_view.setHtml(CHAT_HTML, QUrl("https://localhost/"))
 
         # Split Filesystem + Drag-and-Drop panel for the Filesystem tab
         self.fs_panel = FilesystemPanel(self.center_stage)
@@ -1919,11 +3162,39 @@ class OverlayWindow(QWidget):
         self.instructions_panel = InstructionSetsPanel(self.center_stage)
         self.instructions_panel.hide()
 
-        self.tab_panels = [self.chat_view, self.fs_panel, self.instructions_panel]
+        # Unified background color & opacity shared across all three panels
         self.dark_theme = False
-        self.chat_page.themeToggleRequested.connect(self._toggle_theme)
-        self.fs_panel.themeToggleRequested.connect(self._toggle_theme)
-        self.instructions_panel.themeToggleRequested.connect(self._toggle_theme)
+        self.panel_bg = QColor(*LIGHT_PANEL_RGBA)
+        self._wire_on = False          # switch state (target)
+        self._loaded_instructions: dict | None = None
+        self._settings_save_timer = QTimer(self)
+        self._settings_save_timer.setSingleShot(True)
+        self._settings_save_timer.setInterval(150)
+        self._settings_save_timer.timeout.connect(self._save_settings)
+        loaded_from_disk = self._load_settings()
+
+        # Settings panel for the Settings tab
+        self.settings_panel = SettingsPanel(self.panel_bg, self.center_stage)
+        self.settings_panel.hide()
+
+        self.tab_panels = [
+            self.chat_view,
+            self.fs_panel,
+            self.instructions_panel,
+            self.settings_panel,
+        ]
+        self.settings_panel.themeChanged.connect(self._set_dark_theme)
+        self.settings_panel.panelBackgroundChanged.connect(self._on_panel_bg_changed)
+        if self._loaded_instructions is not None:
+            self.instructions_panel.load_state(self._loaded_instructions)
+        self.instructions_panel.instructionsChanged.connect(self._schedule_save_settings)
+
+        # Apply loaded theme across all panels (WebView also syncs in loadFinished)
+        self.fs_panel.set_dark_theme(self.dark_theme)
+        self.instructions_panel.set_dark_theme(self.dark_theme)
+        self.settings_panel.set_dark_theme(self.dark_theme)
+        if not loaded_from_disk:
+            self._save_settings()
 
         self._update_chat_geometry()
 
@@ -1941,9 +3212,8 @@ class OverlayWindow(QWidget):
         self._chat_reply_seq = 0
         self._replay_hover = False
         self._replay_pressed = False
-        self._wire_on = False          # switch state (target)
-        self._wire_mix = 0.0           # 0 textured .. 1 wireframe (cross-dissolve position)
-        self._knob = 0.0               # switch knob position 0..1
+        self._wire_mix = 1.0 if self._wire_on else 0.0  # 0 textured .. 1 wireframe
+        self._knob = 1.0 if self._wire_on else 0.0      # switch knob position 0..1
         self._wire_image = None
         self._toggle_hover = False
         self._anim_last = None
@@ -1969,18 +3239,22 @@ class OverlayWindow(QWidget):
         return QRect(x, mid_y, max(0, w - x), mid_h)
 
     def _replay_button_rect(self) -> QRect:
-        """Round replay button centred under the model, at the bottom of Column 3."""
-        col = self._model_column_rect()
-        size = int(round(REPLAY_BTN_SIZE * self._mid_scale()))
-        margin = int(round(REPLAY_BTN_MARGIN * self._mid_scale()))
-        return QRect(col.x() + (col.width() - size) // 2, col.bottom() - margin - size + 1, size, size)
+        """Round replay button inside the bottom black IMAX bar, aligned toward the right edge."""
+        bar_h, _, _ = self._imax_band()
+        if bar_h <= 0:
+            return QRect()
+        size = max(24, min(int(round(34 * self._mid_scale())), max(24, bar_h - 12)))
+        margin_r = max(14, int(round(20 * self._mid_scale())))
+        x = self.width() - margin_r - size
+        y = self.height() - bar_h + (bar_h - size) // 2
+        return QRect(x, y, size, size)
 
     def _caption_rect(self) -> QRect:
-        """Caption strip: beneath the model, directly above the replay button."""
+        """Caption strip: cleanly anchored near the bottom of Column 3 beneath the rendered head."""
         col = self._model_column_rect()
-        btn = self._replay_button_rect()
         h = int(round(CAPTION_HEIGHT * self._mid_scale()))
-        return QRect(col.x() + 12, btn.y() - 6 - h, max(0, col.width() - 24), h)
+        margin_b = max(10, int(round(14 * self._mid_scale())))
+        return QRect(col.x() + 12, col.bottom() - margin_b - h + 1, max(0, col.width() - 24), h)
 
     def _model_render_rect(self) -> QRect:
         """Part of Column 3 the model is rendered into: everything above the caption strip."""
@@ -2046,9 +3320,17 @@ class OverlayWindow(QWidget):
             word = caps.words[i][2]
             is_current = i == idx and voice is not None
             p.setFont(current_font if is_current else light)
-            p.setPen(QColor(0, 0, 0, 140))
+            lum = 0.299 * self.panel_bg.red() + 0.587 * self.panel_bg.green() + 0.114 * self.panel_bg.blue()
+            use_light_ink = self.dark_theme or self.panel_bg.alpha() < 110 or lum < 140
+            shadow_col = QColor(0, 0, 0, 145) if use_light_ink else QColor(255, 255, 255, 160)
+            text_col = (
+                (QColor(140, 232, 255, 255) if is_current else QColor(255, 255, 255, 240))
+                if use_light_ink
+                else (QColor(26, 115, 232, 255) if is_current else QColor(31, 31, 31, 240))
+            )
+            p.setPen(shadow_col)
             p.drawText(QPointF(x + 1, y + 1), word)
-            p.setPen(QColor(140, 232, 255, 255) if is_current else QColor(255, 255, 255, 240))
+            p.setPen(text_col)
             p.drawText(QPointF(x, y), word)
             x += fm_cur.horizontalAdvance(word) + space
         p.restore()
@@ -2057,11 +3339,18 @@ class OverlayWindow(QWidget):
         return self.meshy is not None and not self.meshy.failed and self.meshy.wire_supported
 
     def _wire_toggle_rect(self) -> QRect:
-        """Web-style switch in the upper right corner of Column 3."""
-        col = self._model_column_rect()
+        """Web-style switch inside the bottom black IMAX bar, immediately left of the Replay button."""
+        bar_h, _, _ = self._imax_band()
+        if bar_h <= 0:
+            return QRect()
         s = self._mid_scale()
-        w, h, margin = int(round(40 * s)), int(round(22 * s)), int(round(14 * s))
-        return QRect(col.right() - margin - w + 1, col.y() + margin, w, h)
+        w = int(round(40 * s))
+        h = min(int(round(22 * s)), max(18, bar_h - 14))
+        gap = max(14, int(round(18 * s)))
+        replay = self._replay_button_rect()
+        x = replay.x() - gap - w
+        y = self.height() - bar_h + (bar_h - h) // 2
+        return QRect(x, y, w, h)
 
     def _wire_label_font(self) -> QFont:
         font = QFont("Noto Sans")
@@ -2076,8 +3365,9 @@ class OverlayWindow(QWidget):
         return r.adjusted(-label_w - 10, -4, 4, 4)
 
     def _set_wireframe(self, on: bool) -> None:
-        self._wire_on = on
+        self._wire_on = bool(on)
         self._anim_last = __import__("time").monotonic()
+        self._schedule_save_settings()
         self.update(self._wire_toggle_hit())
 
     def _draw_wire_toggle(self, p: QPainter) -> None:
@@ -2333,34 +3623,149 @@ class OverlayWindow(QWidget):
         if getattr(self, "exit_after_speech", False):
             self.close()
 
+    @staticmethod
+    def _parse_color_setting(val, fallback: QColor) -> QColor:
+        if isinstance(val, dict):
+            rgba = val.get("rgba")
+            if isinstance(rgba, list) and len(rgba) == 4:
+                try:
+                    r, g, b, a = (max(0, min(255, int(round(v)))) for v in rgba)
+                    return QColor(r, g, b, a)
+                except (TypeError, ValueError):
+                    pass
+            hex_str = val.get("hex")
+            if isinstance(hex_str, str):
+                c = QColor(hex_str)
+                if c.isValid():
+                    op = val.get("opacity")
+                    if isinstance(op, (int, float)):
+                        pct = max(0.0, min(100.0, float(op)))
+                        c.setAlpha(int(round(pct * 255.0 / 100.0)))
+                    else:
+                        c.setAlpha(fallback.alpha())
+                    return c
+        elif isinstance(val, list) and len(val) == 4:
+            try:
+                r, g, b, a = (max(0, min(255, int(round(v)))) for v in val)
+                return QColor(r, g, b, a)
+            except (TypeError, ValueError):
+                pass
+        return QColor(fallback)
+
+    @staticmethod
+    def _serialize_color_setting(color: QColor) -> dict:
+        return {
+            "hex": color.name(QColor.NameFormat.HexRgb).upper(),
+            "rgba": [color.red(), color.green(), color.blue(), color.alpha()],
+            "opacity": int(round(color.alpha() * 100 / 255)),
+        }
+
+    def _load_settings(self) -> bool:
+        """Read saved settings from .void_dashboard/settings.json. Returns True if loaded."""
+        if not SETTINGS_PATH.is_file():
+            return False
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return False
+            if "dark_theme" in data:
+                self.dark_theme = bool(data["dark_theme"])
+            default_bg = QColor(*(DARK_PANEL_RGBA if self.dark_theme else LIGHT_PANEL_RGBA))
+            if "panel_bg" in data:
+                self.panel_bg = self._parse_color_setting(data["panel_bg"], default_bg)
+            elif "col1_bg" in data or "col3_bg" in data:
+                # Migrate legacy per-column bg settings to unified theme base preserving opacity
+                legacy = self._parse_color_setting(data.get("col1_bg", data.get("col3_bg")), default_bg)
+                migrated = QColor(default_bg)
+                migrated.setAlpha(legacy.alpha())
+                self.panel_bg = migrated
+            else:
+                self.panel_bg = default_bg
+            if "wireframe" in data:
+                self._wire_on = bool(data["wireframe"])
+            if isinstance(data.get("instructions"), dict):
+                self._loaded_instructions = data["instructions"]
+            return True
+        except Exception as exc:
+            print(f"[settings] WARNING: failed to read {SETTINGS_PATH}: {exc!r}", file=sys.stderr, flush=True)
+            return False
+
+    def _schedule_save_settings(self) -> None:
+        self._settings_save_timer.start()
+
+    def _save_settings(self) -> None:
+        """Atomically save all current settings to .void_dashboard/settings.json."""
+        payload = {
+            "dark_theme": bool(self.dark_theme),
+            "panel_bg": self._serialize_color_setting(self.panel_bg),
+            "wireframe": bool(self._wire_on),
+            "instructions": self.instructions_panel.get_state(),
+        }
+        try:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SETTINGS_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, SETTINGS_PATH)
+        except Exception as exc:
+            print(f"[settings] WARNING: failed to save {SETTINGS_PATH}: {exc!r}", file=sys.stderr, flush=True)
+
     def closeEvent(self, event) -> None:
+        if self._settings_save_timer.isActive():
+            self._settings_save_timer.stop()
+        self._save_settings()
         self._meshy_timer.stop()
         if self.meshy is not None:
             self.meshy.close()
         super().closeEvent(event)
+
+    def _on_chat_renderer_terminated(self, status, exit_code: int) -> None:
+        print(
+            f"[chat] WARNING: WebEngine renderer terminated (status={status}, code={exit_code}); reloading",
+            file=sys.stderr,
+            flush=True,
+        )
+        self._chat_snapshot = None
+        QTimer.singleShot(100, lambda: self.chat_view.setHtml(CHAT_HTML, QUrl("https://localhost/")))
 
     def set_assistant_name(self, name: str) -> None:
         """Name shown in the Dashboard header and input placeholder (from --name)."""
         self.assistant_name = name or ""
         self.chat_page.runJavaScript(f"window.setAssistantName && window.setAssistantName({json.dumps(self.assistant_name)});")
 
-    def _toggle_theme(self) -> None:
-        self.dark_theme = not self.dark_theme
-        self._chat_snapshot = None  # force fresh snapshot on next tab fade
+    def _set_dark_theme(self, dark: bool) -> None:
+        self.dark_theme = bool(dark)
+        # Keep the user's chosen opacity while switching the unified panel tint to Light/Dark
+        base = DARK_PANEL_RGBA if self.dark_theme else LIGHT_PANEL_RGBA
+        self.panel_bg = QColor(base[0], base[1], base[2], self.panel_bg.alpha())
+        self.settings_panel.set_panel_bg(self.panel_bg)
+        self._chat_snapshot = None  # force fresh snapshot on next tab morph
         self.chat_page.runJavaScript(
             f"window.setTheme && window.setTheme({'true' if self.dark_theme else 'false'});"
         )
         self.fs_panel.set_dark_theme(self.dark_theme)
         self.instructions_panel.set_dark_theme(self.dark_theme)
+        self.settings_panel.set_dark_theme(self.dark_theme)
+        self._schedule_save_settings()
+        self.update()
+
+    def _toggle_theme(self) -> None:
+        self._set_dark_theme(not self.dark_theme)
+
+    def _on_panel_bg_changed(self, color: QColor) -> None:
+        self.panel_bg = QColor(color)
+        self._chat_snapshot = None
+        self._schedule_save_settings()
+        self.update()
 
     # ------------------------------------------------------------ geometry
 
     def _imax_band(self) -> tuple[int, int, int]:
-        """Return (bar_h, mid_y, mid_h) for 1/16 top and 1/16 bottom IMAX framing."""
-        h = self.height()
-        bar_h = int(round(h * IMAX_BAR_RATIO))
-        mid_h = max(0, h - 2 * bar_h)
-        return bar_h, bar_h, mid_h
+        """Return (bar_h, mid_y, mid_h) for 1/16 top and 1/16 bottom IMAX framing below the titlebar."""
+        avail_h = max(0, self.height() - TITLEBAR_HEIGHT)
+        bar_h = int(round(avail_h * IMAX_BAR_RATIO))
+        mid_y = TITLEBAR_HEIGHT + bar_h
+        mid_h = max(0, avail_h - 2 * bar_h)
+        return bar_h, mid_y, mid_h
 
     def _mid_scale(self) -> float:
         """Proportional UI scale factor for elements inside the center 7/8 band."""
@@ -2380,6 +3785,10 @@ class OverlayWindow(QWidget):
             self._tab_anim.stop()
             self._tab_anim.deleteLater()
             self._tab_anim = None
+        if self._morph_overlay is not None:
+            self._morph_overlay.hide()
+            self._morph_overlay.deleteLater()
+            self._morph_overlay = None
         if self._fade_overlay is not None:
             self._fade_overlay.hide()
             self._fade_overlay.deleteLater()
@@ -2392,6 +3801,48 @@ class OverlayWindow(QWidget):
             self._active_fade_panel.setGraphicsEffect(None)
             self._active_fade_panel = None
 
+    def _active_tab_colors(self) -> tuple[QColor, QColor]:
+        # High-opacity (96%) active tab matching the Column 2 drawer surface with zero seam
+        if self.dark_theme:
+            return QColor(19, 19, 20, 245), QColor(232, 234, 237, 255)
+        return QColor(248, 250, 253, 245), QColor(26, 115, 232, 255)
+
+    def _inactive_tab_colors(self, hovered: bool) -> tuple[QColor, QColor]:
+        # High-opacity inactive (~88%) and hover (~94%) tabs for crisp readability over any backdrop
+        if self.dark_theme:
+            bg = QColor(42, 44, 48, 240) if hovered else QColor(28, 30, 34, 225)
+            fg = QColor(238, 240, 244, 255) if hovered else QColor(206, 210, 218, 245)
+            return bg, fg
+        bg = QColor(235, 240, 248, 240) if hovered else QColor(224, 230, 240, 225)
+        fg = QColor(26, 28, 32, 255) if hovered else QColor(48, 52, 58, 245)
+        return bg, fg
+
+    def _render_tab_pill_pixmap(self, tab_idx: int, rect: QRect) -> QPixmap:
+        pm = QPixmap(max(1, rect.width()), max(1, rect.height()))
+        pm.fill(Qt.GlobalColor.transparent)
+        s = self._mid_scale()
+        _, active_fg = self._active_tab_colors()
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont("Noto Sans", 10)
+        font.setPixelSize(max(10, int(round(12 * s))))
+        p.setFont(font)
+        cy = rect.height() / 2.0
+        p.save()
+        p.translate(18.0 * s, cy)
+        p.scale(0.9 * s, 0.9 * s)
+        self._draw_tab_icon(p, tab_idx, 0.0, 0.0, active_fg)
+        p.restore()
+        p.setPen(active_fg)
+        text_x = int(round(36 * s))
+        p.drawText(
+            QRect(text_x, 0, rect.width() - text_x - 8, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            TABS[tab_idx],
+        )
+        p.end()
+        return pm
+
     def _update_chat_geometry(self) -> None:
         self._cleanup_tab_transition()
         self._chat_snapshot = None
@@ -2402,132 +3853,198 @@ class OverlayWindow(QWidget):
         local_rect = QRect(0, 0, rect.width(), rect.height())
         for i, panel in enumerate(self.tab_panels):
             panel.setGeometry(local_rect)
-            panel.setVisible(i == self.active_tab)
+            panel.setVisible(self.active_tab is not None and i == self.active_tab)
+        self.center_stage.setVisible(self.active_tab is not None)
 
-    def _switch_tab(self, new_tab: int) -> None:
-        if new_tab == self.active_tab or not (0 <= new_tab < len(self.tab_panels)):
+    def _switch_tab(self, new_tab: int | None) -> None:
+        if new_tab is not None and not (0 <= new_tab < len(self.tab_panels)):
+            return
+        # Clicking the currently active tab collapses the second column back into its tab pill.
+        prev_tab = self.active_tab
+        target_tab = None if new_tab == prev_tab else new_tab
+        if target_tab == prev_tab:
             return
 
         self._cleanup_tab_transition()
-        rect = self._center_column_rect()
-        self.center_stage.setGeometry(rect)
-        col_w, col_h = rect.width(), rect.height()
+        center_rect = self._center_column_rect()
+        self.center_stage.setGeometry(center_rect)
+        col_w, col_h = center_rect.width(), center_rect.height()
         local_rect = QRect(0, 0, col_w, col_h)
 
-        old_panel = self.tab_panels[self.active_tab]
-        new_panel = self.tab_panels[new_tab]
-        self.active_tab = new_tab
+        old_panel = self.tab_panels[prev_tab] if prev_tab is not None else None
+        new_panel = self.tab_panels[target_tab] if target_tab is not None else None
+        self.active_tab = target_tab
 
         if col_w <= 0 or col_h <= 0:
             self._update_chat_geometry()
             self.update()
             return
 
-        # 1. Fade out outgoing view via snapshot overlay
-        out_snap = old_panel.grab()
-        if old_panel is self.chat_view and not out_snap.isNull():
-            self._chat_snapshot = out_snap
-        old_panel.hide()
+        # Capture outgoing panel snapshot (and cache Dashboard WebView for future morphs)
+        out_snap = None
+        if old_panel is not None:
+            out_snap = old_panel.grab()
+            if old_panel is self.chat_view and not out_snap.isNull():
+                self._chat_snapshot = out_snap
+            old_panel.hide()
+        self.center_stage.hide()
 
-        fade_out_label = QLabel(self.center_stage)
-        fade_out_label.setPixmap(out_snap)
-        fade_out_label.setGeometry(local_rect)
-        fade_out_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        out_effect = QGraphicsOpacityEffect(fade_out_label)
-        out_effect.setOpacity(1.0)
-        fade_out_label.setGraphicsEffect(out_effect)
-        fade_out_label.show()
-        self._fade_overlay = fade_out_label
+        # Overlay bounds cover Columns 1 + 2 inside the active 7/8 IMAX band
+        _, mid_y, mid_h = self._imax_band()
+        bounds = QRect(0, mid_y, center_rect.x() + center_rect.width(), mid_h)
+        s = self._mid_scale()
+        pill_radius = 0.0
 
-        fade_out_anim = QPropertyAnimation(out_effect, b"opacity", self)
-        fade_out_anim.setDuration(150)
-        fade_out_anim.setStartValue(1.0)
-        fade_out_anim.setEndValue(0.0)
-        fade_out_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        tab_rects = self._tab_rects()
+        panel_surface, _ = self._active_tab_colors()
+        panel_local = QRectF(
+            float(center_rect.x() - bounds.x()),
+            float(center_rect.y() - bounds.y()),
+            float(center_rect.width()),
+            float(center_rect.height()),
+        )
 
-        # 2. Fade in incoming view (snapshot overlay for WebEngine, opacity effect for QWidgets)
-        new_panel.setGeometry(local_rect)
-        fade_in_label = None
-        if new_panel is self.chat_view and self._chat_snapshot is not None:
-            fade_in_label = QLabel(self.center_stage)
-            fade_in_label.setPixmap(self._chat_snapshot)
-            fade_in_label.setGeometry(local_rect)
-            fade_in_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            in_effect = QGraphicsOpacityEffect(fade_in_label)
-            in_effect.setOpacity(0.0)
-            fade_in_label.setGraphicsEffect(in_effect)
-            fade_in_label.hide()
-            self._fade_in_overlay = fade_in_label
-        else:
-            in_effect = QGraphicsOpacityEffect(new_panel)
-            in_effect.setOpacity(0.0)
-            new_panel.setGraphicsEffect(in_effect)
-            self._active_fade_panel = new_panel
+        if target_tab is not None:
+            # MaterialContainerTransform: clicked tab pill -> full second-column panel
+            pill_rect = tab_rects[target_tab]
+            start_rect = QRectF(
+                float(pill_rect.x() - bounds.x()),
+                float(pill_rect.y() - bounds.y()),
+                float(pill_rect.width()),
+                float(pill_rect.height()),
+            )
+            end_rect = panel_local
+            pill_pm = self._render_tab_pill_pixmap(target_tab, pill_rect)
 
-        fade_in_anim = QPropertyAnimation(in_effect, b"opacity", self)
-        fade_in_anim.setDuration(180)
-        fade_in_anim.setStartValue(0.0)
-        fade_in_anim.setEndValue(1.0)
-        fade_in_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-
-        def _on_fade_out_done() -> None:
-            if self._fade_overlay is fade_out_label:
-                fade_out_label.hide()
-                fade_out_label.deleteLater()
-                self._fade_overlay = None
-            if fade_in_label is not None:
-                fade_in_label.show()
-                fade_in_label.raise_()
+            assert new_panel is not None
+            new_panel.setGeometry(local_rect)
+            if new_panel is self.chat_view:
+                panel_pm = self._chat_snapshot
             else:
+                panel_pm = new_panel.grab()
+
+            overlay = ContainerTransformOverlay(
+                parent=self,
+                bounds=bounds,
+                start_rect=start_rect,
+                end_rect=end_rect,
+                start_radius=pill_radius,
+                end_radius=0.0,
+                start_color=panel_surface,
+                end_color=panel_surface,
+                pill_pixmap=pill_pm,
+                panel_pixmap=panel_pm,
+                opening=True,
+                outgoing_rect=panel_local if out_snap is not None else None,
+                outgoing_pixmap=out_snap,
+            )
+            # M3 Expressive Spatial Spring (underdamped slight overshoot) + Effects Spring (critically damped)
+            spatial_spring = _Spring1D(stiffness=420.0, damping_ratio=0.72)
+            effects_spring = _Spring1D(stiffness=800.0, damping_ratio=1.0)
+        else:
+            # Reverse MaterialContainerTransform: active second-column panel -> tab pill
+            assert prev_tab is not None
+            pill_rect = tab_rects[prev_tab]
+            end_rect = QRectF(
+                float(pill_rect.x() - bounds.x()),
+                float(pill_rect.y() - bounds.y()),
+                float(pill_rect.width()),
+                float(pill_rect.height()),
+            )
+            pill_pm = self._render_tab_pill_pixmap(prev_tab, pill_rect)
+
+            overlay = ContainerTransformOverlay(
+                parent=self,
+                bounds=bounds,
+                start_rect=panel_local,
+                end_rect=end_rect,
+                start_radius=0.0,
+                end_radius=pill_radius,
+                start_color=panel_surface,
+                end_color=self._inactive_tab_colors(False)[0],
+                pill_pixmap=pill_pm,
+                panel_pixmap=out_snap,
+                opening=False,
+            )
+            spatial_spring = _Spring1D(stiffness=520.0, damping_ratio=0.76)
+            effects_spring = _Spring1D(stiffness=900.0, damping_ratio=1.0)
+
+        overlay.show()
+        overlay.raise_()
+        self._morph_overlay = overlay
+
+        t0 = time.perf_counter()
+        timer = QTimer(self)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.setInterval(8)  # ~120 Hz spring evaluation for silky settle
+
+        def _finish() -> None:
+            timer.stop()
+            if self._morph_overlay is overlay:
+                overlay.hide()
+                overlay.deleteLater()
+                self._morph_overlay = None
+            if new_panel is not None:
+                self.center_stage.setGeometry(self._center_column_rect())
+                new_panel.setGeometry(0, 0, self.center_stage.width(), self.center_stage.height())
+                self.center_stage.show()
                 new_panel.show()
                 new_panel.raise_()
-
-        fade_out_anim.finished.connect(_on_fade_out_done)
-
-        seq = QSequentialAnimationGroup(self)
-        seq.addAnimation(fade_out_anim)
-        seq.addAnimation(fade_in_anim)
-
-        def _on_finished() -> None:
-            if fade_in_label is not None and self._fade_in_overlay is fade_in_label:
-                fade_in_label.hide()
-                fade_in_label.deleteLater()
-                self._fade_in_overlay = None
-            if self._active_fade_panel is new_panel:
-                new_panel.setGraphicsEffect(None)
-                self._active_fade_panel = None
-            new_panel.setGeometry(0, 0, self.center_stage.width(), self.center_stage.height())
-            new_panel.show()
-            new_panel.raise_()
-            if self._tab_anim is seq:
+            else:
+                self.center_stage.hide()
+            if self._tab_anim is timer:
                 self._tab_anim = None
-            seq.deleteLater()
+            timer.deleteLater()
 
-        seq.finished.connect(_on_finished)
-        self._tab_anim = seq
-        seq.start()
+        def _tick() -> None:
+            elapsed = time.perf_counter() - t0
+            s_pos, s_vel = spatial_spring.evaluate(elapsed)
+            e_pos, e_vel = effects_spring.evaluate(elapsed)
+            overlay.set_spring_state(s_pos, e_pos)
+            if (
+                elapsed >= 0.90
+                or (
+                    spatial_spring.is_settled(s_pos, s_vel)
+                    and effects_spring.is_settled(e_pos, e_vel)
+                )
+            ):
+                _finish()
+
+        timer.timeout.connect(_tick)
+        self._tab_anim = timer
+        _tick()
+        timer.start()
         self.update()
 
+    def _titlebar_rect(self) -> QRect:
+        return QRect(0, 0, self.width(), TITLEBAR_HEIGHT)
+
     def _bar_rect(self) -> QRect:
+        """Bounding cluster rect around the right-aligned Apple traffic-light buttons."""
         n = len(BUTTON_ORDER)
-        bar_w = BAR_PAD * 2 + n * BTN_W + (n - 1) * BTN_GAP
-        bar_h = BAR_PAD * 2 + BTN_H
-        return QRect(self.width() - bar_w - BAR_MARGIN_X, BAR_MARGIN_Y, bar_w, bar_h)
+        cluster_w = n * TITLEBAR_BTN_DIAM + (n - 1) * TITLEBAR_BTN_GAP
+        x0 = self.width() - TITLEBAR_RIGHT_PAD - cluster_w
+        y0 = (TITLEBAR_HEIGHT - TITLEBAR_BTN_HIT) // 2
+        return QRect(x0 - 4, y0, cluster_w + 8, TITLEBAR_BTN_HIT)
 
     def _button_rects(self) -> dict[str, QRect]:
-        bar = self._bar_rect()
+        """Clickable hit rects for minimize, maximize, close (right-aligned in titlebar)."""
+        n = len(BUTTON_ORDER)
+        cluster_w = n * TITLEBAR_BTN_DIAM + (n - 1) * TITLEBAR_BTN_GAP
+        start_x = self.width() - TITLEBAR_RIGHT_PAD - cluster_w
+        cy = TITLEBAR_HEIGHT // 2
+        half_hit = TITLEBAR_BTN_HIT // 2
         rects = {}
         for i, name in enumerate(BUTTON_ORDER):
-            x = bar.x() + BAR_PAD + i * (BTN_W + BTN_GAP)
-            y = bar.y() + BAR_PAD
-            rects[name] = QRect(x, y, BTN_W, BTN_H)
+            cx = start_x + i * (TITLEBAR_BTN_DIAM + TITLEBAR_BTN_GAP) + TITLEBAR_BTN_DIAM // 2
+            rects[name] = QRect(cx - half_hit, cy - half_hit, TITLEBAR_BTN_HIT, TITLEBAR_BTN_HIT)
         return rects
 
     def _tab_rects(self) -> list[QRect]:
         _, mid_y, _ = self._imax_band()
         s = self._mid_scale()
-        x0 = TAB_MARGIN_X
-        tab_w = TAB_SEPARATOR_X - 2 * TAB_MARGIN_X
+        x0 = 0
+        tab_w = TAB_SEPARATOR_X - SEPARATOR_WIDTH // 2
         tab_h = max(26, int(round(31 * s)))
         tab_gap = max(2, int(round(3 * s)))
         start_y = mid_y + max(14, int(round(22 * s)))
@@ -2547,6 +4064,8 @@ class OverlayWindow(QWidget):
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_chat_geometry()
             self.update()
+        elif event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate):
+            self.update(self._titlebar_rect())
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
@@ -2610,14 +4129,20 @@ class OverlayWindow(QWidget):
         )
         if btn is not None:
             self.pressed_btn = btn
-            self.update()
+            self.update(self._titlebar_rect())
+            return
+
+        if self._titlebar_rect().contains(pos):
+            wh = self.windowHandle()
+            if wh is not None:
+                wh.startSystemMove()
             return
 
         tab = next(
             (i for i, r in enumerate(self._tab_rects()) if r.contains(pos)),
             None,
         )
-        if tab is not None and tab != self.active_tab:
+        if tab is not None:
             self._switch_tab(tab)
         elif tab is None and self._wire_toggle_available() and self._wire_toggle_hit().contains(pos):
             self._set_wireframe(not self._wire_on)
@@ -2627,6 +4152,21 @@ class OverlayWindow(QWidget):
         elif tab is None and self._model_column_rect().contains(pos):
             self._drag_pos = pos                    # drag in Column 3 rotates the model
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pos = event.position().toPoint()
+        if self._titlebar_rect().contains(pos) and not any(
+            r.contains(pos) for r in self._button_rects().values()
+        ):
+            if self.isMaximized():
+                self.showNormal()
+                self.resize(*RESTORED_SIZE)
+            else:
+                self.showMaximized()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -2690,7 +4230,7 @@ class OverlayWindow(QWidget):
             path.lineTo(x0, y0 + h)
             path.closeSubpath()
             p.drawPath(path)
-        else:
+        elif idx == 2:
             # Instruction Sets: rounded document with instruction lines
             w, h = 10.6, 12.6
             x0, y0 = cx - w / 2, cy - h / 2
@@ -2698,6 +4238,16 @@ class OverlayWindow(QWidget):
             p.drawLine(QPointF(x0 + 2.5, y0 + 3.6), QPointF(x0 + w - 2.5, y0 + 3.6))
             p.drawLine(QPointF(x0 + 2.5, y0 + 6.4), QPointF(x0 + w - 2.5, y0 + 6.4))
             p.drawLine(QPointF(x0 + 2.5, y0 + 9.2), QPointF(x0 + w - 4.2, y0 + 9.2))
+        else:
+            # Settings: minimal sleek gear icon
+            p.drawEllipse(QPointF(cx, cy), 2.3, 2.3)
+            p.drawEllipse(QPointF(cx, cy), 4.6, 4.6)
+            for deg in range(0, 360, 45):
+                rad = math.radians(deg)
+                p.drawLine(
+                    QPointF(cx + math.cos(rad) * 4.8, cy + math.sin(rad) * 4.8),
+                    QPointF(cx + math.cos(rad) * 6.4, cy + math.sin(rad) * 6.4),
+                )
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -2706,12 +4256,9 @@ class OverlayWindow(QWidget):
         bar_h, mid_y, mid_h = self._imax_band()
         s = self._mid_scale()
 
-        # 1. Cinematic middle 50% band background (0.55 alpha)
+        # 1. Unified background color & opacity across all three panels (Columns 1, 2, and 3)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(0, mid_y, w, mid_h, QColor(*CLEAR_RGBA))
-
-        # 2. Left tabs column inside the middle band (+50% opacity -> 0.825 alpha)
-        p.fillRect(0, mid_y, TAB_SEPARATOR_X, mid_h, QColor(*TAB_COLUMN_RGBA))
+        p.fillRect(0, mid_y, w, mid_h, self.panel_bg)
 
         # 2b. Column 3: Vulkan-rendered Meshy model over the transparent band (alpha 0 around it)
         model_rect = self._model_render_rect()
@@ -2731,8 +4278,6 @@ class OverlayWindow(QWidget):
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         if self.meshy is not None and not self.meshy.failed:
             self._draw_captions(p)
-            self._draw_replay_button(p)
-            self._draw_wire_toggle(p)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
 
         # 3. Scaled static vertical tabs (selected 100%, unselected 75% exact alpha)
@@ -2740,87 +4285,130 @@ class OverlayWindow(QWidget):
         font.setPixelSize(max(10, int(round(12 * s))))
         p.setFont(font)
 
-        for i, (label, rect) in enumerate(zip(TABS, self._tab_rects())):
+        tab_rects = self._tab_rects()
+        active_surface, active_fg = self._active_tab_colors()
+        col2_left_x = TAB_SEPARATOR_X
+
+        accent_bar_col = QColor(138, 180, 248, 255) if self.dark_theme else QColor(26, 115, 232, 255)
+        for i, (label, rect) in enumerate(zip(TABS, tab_rects)):
             is_active = i == self.active_tab
-            if is_active:
-                bg, fg = TAB_ACTIVE_BG, TAB_ACTIVE_FG
-            elif i == self.hovered_tab:
-                bg, fg = TAB_HOVER_BG, TAB_INACTIVE_FG
-            else:
-                bg, fg = TAB_INACTIVE_BG, TAB_INACTIVE_FG
-
-            # Replace alpha inside rounded pill so selected=100% and unselected=75%
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(rect), TAB_RADIUS * s, TAB_RADIUS * s)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-            p.fillPath(path, bg)
-
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            if is_active:
+                bridge_rect = QRect(0, rect.y(), col2_left_x, rect.height())
+                p.fillRect(bridge_rect, active_surface)
+                p.fillRect(QRect(0, rect.y(), 3, rect.height()), accent_bar_col)
+                fg = active_fg
+            else:
+                bg, fg = self._inactive_tab_colors(i == self.hovered_tab)
+                p.fillRect(rect, bg)
+
             cy = rect.y() + rect.height() / 2.0
             p.save()
-            p.translate(rect.x() + 16.0 * s, cy)
+            p.translate(rect.x() + 18.0 * s, cy)
             p.scale(0.9 * s, 0.9 * s)
             self._draw_tab_icon(p, i, 0.0, 0.0, fg)
             p.restore()
             p.setPen(fg)
-            text_x = rect.x() + int(round(32 * s))
-            text_rect = QRect(text_x, rect.y(), rect.width() - (text_x - rect.x()) - 6, rect.height())
+            text_x = rect.x() + int(round(36 * s))
+            text_rect = QRect(text_x, rect.y(), rect.width() - (text_x - rect.x()) - 8, rect.height())
             p.drawText(
                 text_rect,
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 label,
             )
 
-        # 4. Vertical white separators bounded cleanly within the middle IMAX band
+        # 4. Cinematic IMAX 1/16 top (below titlebar) and 1/16 bottom matte-black letterbox bars
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(
-            TAB_SEPARATOR_X - SEPARATOR_WIDTH // 2, mid_y, SEPARATOR_WIDTH, mid_h, SEPARATOR_COLOR
-        )
-        p.fillRect((w - SEPARATOR_WIDTH) // 2, mid_y, SEPARATOR_WIDTH, mid_h, SEPARATOR_COLOR)
-
-        # 4b. Cinematic IMAX 1/16 top and 1/16 bottom matte-black letterbox bars
-        p.fillRect(0, 0, w, bar_h, IMAX_BAR_COLOR)
+        p.fillRect(0, TITLEBAR_HEIGHT, w, bar_h, IMAX_BAR_COLOR)
         p.fillRect(0, h - bar_h, w, bar_h, IMAX_BAR_COLOR)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.fillRect(0, mid_y, w, 1, IMAX_EDGE_COLOR)
         p.fillRect(0, mid_y + mid_h - 1, w, 1, IMAX_EDGE_COLOR)
 
-        # 5. Top-right Minimize / Maximize-Restore / Close control bar
-        bar = self._bar_rect()
+        # 4c. Model controls (Wireframe toggle + Replay button) inside the bottom black bar, right-aligned
+        if self.meshy is not None and not self.meshy.failed:
+            self._draw_wire_toggle(p)
+            self._draw_replay_button(p)
+
+        # 5. Apple macOS Dark Mode titlebar (always dark, empty title, traffic lights on the right)
+        tb = self._titlebar_rect()
+        active_win = self.isActiveWindow()
+        grad = QLinearGradient(0.0, 0.0, 0.0, float(TITLEBAR_HEIGHT))
+        if active_win:
+            grad.setColorAt(0.0, QColor(58, 58, 60, 255))   # #3A3A3C macOS Dark top
+            grad.setColorAt(1.0, QColor(42, 42, 44, 255))   # #2A2A2C macOS Dark bottom
+        else:
+            grad.setColorAt(0.0, QColor(46, 46, 48, 255))   # #2E2E30 unfocused macOS Dark
+            grad.setColorAt(1.0, QColor(36, 36, 38, 255))   # #242426
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(bar, QColor(18, 22, 34, 215))
+        p.fillRect(tb, grad)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        p.setPen(QPen(QColor(120, 140, 180, 110), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(bar.adjusted(0, 0, -1, -1))
+        # Subtle top specular highlight & crisp dark bottom separator
+        p.fillRect(0, 0, w, 1, QColor(255, 255, 255, 24 if active_win else 14))
+        p.fillRect(0, TITLEBAR_HEIGHT - 1, w, 1, QColor(0, 0, 0, 210))
 
-        icon_pen = QPen(QColor(235, 240, 250, 255), 1.6)
+        # Right-aligned Apple macOS traffic lights (minimize, maximize, close)
+        cluster_hovered = self.hovered_btn is not None or self.pressed_btn is not None
+        palette = {
+            "minimize": (QColor(254, 188, 46), QColor(218, 152, 20), QColor(153, 87, 0)),
+            "maximize": (QColor(40, 200, 64), QColor(24, 164, 44), QColor(0, 101, 0)),
+            "close":    (QColor(255, 95, 87), QColor(224, 68, 62), QColor(122, 0, 0)),
+        }
+        r_dot = TITLEBAR_BTN_DIAM / 2.0
+
         for name, rect in self._button_rects().items():
-            if self.pressed_btn == name:
-                bg = QColor(175, 40, 50, 250) if name == "close" else QColor(92, 110, 148, 245)
-            elif self.hovered_btn == name:
-                bg = QColor(210, 58, 68, 245) if name == "close" else QColor(68, 82, 114, 235)
-            else:
-                bg = QColor(36, 44, 64, 210)
-            p.fillRect(rect, bg)
-
             cx = rect.x() + rect.width() / 2.0
             cy = rect.y() + rect.height() / 2.0
-            p.setPen(icon_pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
+            dot_rect = QRectF(cx - r_dot, cy - r_dot, TITLEBAR_BTN_DIAM, TITLEBAR_BTN_DIAM)
 
-            if name == "minimize":
-                p.drawLine(QPointF(cx - 7, cy + 3), QPointF(cx + 7, cy + 3))
-            elif name == "maximize":
-                if self.isMaximized():
-                    p.drawRect(QRectF(cx - 3, cy - 6, 9, 9))
-                    p.fillRect(QRectF(cx - 6, cy - 3, 9, 9), bg)
-                    p.drawRect(QRectF(cx - 6, cy - 3, 9, 9))
-                else:
-                    p.drawRect(QRectF(cx - 5.5, cy - 5.5, 11, 11))
-            elif name == "close":
-                p.drawLine(QPointF(cx - 5.5, cy - 5.5), QPointF(cx + 5.5, cy + 5.5))
-                p.drawLine(QPointF(cx - 5.5, cy + 5.5), QPointF(cx + 5.5, cy - 5.5))
+            base_col, press_col, glyph_col = palette[name]
+            if not active_win and not cluster_hovered:
+                fill = QColor(85, 85, 88, 255)
+                ring = QColor(62, 62, 65, 255)
+            elif self.pressed_btn == name:
+                fill = press_col
+                ring = press_col.darker(125)
+            else:
+                fill = base_col
+                ring = base_col.darker(118)
+
+            p.setPen(QPen(ring, 0.75))
+            p.setBrush(fill)
+            p.drawEllipse(dot_rect)
+
+            # Reveal crisp macOS dark glyphs across the cluster on hover/press
+            if cluster_hovered:
+                gpen = QPen(glyph_col, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                p.setPen(gpen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                if name == "minimize":
+                    p.drawLine(QPointF(cx - 3.1, cy), QPointF(cx + 3.1, cy))
+                elif name == "maximize":
+                    if self.isMaximized():
+                        # Restore: two inward-pointing diagonal arrows
+                        p.drawLine(QPointF(cx - 3.0, cy + 3.0), QPointF(cx - 0.6, cy + 0.6))
+                        p.drawLine(QPointF(cx + 3.0, cy - 3.0), QPointF(cx + 0.6, cy - 0.6))
+                        p.drawLine(QPointF(cx - 2.6, cy + 0.6), QPointF(cx - 0.6, cy + 0.6))
+                        p.drawLine(QPointF(cx - 0.6, cy + 2.6), QPointF(cx - 0.6, cy + 0.6))
+                        p.drawLine(QPointF(cx + 2.6, cy - 0.6), QPointF(cx + 0.6, cy - 0.6))
+                        p.drawLine(QPointF(cx + 0.6, cy - 2.6), QPointF(cx + 0.6, cy - 0.6))
+                    else:
+                        # Zoom/Maximize: classic macOS diagonal expand triangles
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(glyph_col)
+                        p.drawPolygon([
+                            QPointF(cx - 2.8, cy + 2.8),
+                            QPointF(cx - 2.8, cy - 0.6),
+                            QPointF(cx + 0.6, cy + 2.8),
+                        ])
+                        p.drawPolygon([
+                            QPointF(cx + 2.8, cy - 2.8),
+                            QPointF(cx + 2.8, cy + 0.6),
+                            QPointF(cx - 0.6, cy - 2.8),
+                        ])
+                elif name == "close":
+                    p.drawLine(QPointF(cx - 2.7, cy - 2.7), QPointF(cx + 2.7, cy + 2.7))
+                    p.drawLine(QPointF(cx - 2.7, cy + 2.7), QPointF(cx + 2.7, cy - 2.7))
 
         p.end()
 
@@ -2830,6 +4418,9 @@ def main() -> None:
     app.setApplicationName(TITLE)
     app.setDesktopFileName(APP_ID)
 
+    global MESHY_MODEL_PATH
+    if "--model" in sys.argv[1:] and sys.argv.index("--model") + 1 < len(sys.argv):
+        MESHY_MODEL_PATH = sys.argv[sys.argv.index("--model") + 1]      # e.g. the human head avatar_core.glb
     win = OverlayWindow()
     win.showMaximized()
 
