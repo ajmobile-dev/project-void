@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ARCH=$(uname -m)
+
+if [ "$ARCH" = "x86_64" ]; then
+    RPM_FILE="chatgpt.x86_64.rpm"
+elif [ "$ARCH" = "aarch64" ]; then
+    RPM_FILE="chatgpt.aarch64.rpm"
+else
+    echo "Unsupported architecture: $ARCH"
+    exit 1
+fi
+
+DOWNLOAD_DIR="$HOME/Downloads"
+mkdir -p "$DOWNLOAD_DIR"
+cd "$DOWNLOAD_DIR"
+
+echo "Downloading $RPM_FILE..."
+curl -fL -o "$RPM_FILE" "https://persistent.oaistatic.com/codex-app-prod/linux/rpm/latest/$RPM_FILE"
+
+echo "Installing $RPM_FILE..."
+sudo dnf install -y "./$RPM_FILE"
+
+echo "Refreshing repository to import OpenAI signing key..."
+sudo dnf upgrade --refresh -y chatgpt
+
+echo "Installation complete. Launch ChatGPT from your applications menu or run 'chatgpt' in the terminal."
