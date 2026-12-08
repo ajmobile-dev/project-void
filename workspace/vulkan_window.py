@@ -85,6 +85,10 @@ REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 b
 REPLAY_BTN_MARGIN = 14
 WIRE_FADE_S = 0.40        # textured <-> wireframe cross-dissolve
 TOGGLE_SLIDE_S = 0.15     # knob slide of the wireframe switch
+ZOOM_MIN = 1.0            # 1.0 = whole model fits the column
+ZOOM_MAX = 4.0
+ZOOM_STEP = 1.25          # one zoom button click or one mouse-wheel notch
+ZOOM_EASE_S = 0.12        # time constant of the smooth zoom
 CAPTION_HEIGHT = 34       # caption strip between the model and the replay button
 CAPTION_HOLD_S = 1.5      # keep the last line on screen after the voice ends
 CAPTION_PAUSE_S = 0.3     # a gap this long between words starts a new caption phrase
@@ -3217,6 +3221,10 @@ class OverlayWindow(QWidget):
         self._wire_image = None
         self._toggle_hover = False
         self._anim_last = None
+        self._zoom = 1.0               # current camera zoom (eases toward _zoom_goal)
+        self._zoom_goal = 1.0
+        self._zoom_hover = None        # "in" / "out" while the pointer is over a zoom button
+        self._zoom_pressed = None
         self.animator = None
         try:
             from meshy_animation import MeshyAnimator
@@ -3364,6 +3372,56 @@ class OverlayWindow(QWidget):
         label_w = QFontMetrics(self._wire_label_font()).horizontalAdvance("Wireframe")
         return r.adjusted(-label_w - 10, -4, 4, 4)
 
+    def _zoom_available(self) -> bool:
+        return self.meshy is not None and not self.meshy.failed
+
+    def _zoom_button_rects(self) -> dict[str, QRect]:
+        """Zoom in (+) and zoom out (-) buttons in the bottom black bar, left of the Wireframe switch."""
+        bar_h, _, _ = self._imax_band()
+        if bar_h <= 0:
+            return {}
+        s = self._mid_scale()
+        size = max(20, min(int(round(28 * s)), max(20, bar_h - 14)))
+        gap = max(8, int(round(10 * s)))
+        right = (self._wire_toggle_hit().x() if self._wire_toggle_available()
+                 else self._replay_button_rect().x()) - max(16, int(round(22 * s)))
+        y = self.height() - bar_h + (bar_h - size) // 2
+        out_rect = QRect(right - size, y, size, size)
+        return {"in": QRect(out_rect.x() - gap - size, y, size, size), "out": out_rect}
+
+    def _zoom_hit(self, pos) -> str | None:
+        if not self._zoom_available():
+            return None
+        return next((k for k, r in self._zoom_button_rects().items() if r.contains(pos)), None)
+
+    def _zoom_by(self, factor: float) -> None:
+        self._zoom_goal = max(ZOOM_MIN, min(ZOOM_MAX, self._zoom_goal * factor))
+        for r in self._zoom_button_rects().values():
+            self.update(r)
+
+    def _draw_zoom_buttons(self, p: QPainter) -> None:
+        if not self._zoom_available():
+            return
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for kind, rect in self._zoom_button_rects().items():
+            r = QRectF(rect)
+            at_limit = (self._zoom_goal >= ZOOM_MAX - 1e-6) if kind == "in" else (self._zoom_goal <= ZOOM_MIN + 1e-6)
+            alpha = 90 if at_limit else (255 if self._zoom_hover == kind or self._zoom_pressed == kind else 215)
+            white = QColor(255, 255, 255, alpha)
+            size = r.width()
+            ring = max(1.6, size * 0.075)                               # thick white ring (white version of the icon)
+            p.setBrush(QColor(255, 255, 255, 40) if self._zoom_pressed == kind and not at_limit else Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(white, ring))
+            p.drawEllipse(r.adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2))
+            p.setPen(QPen(white, max(1.8, size * 0.085), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            c, arm = r.center(), size * 0.23
+            p.drawLine(QPointF(c.x() - arm, c.y()), QPointF(c.x() + arm, c.y()))
+            if kind == "in":
+                p.drawLine(QPointF(c.x(), c.y() - arm), QPointF(c.x(), c.y() + arm))
+        p.restore()
+
     def _set_wireframe(self, on: bool) -> None:
         self._wire_on = bool(on)
         self._anim_last = __import__("time").monotonic()
@@ -3457,6 +3515,11 @@ class OverlayWindow(QWidget):
             self._knob += max(-step_knob, min(step_knob, goal - self._knob))
             self._anim_last = None if (self._wire_mix == goal and self._knob == goal) else now
             self.update(self._wire_toggle_hit())
+        if self._zoom != self._zoom_goal:                          # smooth zoom (log space, per frame)
+            k = 1.0 - math.exp(-(MESHY_FRAME_MS / 1000.0) / ZOOM_EASE_S)
+            z = math.exp(math.log(self._zoom) + (math.log(self._zoom_goal) - math.log(self._zoom)) * k)
+            self._zoom = self._zoom_goal if abs(z - self._zoom_goal) < 1e-3 else z
+        self.meshy.zoom = self._zoom
         size = (int(rect.width() * dpr), int(rect.height() * dpr))
         frame = None
         if self._wire_mix < 1.0:                                   # textured view needed
@@ -4080,6 +4143,14 @@ class OverlayWindow(QWidget):
             self._drag_pos = pos
             self.animator.drag(delta.x(), delta.y())
             return
+        over_zoom = self._zoom_hit(pos)
+        if over_zoom != self._zoom_hover:
+            self._zoom_hover = over_zoom
+            self.setCursor(Qt.CursorShape.PointingHandCursor if over_zoom else Qt.CursorShape.ArrowCursor)
+            for r in self._zoom_button_rects().values():
+                self.update(r)
+        if over_zoom:
+            return
         over_toggle = self._wire_toggle_available() and self._wire_toggle_hit().contains(pos)
         if over_toggle != self._toggle_hover:
             self._toggle_hover = over_toggle
@@ -4144,6 +4215,9 @@ class OverlayWindow(QWidget):
         )
         if tab is not None:
             self._switch_tab(tab)
+        elif tab is None and self._zoom_hit(pos) is not None:
+            self._zoom_pressed = self._zoom_hit(pos)
+            self.update(self._zoom_button_rects()[self._zoom_pressed])
         elif tab is None and self._wire_toggle_available() and self._wire_toggle_hit().contains(pos):
             self._set_wireframe(not self._wire_on)
         elif tab is None and self._replay_button_rect().contains(pos):
@@ -4152,6 +4226,16 @@ class OverlayWindow(QWidget):
         elif tab is None and self._model_column_rect().contains(pos):
             self._drag_pos = pos                    # drag in Column 3 rotates the model
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def wheelEvent(self, event) -> None:
+        """Mouse wheel over Column 3 zooms the model (one notch = one zoom button click)."""
+        if self._zoom_available() and self._model_column_rect().contains(event.position().toPoint()):
+            notches = event.angleDelta().y() / 120.0
+            if notches:
+                self._zoom_by(ZOOM_STEP ** notches)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -4174,6 +4258,13 @@ class OverlayWindow(QWidget):
         if self._drag_pos is not None:
             self._drag_pos = None
             self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        if self._zoom_pressed is not None:
+            kind, self._zoom_pressed = self._zoom_pressed, None
+            if self._zoom_hit(event.position().toPoint()) == kind:
+                self._zoom_by(ZOOM_STEP if kind == "in" else 1.0 / ZOOM_STEP)
+            else:
+                self.update(self._zoom_button_rects()[kind])
             return
         if self._replay_pressed:
             self._replay_pressed = False
@@ -4325,8 +4416,9 @@ class OverlayWindow(QWidget):
         p.fillRect(0, mid_y, w, 1, IMAX_EDGE_COLOR)
         p.fillRect(0, mid_y + mid_h - 1, w, 1, IMAX_EDGE_COLOR)
 
-        # 4c. Model controls (Wireframe toggle + Replay button) inside the bottom black bar, right-aligned
+        # 4c. Model controls (Zoom + / -, Wireframe toggle, Replay button) inside the bottom black bar, right-aligned
         if self.meshy is not None and not self.meshy.failed:
+            self._draw_zoom_buttons(p)
             self._draw_wire_toggle(p)
             self._draw_replay_button(p)
 

@@ -277,6 +277,7 @@ class MeshyModelRenderer:
         self._unknown_morphs = set()
         self._t0 = time.monotonic()
         self.wire_supported = False  # pose morph names the GLB lacks (each logged once)
+        self.zoom = 1.0               # camera zoom: 1.0 = whole model fits, >1 narrows the field of view
         self._target = []             # per-size render target resources
         self.device = None
         self.instance = None
@@ -720,7 +721,7 @@ class MeshyModelRenderer:
         view[0, :3], view[1, :3], view[2, :3] = right, up, -fwd
         view[:3, 3] = -view[:3, :3] @ eye
         near, far = max(0.01, dist - half[2] * 3), dist + half[2] * 3
-        f = 1.0 / t
+        f = max(1.0, self.zoom) / t                         # zoom narrows the field of view (camera stays put)
         proj = np.array([[f / aspect, 0, 0, 0], [0, -f, 0, 0],          # Vulkan: y down, depth 0..1
                          [0, 0, far / (near - far), near * far / (near - far)], [0, 0, -1, 0]])
         c = m.centre
