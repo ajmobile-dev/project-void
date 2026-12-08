@@ -550,6 +550,177 @@ for cls in (-1, 0, 1):
     nts[sel] = [0.0, 0.0, 1.0]
 log("inpainting done")
 
+# ----------------------------------------- 4b. ear roots by geometry (ear_gates.py, both ears)
+# The source paints skin chips and a sawtooth hair/skin edge along the back of the helix and the ear root,
+# and dark marks / grey specks on the helix; the colour passes above keep the ones that touch the ear.
+# Inside each ear's zone only (ear_gates.ZONE_R around the ear rim):
+#   * the ear core (connected surface standing out from a fitted skull, ear_gates.ear_segment) is skin:
+#     hair-coloured texels and thin dark / grey specks (> 0.04 off the local skin median) are repainted from ear skin
+#   * the root band (within ROOT_BAND of the ear): hair vs skin is the same-surface Gaussian majority
+#     (sigma EAR_SIGMA; feature = position + 8 mm x normal), so chips and sawtooth smaller than about two
+#     sigma disappear and the painted boundary stays where it was, only smooth; texels that disagree are
+#     repainted from the nearest same-class texels and a ~1 mm band across the boundary blends the two.
+# Runs after the inpaint above with its own pools, so no texel outside the two zones changes (the stipple
+# below keeps its old hair pool except for the texels changed here).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ear_gates as EG                                                     # noqa: E402
+
+ROOT_BAND = EG.ROOT_BAND
+EAR_SIGMA = 3 * EG.MM
+ear_side_tri = {"right": D["ear_right"][tmatch], "left": D["ear_left"][tmatch]}
+ear_changed = np.zeros(len(tt), bool)
+ear_hair_before = np.zeros(len(tt), bool)
+ear_zone_any = np.zeros(len(tt), bool)
+feat_e = np.hstack([pos, nrm * 0.008])
+# hairline notches (below): atlas index of each texel, and each gutter texel's nearest covered texel
+LUMW = np.array([0.2126, 0.7152, 0.0722])
+NOTCH_R, NOTCH_TH, NOTCH_GROW, NOTCH_DL = 8, 0.04, 6, 0.03
+tex_idx = np.full((N, N), -1, np.int64)
+tex_idx[ys_, xs_] = np.arange(len(tt))
+_, (near_y, near_x) = ndimage.distance_transform_edt(~cov, return_indices=True)
+_yy, _xx = np.mgrid[-NOTCH_R:NOTCH_R + 1, -NOTCH_R:NOTCH_R + 1]
+notch_fp = _yy ** 2 + _xx ** 2 <= NOTCH_R ** 2
+
+
+def ear_idw(pool_i, sel, k=16, flow=False):
+    """Inverse-distance fill from pool texels. flow=True (hair): vertical distance counts 0.3x, so the
+    fill samples along the strands (they run downward behind the ears) and keeps the strand pattern."""
+    sc = np.array([1.0, 1.0, 0.3]) if flow else np.ones(3)
+    d, j = cKDTree(pos[pool_i] * sc).query(pos[sel] * sc, k=k)
+    wgt = 1.0 / (d + 1e-4)
+    wgt /= wgt.sum(1, keepdims=True)
+    return np.einsum("nk,nkc->nc", wgt, base[pool_i[j]]), np.einsum("nk,nk->n", wgt, rough[pool_i[j]])
+
+
+for side, sgn in (("right", -1.0), ("left", 1.0)):
+    c = EG.ear_centre(P, tri_v, ear_side_tri[side], sgn)
+    zone, ear_w, _ = EG.texel_classes(P, tri_v, tt, bb, pos, c, sgn)
+    _, ear_v = EG.ear_segment(P, tri_v, c, sgn)
+    zone &= o
+    ear_zone_any |= zone
+    hair_c = is_hair_col(base)
+    d_ear = np.full(len(tt), np.inf)
+    zi = np.flatnonzero(zone)
+    d_ear[zi] = cKDTree(P[ear_v]).query(pos[zi])[0]
+    core = zone & (ear_w == 1.0)
+    root = zone & (d_ear < ROOT_BAND) & ~core
+    ext = zone & (d_ear < ROOT_BAND + 3 * EAR_SIGMA)
+    # same-surface Gaussian hair share (core counts as skin)
+    pool = np.flatnonzero(ext)[::5]
+    vote = (hair_c & ~core)[pool].astype(np.float64)
+    ri = np.flatnonzero(root)
+    dd, jj = cKDTree(feat_e[pool]).query(feat_e[ri], k=320, distance_upper_bound=3 * EAR_SIGMA)
+    ok = np.isfinite(dd)
+    gw = np.where(ok, np.exp(-0.5 * (np.where(ok, dd, 0) / EAR_SIGMA) ** 2), 0.0)
+    share = np.full(len(tt), np.nan)
+    share[ri] = (gw * vote[np.where(ok, jj, 0)]).sum(1) / np.maximum(gw.sum(1), 1e-9)
+    share[core] = 0.0
+    lo_s, hi_s = 0.45, 0.55
+    to_hair = root & (share >= hi_s) & ~hair_c
+    to_skin = root & (share <= lo_s) & hair_c
+    blend = root & (share > lo_s) & (share < hi_s)
+    # ear core: hair-coloured texels, and thin specks off the local ear-skin median (grey dots, dark lines)
+    ci = np.flatnonzero(core & ~hair_c)
+    cpool = ci[::3]
+    _, kj = cKDTree(pos[cpool]).query(pos[ci], k=60)
+    med = np.median(base[cpool][kj], axis=1)
+    speck_e = np.zeros(len(tt), bool)
+    speck_e[ci] = np.abs(base[ci] - med).max(1) > 0.04
+    marks = core & (hair_c | speck_e)
+    # fill hair from well inside the hair (vote >= 0.8): the hair right at the ear root is painted almost
+    # black (baked shading) and averaging it left round black blobs along the edge
+    hair_pool = np.flatnonzero(ext & hair_c & ~core & (np.nan_to_num(share, nan=1.0) >= 0.8))
+    skin_pool = np.flatnonzero(ext & ~hair_c & ~speck_e & ((share <= lo_s) | core) & ~np.isnan(share) | (core & ~hair_c & ~speck_e))
+    changed = to_hair | to_skin | blend | marks
+    ear_hair_before[changed] = hair_c[changed]
+    new_base, new_rough = base.copy(), rough.copy()
+    if to_hair.any():
+        new_base[to_hair], new_rough[to_hair] = ear_idw(hair_pool, to_hair, k=6, flow=True)
+    sk = to_skin | marks
+    if sk.any():
+        new_base[sk], new_rough[sk] = ear_idw(skin_pool, sk)
+    if blend.any():
+        hb, hr = ear_idw(hair_pool, blend, k=6, flow=True)
+        sb, sr = ear_idw(skin_pool, blend)
+        t_ = ((share[blend] - lo_s) / (hi_s - lo_s))
+        new_base[blend] = sb * (1 - t_)[:, None] + hb * t_[:, None]
+        new_rough[blend] = sr * (1 - t_) + hr * t_
+    # island-edge texels next to the ear core: the rasteriser can give an edge texel to a neighbouring
+    # triangle that is not ear, so it kept its dark paint and texture filtering smears it into the helix
+    # (the notch at the top of the right helix); hair-coloured texels within 2 atlas px of the core -> skin
+    core_img = np.zeros((N, N), bool)
+    core_img[ys_[core], xs_[core]] = True
+    near_core = ndimage.binary_dilation(core_img, iterations=2)[ys_, xs_]
+    seam = zone & ~core & near_core & is_hair_col(new_base) & ~changed
+    if seam.any():
+        new_base[seam], new_rough[seam] = ear_idw(skin_pool, seam)
+    ear_hair_before[seam] = hair_c[seam]                 # class before this pass, for the stipple pool
+    changed |= seam
+    base, rough = new_base, new_rough
+    # hairline notches: the Meshy bake painted a few small patches skin inside the hair at the hairline (a
+    # whole quad behind the lower right ear). The vote above keeps them because most of their neighbours are
+    # skin; what marks them is that they are brighter than everything around them. Atlas white top-hat
+    # (luminance minus a grey opening of radius NOTCH_R px) on skin texels of the root band within 1.5 mm of
+    # hair; components of 15..800 texels are grown over the rest of the bright patch (luminance above the
+    # darker half of their ring + NOTCH_DL) and refilled by inverse distance from the 3 px ring around them,
+    # so the root shadow runs straight through.
+    hair_n = is_hair_col(base)
+    Limg = np.zeros((N, N), np.float32)
+    Limg[ys_, xs_] = base @ LUMW
+    Limg = Limg[near_y, near_x]
+    tophat = Limg - ndimage.grey_opening(Limg, footprint=notch_fp)
+    hi_i = np.flatnonzero(zone & hair_n)
+    bi = np.flatnonzero(root)
+    dh = np.full(len(tt), np.inf)
+    dh[bi] = cKDTree(pos[hi_i]).query(pos[bi])[0]
+    band_img = np.zeros((N, N), bool)
+    band_img[ys_[root], xs_[root]] = True
+    hair_img = np.zeros((N, N), bool)
+    hair_img[ys_[hair_n], xs_[hair_n]] = True
+    cand = root & ~hair_n & (dh < 1.5 * EG.MM) & (tophat[ys_, xs_] > NOTCH_TH)
+    m = np.zeros((N, N), bool)
+    m[ys_[cand], xs_[cand]] = True
+    lab, nlab = ndimage.label(m, structure=np.ones((3, 3)))
+    sizes = ndimage.sum(m, lab, range(1, nlab + 1)) if nlab else np.zeros(0)
+    objs = ndimage.find_objects(lab)
+    notch = np.zeros(len(tt), bool)
+    n_notch = 0
+    for k in np.flatnonzero((sizes >= 15) & (sizes <= 800)):
+        sl = tuple(slice(max(0, q.start - 20), q.stop + 20) for q in objs[k])
+        comp = lab[sl] == k + 1
+        ok_px = cov[sl] & (tex_idx[sl] >= 0)
+        ring = ndimage.binary_dilation(comp, iterations=6) & ~comp & ok_px
+        if hair_img[sl][ring].mean() < 0.15:          # a highlight inside skin, not a patch cut into the hair
+            continue
+        Lr = Limg[sl][ring]
+        ref = np.median(Lr[Lr <= np.median(Lr)])
+        for _ in range(NOTCH_GROW):
+            comp |= (ndimage.binary_dilation(comp) & ok_px & band_img[sl] & ~hair_img[sl]
+                     & (Limg[sl] > ref + NOTCH_DL) & (tophat[sl] > NOTCH_TH / 2.5))
+        # one texel more, so the old patch edge does not stay behind as a dotted outline
+        comp |= ndimage.binary_dilation(comp) & ok_px & band_img[sl] & ~hair_img[sl]
+        ring = ndimage.binary_dilation(comp, iterations=3) & ~comp & ok_px
+        ry, rx = np.nonzero(ring)
+        cy, cx = np.nonzero(comp)
+        ri_ = tex_idx[sl][ry, rx]
+        ci_ = tex_idx[sl][cy, cx]
+        d, j = cKDTree(np.stack([ry, rx], 1)).query(np.stack([cy, cx], 1), k=min(24, len(ry)))
+        d, j = d.reshape(len(cy), -1), j.reshape(len(cy), -1)
+        wgt = 1.0 / (d + 0.5)
+        wgt /= wgt.sum(1, keepdims=True)
+        base[ci_] = np.einsum("nk,nkc->nc", wgt, base[ri_[j]])
+        rough[ci_] = np.einsum("nk,nk->n", wgt, rough[ri_[j]])
+        notch[ci_] = True
+        n_notch += 1
+    ear_hair_before[notch & ~changed] = hair_c[notch & ~changed]
+    changed |= notch
+    nts[changed] = [0.0, 0.0, 1.0]
+    ear_changed |= changed
+    log(f"ear root {side}: zone {int(zone.sum())} texels (core {int(core.sum())}, root band {int(root.sum())}); "
+        f"-> hair {int(to_hair.sum())}, -> skin {int(to_skin.sum())}, core marks/specks {int(marks.sum())}, "
+        f"blended {int(blend.sum())}, core-edge texels {int(seam.sum())}, hairline notches {n_notch} "
+        f"({int(notch.sum())} texels)")
+
 # ------------------------------------------------------------------ 5. procedural surfaces
 ao = np.ones(len(tt))
 metal = np.zeros(len(tt))
@@ -698,7 +869,13 @@ log(f"nostril cavity texels {int((wn > 0.5).sum())}")
 # densest at the hairline and fading out, on a 2-texel 3D cell grid so it is stable under filtering.
 hair_fin = is_hair_col(base) & skin
 skin_fin = skin & ~hair_fin & ~face_zone & ~ear_zone & (pos[:, 1] > -0.02) & (pos[:, 2] > -0.30) & (pos[:, 2] < 0.30)
-dh, _ = cKDTree(pos[np.flatnonzero(hair_fin)[::2]]).query(pos[skin_fin], k=1)
+# hair pool as before the ear-root pass (same every-second-texel subsample), with the texels that pass
+# changed swapped for their new class, so stipple away from the ear roots stays byte-identical
+hair_old = hair_fin.copy()
+hair_old[ear_changed] = ear_hair_before[ear_changed] & skin[ear_changed]
+hpool = np.flatnonzero(hair_old)[::2]
+hpool = np.union1d(hpool[~ear_changed[hpool]], np.flatnonzero(hair_fin & ear_changed))
+dh, _ = cKDTree(pos[hpool]).query(pos[skin_fin], k=1)
 cell = np.floor(pos[skin_fin] / 0.0018).astype(np.int64)
 hsh = (cell[:, 0] * 73856093) ^ (cell[:, 1] * 19349663) ^ (cell[:, 2] * 83492791)
 rnd = (hsh % 100003) / 100003.0

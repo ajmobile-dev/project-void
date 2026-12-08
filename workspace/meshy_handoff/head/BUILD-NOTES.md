@@ -105,4 +105,22 @@ Pre-flight gate (fix-immediately.md Section 3) runs before export on the object 
 
 Renderer: tangents, 16-bit maps, per-material `avatar_texture_max` and the skin path (F0, front-face normals, specular AA) are enabled only by this head's material extras; the cyborg renders bit-identical (checked on 3 poses).
 
-Known residual: two tiny dark marks and a jagged edge on the back of the right ear's helix rim where it meets the hair (Meshy source texture), visible only in macro crops, under 1 px in the app window.
+Known residual (before the ear fix below): two tiny dark marks and a jagged edge on the back of the right ear's helix rim where it meets the hair (Meshy source texture), visible only in macro crops, under 1 px in the app window.
+
+## Ear fix (2026-12-07, Meshy's ear-segmentation instructions; texture only)
+
+Section "4b. ear roots by geometry" in `tools/make_head_textures.py`, both ears. Mesh, rig and morphs are byte-identical; only texels in each ear's zone change.
+
+- The ear is found as geometry (`tools/ear_gates.py`): a robust quadric fit of the side of the head, then the connected surface standing more than 6 mm out of it, grown down to 2 mm within 2.5 mm. The ear itself is skin: hair-coloured texels and thin specks on it are repainted from ear skin.
+- Root band (20 mm around the ear): hair versus skin is a same-surface Gaussian vote (sigma 3 mm), so chips and sawtooth disappear and the boundary stays where it was, only smooth. Hair is refilled along the strands (vertical distance counts 0.3x); a narrow band blends the two.
+- Hairline notches: the Meshy bake painted a few small patches skin inside the hair at the hairline (a whole quad behind the lower right ear). An atlas white top-hat (luminance minus a grey opening, radius 8 px) finds skin patches brighter than all around them that touch hair; each is grown over the rest of the bright patch plus one texel and refilled from the 3 px ring around it, so the root shadow runs through. 8 patches right, 10 left.
+- The hairline stipple keeps the hair pool it had before this pass, so nothing outside the ear zones moves.
+
+Check, after a rebuild:
+
+```bash
+python tools/ear_gates.py head/rigged_v2/avatar_core.glb head/rigged/pre_ear_fix/avatar_core.glb head/rigged_v2/bake_data.npz /tmp/ear_gates
+```
+
+E2 (hair marks on the ear) 0 on both ears, E3 (texels changed outside the ear zones) 0 in all four maps, E4 (mesh/rig/morph bytes) identical: all pass. E1 (thin chips in the side and rear views, image morphology) fails its 10 % target at 48 % right and 60 % left of the original count; Andy checked both ears live at 4x zoom and accepted them. About 11,500 atlas gutter texels (padding, not rendered directly) change with their neighbours. The pre-fix model is kept in `head/rigged/pre_ear_fix/`.
+
