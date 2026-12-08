@@ -791,6 +791,7 @@ GLOW = np.array([0.0, 0.78, 1.0])
 LIMBAL = np.array([0.045, 0.085, 0.115])
 WETLINE = np.array([0.60, 0.40, 0.36])
 eye_info = []
+eye_keep = []                                            # per eye, for the style regions (section 11)
 for e in EYES:
     cx, cy, cz = e["centre"]
     region = skin & (((pos[:, 0] - cx) / 0.085) ** 2 + ((pos[:, 2] - cz) / 0.040) ** 2 < 1.0) \
@@ -837,6 +838,9 @@ for e in EYES:
     rough = rough * (1 - wr) + 0.10 * wr
     nts[w > 0.01] = [0.0, 0.0, 1.0]
     eye_info.append((e["name"], ic, R, int(iris_col.sum()), int(sclera.sum()), int((w > 0.5).sum())))
+    ri = np.flatnonzero(region)
+    eye_keep.append(dict(idx=ri, white=eye_white[ri], d=d[ri], R=R, ic=ic, wet=w[ri],
+                         ang=np.arctan2(pos[ri, 2] - ic[1], pos[ri, 0] - ic[0]), centre=(cx, cy, cz)))
 for name, ic, R, ni, ns, nw in eye_info:
     log(f"eye {name}: iris centre (x {ic[0]:+.3f}, z {ic[1]:+.3f}), radius {R:.4f}; iris {ni}, sclera {ns}, "
         f"wetline {nw} texels")
@@ -894,6 +898,64 @@ def to_image(vals, fill_value):
     return img[ny, nx]                       # every gutter texel = its nearest island texel
 
 
+# -------------------------------------------------- 11. style regions (read by apply_style.py)
+# The maps above are the default look. A stylesheet recolours them per region, so the regions are saved
+# here, gutter-filled like the maps: a label per texel and soft weights where regions blend into skin.
+#   label: 1 skin (and painted hair), 2 oral pocket, 3 teeth, 4 collar, 5 iris, 6 sclera
+#   hair:  0..1, how much of the texel is hair (1 on hair-coloured texels; on skin within 6 mm of the
+#          hair, how far it is darkened from the local skin toward hair: the root shadow and stipple)
+#   brow, lash, lip, wet (lower-lid wetline), nostril: 0..1 weights on skin
+#   iris_r (distance / iris radius) and iris_a (angle) on the eye regions
+L_SKIN, L_CAV, L_TEETH, L_CAP, L_IRIS, L_SCLERA = 1, 2, 3, 4, 5, 6
+LUM = np.array([0.2126, 0.7152, 0.0722])
+Lb = base @ LUM
+hair_s = is_hair_col(base) & skin
+label = np.zeros(len(tt), np.uint8)
+label[skin] = L_SKIN
+label[kt == K_CAV], label[kt == K_TEETH], label[kt == K_CAP] = L_CAV, L_TEETH, L_CAP
+w_brow, w_lash, w_lip, w_wet = (np.zeros(len(tt)) for _ in range(4))
+iris_r, iris_a = np.zeros(len(tt)), np.zeros(len(tt))
+for ek in eye_keep:
+    ri = ek["idx"]
+    iris = ek["white"] & (ek["d"] < ek["R"] * 1.02)
+    label[ri[ek["white"] & ~iris]] = L_SCLERA
+    label[ri[iris]] = L_IRIS
+    iris_r[ri] = ek["d"] / ek["R"]
+    iris_a[ri] = ek["ang"]
+    w_wet[ri] = np.maximum(w_wet[ri], ek["wet"])
+    # lashes: dark texels within 3 mm of the eye white, outside the iris (not the lid crease above)
+    d_white = cKDTree(pos[ri[ek["white"]]]).query(pos[ri])[0]
+    w_lash[ri] = np.maximum(w_lash[ri], np.where(~ek["white"] & (ek["d"] > ek["R"] * 1.15) & (d_white < 0.0135),
+                                                 sstep(0.14, 0.08, Lb[ri]), 0.0))
+    # brows: the brow window above the eye (above the lid crease), texels darker than the skin around them (same hue, ~0.75x)
+    cx, cy, cz = ek["centre"]
+    win = np.flatnonzero(skin & ~hair_s & (np.abs(pos[:, 0] - cx) < 0.12) & (pos[:, 2] > cz + 0.065)
+                         & (pos[:, 2] < cz + 0.13) & (pos[:, 1] < cy + 0.02))
+    sub = win[::7]
+    nb = cKDTree(pos[sub]).query(pos[win], k=200)[1]
+    medL = np.median(Lb[sub][nb], axis=1)
+    w_brow[win] = np.maximum(w_brow[win], sstep(0.95, 0.80, Lb[win] / medL))
+# lips: bluer than the skin around them (b/r ~0.57 against ~0.50) inside the mouth window
+mouth_win = skin & ~hair_s & (np.abs(pos[:, 0] - X_MID) < HALF_W * 1.2) & (np.abs(pos[:, 2] - MOUTH_CZ) < 0.06) \
+    & (pos[:, 1] < -0.30)
+w_lip = np.where(mouth_win, sstep(0.53, 0.57, base[:, 2] / (base[:, 0] + 0.02)), 0.0)
+# hair share: 1 on hair; on skin near the hair, darkening toward hair from the local skin level
+w_hair = hair_s.astype(np.float64)
+near = np.flatnonzero(skin & ~hair_s & (label == L_SKIN))
+dh_all, _ = cKDTree(pos[np.flatnonzero(hair_s)[::3]]).query(pos[near], k=1, distance_upper_bound=0.027)
+near = near[np.isfinite(dh_all)]
+sk_pool = np.flatnonzero(skin & ~hair_s)[::11]
+nb = cKDTree(pos[sk_pool]).query(pos[near], k=64)[1]
+Lref = np.percentile(Lb[sk_pool][nb], 75, axis=1)
+L_HAIR = float(np.median(Lb[hair_s]))
+w_hair[near] = np.clip((Lref - Lb[near]) / np.maximum(Lref - L_HAIR, 1e-3), 0, 1) ** 1.5
+w_hair[(w_brow > 0) | (w_lash > 0) | (w_lip > 0) | (w_wet > 0)] *= 0.0
+style_fields = dict(hair=w_hair, brow=w_brow, lash=w_lash, lip=w_lip, wet=w_wet, nostril=wn,
+                    iris_r=iris_r, iris_a=iris_a)
+log(f"style regions: hair {int((w_hair > 0.5).sum())}, brow {int((w_brow > 0.5).sum())}, lash {int((w_lash > 0.5).sum())}, "
+    f"lip {int((w_lip > 0.5).sum())}, iris {int((label == L_IRIS).sum())}, sclera {int((label == L_SCLERA).sum())} texels")
+
+
 nts[:, 2] = np.maximum(nts[:, 2], 0.05)
 nts /= np.linalg.norm(nts, axis=1, keepdims=True)
 maps = {
@@ -929,3 +991,9 @@ for im in gltf["images"]:
     im["mimeType"] = "image/png"
 write_glb(glb_path, gltf, binc, png)
 log(f"patched {glb_path} ({os.path.getsize(glb_path) / 1e6:.1f} MB)")
+
+lab_img = np.zeros((N, N), np.uint8)
+lab_img[ys_, xs_] = label
+np.savez_compressed(os.path.join(rig_dir, "style_regions.npz"), label=lab_img[ny, nx],
+                    **{k: to_image(v[:, None], 0.0)[..., 0].astype(np.float16) for k, v in style_fields.items()})
+log("wrote style_regions.npz")

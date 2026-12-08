@@ -1,0 +1,85 @@
+{
+  "name": "skin-2",
+  "source": "head/skin-2.md (Meshy): fair porcelain skin, metallic silver hair and brows, crystal-tipped lashes, crystal-blue irises",
+  "regions": {
+    "skin": {
+      "color": "#C99482",
+      "contrast": 1.0,
+      "hue_detail": 0.35,
+      "roughness": [
+        0.52,
+        0.6
+      ],
+      "metallic": 0.0
+    },
+    "lip": {
+      "color": "#C4878A",
+      "contrast": 1.0,
+      "hue_detail": 0.35,
+      "roughness": [
+        0.2,
+        0.3
+      ],
+      "wetline": true,
+      "blur_px": 3
+    },
+    "hair": {
+      "dark": "#55575F",
+      "light": "#F4F4F8",
+      "gamma": 0.6,
+      "roughness": [
+        0.35,
+        0.45
+      ],
+      "metallic": [
+        0.15,
+        0.25
+      ]
+    },
+    "brow": {
+      "dark": "#8A8C92",
+      "light": "#D2D4D8",
+      "gamma": 1.0,
+      "roughness": [
+        0.52,
+        0.6
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "lash": {
+      "dark": "#2B2E34",
+      "light": "#E8F0F7",
+      "gamma": 1.0,
+      "roughness": [
+        0.05,
+        0.1
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "iris": {
+      "color": "#4C8FD6",
+      "contrast": 1.0,
+      "hue_detail": 0.2,
+      "facets": 14,
+      "facet_depth": 0.15,
+      "emissive": "#2EB5FF",
+      "roughness": [
+        0.05,
+        0.1
+      ]
+    },
+    "sclera": {
+      "roughness": [
+        0.05,
+        0.1
+      ]
+    }
+  },
+  "reference": "Andy's concept image (2026-12-08): colours sampled from it"
+}

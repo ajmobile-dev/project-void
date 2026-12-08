@@ -1,0 +1,173 @@
+{
+  "name": "default",
+  "note": "Measured from the default maps by apply_style.py --record; regions equal to this file are left untouched by a style.",
+  "geometry_sha256": "c1c7da9440b62f572b3a97a71533a20c86b7d37944835ae3d58667c4b32e4281",
+  "regions": {
+    "skin": {
+      "texels": 3811925,
+      "color": [
+        0.4941,
+        0.3216,
+        0.2392
+      ],
+      "luma": [
+        0.3526
+      ],
+      "luma_range": [
+        0.2829,
+        0.4632
+      ],
+      "roughness": [
+        0.51,
+        0.561
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "lip": {
+      "texels": 131852,
+      "color": [
+        0.5569,
+        0.3843,
+        0.349
+      ],
+      "luma": [
+        0.4193
+      ],
+      "luma_range": [
+        0.3243,
+        0.5593
+      ],
+      "roughness": [
+        0.298,
+        0.561
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "hair": {
+      "texels": 11528919,
+      "color": [
+        0.0392,
+        0.0588,
+        0.102
+      ],
+      "luma": [
+        0.0592
+      ],
+      "luma_range": [
+        0.028,
+        0.2134
+      ],
+      "roughness": [
+        0.722,
+        0.722
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "brow": {
+      "texels": 12903,
+      "color": [
+        0.3647,
+        0.2275,
+        0.149
+      ],
+      "luma": [
+        0.2507
+      ],
+      "luma_range": [
+        0.1093,
+        0.3204
+      ],
+      "roughness": [
+        0.561,
+        0.561
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "lash": {
+      "texels": 17511,
+      "color": [
+        0.1529,
+        0.098,
+        0.0863
+      ],
+      "luma": [
+        0.1089
+      ],
+      "luma_range": [
+        0.0271,
+        0.1089
+      ],
+      "roughness": [
+        0.722,
+        0.722
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    },
+    "iris": {
+      "texels": 2508,
+      "color": [
+        0.3725,
+        0.5725,
+        0.7529
+      ],
+      "luma": [
+        0.5439
+      ],
+      "luma_range": [
+        0.263,
+        0.725
+      ],
+      "roughness": [
+        0.2,
+        0.2
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ],
+      "emissive": [
+        0.0,
+        0.78,
+        1.0
+      ]
+    },
+    "sclera": {
+      "texels": 13298,
+      "color": [
+        0.6157,
+        0.5412,
+        0.5255
+      ],
+      "luma": [
+        0.5586
+      ],
+      "luma_range": [
+        0.4754,
+        0.7786
+      ],
+      "roughness": [
+        0.2,
+        0.2
+      ],
+      "metallic": [
+        0.0,
+        0.0
+      ]
+    }
+  }
+}

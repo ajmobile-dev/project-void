@@ -124,3 +124,23 @@ python tools/ear_gates.py head/rigged_v2/avatar_core.glb head/rigged/pre_ear_fix
 
 E2 (hair marks on the ear) 0 on both ears, E3 (texels changed outside the ear zones) 0 in all four maps, E4 (mesh/rig/morph bytes) identical: all pass. E1 (thin chips in the side and rear views, image morphology) fails its 10 % target at 48 % right and 60 % left of the original count; Andy checked both ears live at 4x zoom and accepted them. About 11,500 atlas gutter texels (padding, not rendered directly) change with their neighbours. The pre-fix model is kept in `head/rigged/pre_ear_fix/`.
 
+
+## Stylesheets (2026-12-08)
+
+A stylesheet recolours the finished maps per region; the mesh, UVs, rig, morphs and normal map are never touched. The texture stage (section 11) saves the regions next to the GLB in `style_regions.npz` (skin, painted hair, brows, lashes, lips, lower-lid wetline, nostrils, irises, sclera, mouth inside, teeth, collar, with soft weights where they blend into skin).
+
+- `head/styles/default.json`: the current look, measured from the maps (`--record`), plus a digest of the mesh / rig / morph bytes. Applying it reproduces `rigged_v2/avatar_core.glb` byte for byte.
+- `head/styles/skin-2.json`: Meshy's `skin-2.md` (roughness / metallic ranges) with colours sampled from Andy's concept image; built model in `head/styles/skin-2/avatar_core.glb`.
+- A style refuses to run on a GLB whose geometry digest differs from `default.json`: re-record after any rebuild that changes the mesh.
+
+From `/python/workspace/meshy_handoff`:
+
+```bash
+python tools/apply_style.py head/styles/skin-2.json head/rigged_v2 head/styles/skin-2
+```
+
+```bash
+python /python/workspace/vulkan_window.py --model /python/workspace/meshy_handoff/head/styles/skin-2/avatar_core.glb
+```
+
+Known gaps in skin-2: brows only silver on their upper part (the brow window starts above the lid crease), the lashes are a few painted texels so their crystal tips barely show, no warm eyeshadow (the model's baked eye shading shows through).
