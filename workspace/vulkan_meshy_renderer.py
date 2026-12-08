@@ -364,7 +364,15 @@ class MeshyModelRenderer:
         m = self._model
         app = vk.VkApplicationInfo(pApplicationName="vulkan-window-meshy", applicationVersion=1,
                                    pEngineName="none", engineVersion=1, apiVersion=vk.VK_API_VERSION_1_0)
-        self.instance = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=app), None)
+        if sys.platform == "darwin":
+            # macOS runs Vulkan through MoltenVK, a "portability" driver: the loader lists it only when the
+            # instance asks for portability enumeration (without it: VK_ERROR_INCOMPATIBLE_DRIVER)
+            self.instance = vk.vkCreateInstance(vk.VkInstanceCreateInfo(
+                pApplicationInfo=app, flags=vk.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR,
+                ppEnabledExtensionNames=["VK_KHR_portability_enumeration",
+                                         "VK_KHR_get_physical_device_properties2"]), None)
+        else:
+            self.instance = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=app), None)
 
         rank = {vk.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: 0, vk.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: 1}
         best = None
@@ -386,16 +394,27 @@ class MeshyModelRenderer:
         self.wire_supported = bool(feats.fillModeNonSolid)
         if not self.wire_supported:
             _log("WARNING: GPU lacks fillModeNonSolid; wireframe mode unavailable")
-        self.aniso = min(MAX_ANISOTROPY, float(vk.vkGetPhysicalDeviceProperties(self.gpu).limits.maxSamplerAnisotropy)) \
-            if feats.samplerAnisotropy else 1.0
         limits = vk.vkGetPhysicalDeviceProperties(self.gpu).limits
+        if limits.maxImageDimension2D == 0:
+            # the Python binding returns all-zero limits from vkGetPhysicalDeviceProperties on macOS/MoltenVK;
+            # the ...Properties2 query fills them correctly
+            props2 = vk.VkPhysicalDeviceProperties2()
+            vk.vkGetInstanceProcAddr(self.instance, "vkGetPhysicalDeviceProperties2KHR")(self.gpu, props2)
+            limits = props2.properties.limits
+        self.aniso = min(MAX_ANISOTROPY, float(limits.maxSamplerAnisotropy)) if feats.samplerAnisotropy else 1.0
         want = {4: vk.VK_SAMPLE_COUNT_4_BIT, 2: vk.VK_SAMPLE_COUNT_2_BIT}.get(MSAA_SAMPLES, vk.VK_SAMPLE_COUNT_1_BIT)
         both = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts
         self.samples = want if both & want else vk.VK_SAMPLE_COUNT_1_BIT
         enabled = vk.VkPhysicalDeviceFeatures(fillModeNonSolid=vk.VK_TRUE if self.wire_supported else vk.VK_FALSE,
                                               samplerAnisotropy=vk.VK_TRUE if self.aniso > 1.0 else vk.VK_FALSE)
-        self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(
-            queueCreateInfoCount=1, pQueueCreateInfos=[qinfo], pEnabledFeatures=enabled), None)
+        dev_ext = [e.extensionName for e in vk.vkEnumerateDeviceExtensionProperties(self.gpu, None)]
+        if "VK_KHR_portability_subset" in dev_ext:       # required on MoltenVK whenever the device offers it
+            self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(
+                queueCreateInfoCount=1, pQueueCreateInfos=[qinfo], pEnabledFeatures=enabled,
+                ppEnabledExtensionNames=["VK_KHR_portability_subset"]), None)
+        else:
+            self.device = vk.vkCreateDevice(self.gpu, vk.VkDeviceCreateInfo(
+                queueCreateInfoCount=1, pQueueCreateInfos=[qinfo], pEnabledFeatures=enabled), None)
         self.queue = vk.vkGetDeviceQueue(self.device, qfam, 0)
         d = self.device
         self.pool = self._keep(vk.vkDestroyCommandPool, vk.vkCreateCommandPool(d, vk.VkCommandPoolCreateInfo(
