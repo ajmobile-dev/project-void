@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# facekit standalone app: one head in a window, controlled over HTTP (see /python/custom_libs/facekit/README.md).
+#
+#   facekit-app [model.glb] [--port 8765] [--host 127.0.0.1] [--token T] [--no-idle] [--wander]
+#               [--size 720x900] [--low-mem] [--cpu]
+#
+#   facekit-app                                                   # default head ($FACEKIT_MODEL, else onyx)
+#   facekit-app /python/glb_models/smooth_head_onyx_black.glb --port 8765
+#   facekit-app /python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.glb --cpu
+#
+# Every argument goes straight to facekit.app; `facekit-app --help` lists them.
+export PYTHONPATH="/python/custom_libs${PYTHONPATH:+:$PYTHONPATH}"
+exec /python/.venv/bin/python -m facekit.app "$@"
