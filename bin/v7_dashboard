@@ -1,3 +1,4 @@
+#!/python/.venv/bin/python
 """Frameless semi-transparent overlay window with Chromium/Vulkan WebView chat UI.
 
 Tested target: Fedora 44, KDE Plasma (Wayland / KWin).
@@ -21,6 +22,9 @@ import sys
 import threading
 from pathlib import Path
 import time
+
+# Runs from /python/bin: the engine (renderer, animation, visemes) and the voice/chat modules live in custom_libs.
+sys.path.insert(0, "/python/custom_libs")
 
 # Ensure Chromium inside QtWebEngine uses Vulkan/Wayland cleanly on KDE Plasma.
 os.environ.setdefault(
@@ -84,10 +88,12 @@ from PySide6.QtWidgets import (
 TITLE = "Vulkan Window Pane"
 SETTINGS_PATH = Path.home() / ".void_dashboard" / "settings.json"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
-MESHY_MODEL_PATH = "/python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.glb"
-# --facekit (or DASHBOARD_FACEKIT=1): draw the head with facekit.Face (/python/custom_libs/facekit) instead of
+MESHY_MODEL_PATH = "/python/glb_models/smooth_head_onyx_black.glb"      # the corrected head (facekit)
+# --head PATH (or $V7_HEAD) replaces the default head; --model is the older name for the same thing.
+MESHY_MODEL_PATH = os.environ.get("V7_HEAD") or MESHY_MODEL_PATH
+# The head is always drawn with facekit.Face (/python/custom_libs/facekit) instead of
 # MeshyModelRenderer, and speak through Face.speak (descriptor + audio). --cpu renders without the GPU.
-USE_FACEKIT = os.environ.get("DASHBOARD_FACEKIT") == "1"
+USE_FACEKIT = True       # always: facekit applies the head corrections (mouth, blink, lids); --facekit is accepted, not needed
 MESHY_FRAME_MS = 33       # 16 ms (60 fps) measured 37-47 fps on the Quadro M600M: readback cannot sustain it
 IDLE_CHECK_S = 2.0        # after a voice ends, jawOpen is watched this long (must stay 0)
 REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 band)
@@ -1233,7 +1239,7 @@ class BrokerChat(QObject):
             from conversation.client import ConversationClient, conversation_uri
             uri = CHAT_CONFIG["conversation_host"] or conversation_uri(CHAT_CONFIG["pyro_host"])
             self._conv = ConversationClient(
-                uri, client_id=CHAT_CONFIG["client_id"] or f"{socket.gethostname().lower()}-dashboard",
+                uri, client_id=CHAT_CONFIG["client_id"] or f"{socket.gethostname().lower()}-v7",
                 persona=self._persona if CHAT_CONFIG["instructions"] else None,
                 options={"assistant_name": self.assistant_name() or "assistant", "user_name": CHAT_CONFIG["user"],
                          "temperature": CHAT_CONFIG["temperature"]})
@@ -1445,8 +1451,7 @@ class VoiceOut:
             from speech_player import SpeechPlayer
             from tts_server import TTSServer
             tts = TTSServer()
-        name = (assistant_name or "").lower()
-        voice = CHAT_CONFIG["voice"].lower() or (name if name in tts.system_voices else "alba")
+        voice = CHAT_CONFIG["voice"].lower() or "alba"     # --voice only; the assistant's name never picks the voice
         if voice not in tts.system_voices:
             print(f"[voice] no voice named {voice!r}; using alba", file=sys.stderr, flush=True)
             voice = "alba"
@@ -4136,7 +4141,7 @@ class OverlayWindow(QWidget):
         self.animator = None
         self._face_speech = None       # facekit: {"id", "t0"} of the utterance playing
         try:
-            from meshy_animation import MeshyAnimator
+            from facekit.engine.meshy_animation import MeshyAnimator
             if USE_FACEKIT:
                 import facekit
                 from facekit import Face
@@ -4144,7 +4149,7 @@ class OverlayWindow(QWidget):
                 self.meshy.listeners.append(self._on_face_event)
                 print(f"[meshy] facekit Face from {os.path.dirname(facekit.__file__)}", flush=True)
             else:
-                from vulkan_meshy_renderer import MeshyModelRenderer
+                from facekit.engine.vulkan_meshy_renderer import MeshyModelRenderer
                 self.meshy = MeshyModelRenderer(MESHY_MODEL_PATH)
             self.animator = MeshyAnimator()
         except Exception as exc:
@@ -4589,7 +4594,7 @@ class OverlayWindow(QWidget):
                 descriptor["audio"] = {"format": "pcm", "sample_rate": sample_rate, "channels": channels,
                                        "sample_width": sample_width}
             return self.speak_descriptor(descriptor, source, chat=chat)
-        from meshy_animation import CaptionJob, Captions, VoiceClip
+        from facekit.engine.meshy_animation import CaptionJob, Captions, VoiceClip
         try:
             clip = VoiceClip.from_source(source, sample_rate, channels, sample_width)
         except Exception as exc:
@@ -4631,7 +4636,7 @@ class OverlayWindow(QWidget):
 
     def _on_face_event(self, ev: dict) -> None:
         """facekit speech events (Qt thread, from Face.render): captions, the chat stream, the done log."""
-        from meshy_animation import Captions
+        from facekit.engine.meshy_animation import Captions
         kind = ev["type"]
         if kind == "speech_start":
             words = [(w["start"], w["end"], w["word"]) for w in ev.get("words", [])]
@@ -4662,7 +4667,7 @@ class OverlayWindow(QWidget):
             print(f"[voice] ERROR (facekit {ev.get('id')}): {ev.get('message')}", file=sys.stderr, flush=True)
 
     def _start_voice(self, source, sample_rate, channels, sample_width, clip, captions) -> None:
-        from meshy_animation import VoicePlayer
+        from facekit.engine.meshy_animation import VoicePlayer
         self._last_voice = (source, sample_rate, channels, sample_width, captions)
         self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
         self._end_chat_reply()
@@ -4674,7 +4679,7 @@ class OverlayWindow(QWidget):
         player.solver = None
         if captions is not None and captions.words:
             try:
-                from meshy_visemes import VisemeSolver, build_timeline
+                from facekit.engine.meshy_visemes import VisemeSolver, build_timeline
                 player.solver = VisemeSolver(build_timeline(captions.words), captions.words, clip,
                                              debug=getattr(self, "lipsync_debug", False))
             except Exception as exc:
@@ -5574,14 +5579,17 @@ def main() -> None:
     USE_FACEKIT = USE_FACEKIT or "--facekit" in sys.argv[1:]
     if "--cpu" in sys.argv[1:]:                     # render on the CPU (Mesa lavapipe), anti-aliasing off
         try:
-            import vulkan_meshy_renderer
+            from facekit.engine import vulkan_meshy_renderer
             from facekit.renderer import use_cpu
             print(f"[meshy] rendering on the CPU: {use_cpu()}, anti-aliasing off", flush=True)
             vulkan_meshy_renderer.MSAA_SAMPLES = 1      # use_cpu() sets facekit's own copy; this is the old path's
         except Exception as exc:
             print(f"[meshy] ERROR: --cpu: {exc!r}", file=sys.stderr, flush=True)
-    if "--model" in sys.argv[1:] and sys.argv.index("--model") + 1 < len(sys.argv):
-        MESHY_MODEL_PATH = sys.argv[sys.argv.index("--model") + 1]      # e.g. the human head avatar_core.glb
+    for flag in ("--model", "--head"):              # --head wins when both are given
+        if flag in sys.argv[1:] and sys.argv.index(flag) + 1 < len(sys.argv):
+            MESHY_MODEL_PATH = sys.argv[sys.argv.index(flag) + 1]       # e.g. /python/glb_models/smooth_head_onyx_black.glb
+    if not os.path.isfile(MESHY_MODEL_PATH):
+        print(f"[meshy] ERROR: head not found: {MESHY_MODEL_PATH}", file=sys.stderr, flush=True)
     argv = sys.argv[1:]
     VERBOSE = "--verbose" in argv or "-v" in argv
     for key, flags in (("pyro_host", ("--pyro_host", "-u")), ("conversation_host", ("--conversation_host",)),
@@ -5610,7 +5618,7 @@ def main() -> None:
             voice = fh.read()
     win.exit_after_speech = "--exit-after-speech" in args
     win.lipsync_debug = "--lipsync-debug" in args
-    win.set_assistant_name(args[args.index("--name") + 1] if "--name" in args and args.index("--name") + 1 < len(args) else "")
+    win.set_assistant_name(args[args.index("--name") + 1] if "--name" in args and args.index("--name") + 1 < len(args) else "Void")      # --name, default Void
     if "--wireframe" in args:                       # start with the switch on (cross-dissolves in)
         QTimer.singleShot(1500, lambda: win._set_wireframe(True))
     text = args[args.index("--text") + 1] if "--text" in args else None
