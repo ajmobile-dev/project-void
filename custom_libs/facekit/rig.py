@@ -17,7 +17,7 @@ import numpy as np
 from scipy import ndimage
 
 TARGETS = ["blink_L", "blink_R", "blink_mid_L", "blink_mid_R", "jaw_open", "lips_part", "smile_L", "smile_R", "frown_L", "frown_R",
-           "pucker", "brow_up_L", "brow_up_R", "brow_down"]
+           "pucker", "brow_up_L", "brow_up_R", "brow_down", "mouth_close", "press"]
 
 HINGE = np.array([0.0, 0.02, -0.02])    # jaw hinge (model units)
 JAW_TH = 0.22                           # full jaw rotation (rad)
@@ -37,6 +37,11 @@ def drive(morphs):
     lips = _sstep(0.0, 0.25, np.array(j)).item()
     m["lips_part"] = max(float(m.get("lips_part", 0.0)), lips)
     m["jaw_open"] = float(np.clip((j - 0.10) / 0.90, 0.0, 1.0))
+    # mouth_close (ARKit's mouthClose): the share of the jaw's lip opening taken back, so jaw = mouth_close
+    # seals the lips with the chin still down. Its target is the jaw's own lip motion reversed.
+    seal = float(np.clip(m.get("mouth_close", 0.0) / j, 0.0, 1.0)) if j > 1e-4 else 0.0
+    m["lips_part"] *= 1.0 - seal
+    m["mouth_close"] = m["jaw_open"] * seal
     for tag in ("L", "R"):                    # blink: in-between corrective keeps the lids on the arc
         b = float(np.clip(m.get(f"blink_{tag}", 0.0), 0.0, 1.0))
         m[f"blink_mid_{tag}"] = 4.0 * b * (1.0 - b)
@@ -436,6 +441,21 @@ def build(P, idx, feats):
     d[:, 1] += np.where(up, 0.006, -0.003) * edge
     d[:, 2] -= np.where(up, 0.010, 0.006) * edge
     pos["jaw_open"] = d
+
+    # mouth_close: the jaw's motion of the lips undone (lower lip back up to the upper, upper lip's curl
+    # undone); the chin below still drops, so the skin under the lower lip stretches. Corners included.
+    cols = 1.0 - _sstep(xc - 0.005, xc + 0.03, np.abs(x))
+    lip_lo = (1.0 - _sstep(0.015, 0.045, -dist_seam)) * ~up
+    lip_up = (1.0 - _sstep(0.0, 0.03, dist_seam)) * up
+    pos["mouth_close"] = -d * ((lip_lo + lip_up) * cols * front)[:, None]
+
+    # press (M, B, P): both lips squeezed toward the seam and back against the teeth, a little wider, the
+    # corners tucked in; the vermilion thins (the Meshy target: lips sealed and pressed, jaw closed)
+    sig = np.where(up, 0.013, 0.022)                      # the lower lip is the fuller one
+    wpr = np.exp(-((dist_seam / sig) ** 2)) * (1.0 - _sstep(xc - 0.005, xc + 0.02, np.abs(x))) * front
+    wcn = np.exp(-(((np.abs(x) - xc) / 0.012) ** 2 + (dist_seam / 0.012) ** 2)) * front
+    pos["press"] = np.c_[0.08 * x * wpr - 0.005 * np.sign(x) * wcn, -0.50 * dist_seam * wpr,
+                         -0.008 * wpr - 0.004 * wcn]
 
     for side, tag in ((+1, "L"), (-1, "R")):
         cxy = np.array([side * xc, corner_y[side]])

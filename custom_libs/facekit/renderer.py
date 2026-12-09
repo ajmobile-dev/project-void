@@ -7,6 +7,7 @@ On top of the base renderer it adds head roll, gaze joints, texture and buffer r
 that mirrors the renderer's own maths (for overlays and picking).
 """
 import glob
+import json
 import math
 import os
 import time
@@ -16,7 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from scipy.spatial import cKDTree
 
-from . import features, paint, profile, rig
+from . import features, paint, profile, rig, wire
 from .engine import vulkan_meshy_renderer as R   # the dashboard's renderer, copied (internal, not the API)
 
 VERT_DT = [("p", "<f4", 3), ("n", "<f4", 3), ("t", "<f4", 2), ("j", "<u4", 4), ("w", "<f4", 4), ("tg", "<f4", 4)]
@@ -130,6 +131,10 @@ class HeadRenderer(R.MeshyModelRenderer):
         self.eye_verts = 0
         self.names = []               # the model's morph target names, in GPU order
         self.pos_deltas = None        # raw heads: SparseDeltas of each target
+        self.style = None             # the style folder worn (extract_head_styles), None: the GLB's own maps
+        self._pending_style = None
+        self._tex_vk = {}             # texture key -> its VkImage on the GPU
+        self._style_cache = {}        # style folder -> its loaded map sets
         super().__init__(path)
 
     # --- texture swap (the lid band toggle)
@@ -190,13 +195,72 @@ class HeadRenderer(R.MeshyModelRenderer):
         vk.vkDestroyBuffer(self.device, sbuf, None)
         vk.vkFreeMemory(self.device, smem, None)
 
+    def suspend(self):
+        super().suspend()
+        self.tex_img = {}             # re-filled by the next upload
+        self._tex_vk = {}
+        self._tex_shown = None        # whatever was uploaded, send the wanted set again
+
+    def _init_vulkan(self):
+        m = self._model
+        ids = {id(mips): name for name, (mips, _) in (m.textures or {}).items()}
+        super()._init_vulkan()
+        self._tex_vk = {ids[i]: img for i, img in self.tex_img.items() if i in ids}
+
+    # --- styles: the same mesh wearing another head's maps (see bin/extract_head_styles)
+    def apply_style(self, folder):
+        """Wear the maps in `folder` (None: the GLB's own). Applied on the next render, once loaded."""
+        self._pending_style = folder or ""
+
+    def _load_style(self, folder):
+        meta = json.load(open(os.path.join(folder, "style.json")))
+        sets = {"band": {}, "clean": {}}
+        for k in ("base", "mr", "normal"):
+            if k not in self._own_sets["clean"] or k + "_clean" not in meta["files"]:
+                continue                              # only maps the head swaps (same size and format)
+            for tag, st in (("", "band"), ("_clean", "clean")):
+                img = QImage(os.path.join(folder, meta["files"][k + tag]))
+                if img.isNull():
+                    raise RuntimeError(f"cannot read {meta['files'][k + tag]}")
+                img = img.convertToFormat(QImage.Format.Format_RGBA8888)
+                if self.low_mem and k in ("base", "normal") and img.width() > 2048:
+                    img = img.scaled(img.width() // 2, img.height() // 2, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+                sets[st][k] = mip_chain(img)
+        return sets
+
+    def _switch_style(self):
+        folder, self._pending_style = self._pending_style, None
+        t0 = time.monotonic()
+        if folder:
+            if folder not in self._style_cache:        # kept: switching back is instant
+                self._style_cache[folder] = self._load_style(folder)
+            sets = self._style_cache[folder]
+            for st in ("band", "clean"):               # a map the style lacks: the head's own
+                for k, mips in self._own_sets[st].items():
+                    sets[st].setdefault(k, mips)
+        else:
+            sets = self._own_sets
+        self.tex_sets, self.style = sets, folder or None
+        m = self._model
+        if m.textures is not None:                # not uploaded yet (or kept): the upload sends these
+            for k, mips in sets["band" if self.lid_band else "clean"].items():
+                m.textures[k] = (mips, m.textures[k][1])
+        log(f"style {os.path.basename(folder) if folder else 'own'} in {time.monotonic() - t0:.2f}s")
+
     def render(self, width, height, pose=None, mode="textured"):
+        if self._pending_style is not None and self._model is not None and self.tex_sets:
+            try:
+                self._switch_style()
+            except Exception as exc:              # noqa: BLE001  keep the maps it has
+                self._pending_style = None
+                log(f"WARNING: style not applied: {exc!r}")
         img = super().render(width, height, pose=pose, mode=mode)
-        if self._ready and self.tex_sets and self._tex_shown != self.lid_band:
+        if self._ready and self.tex_sets and self._tex_shown != (self.lid_band, self.style):
             want = self.tex_sets["band" if self.lid_band else "clean"]
-            for key in self._tex_ids:
-                self._reupload(self.tex_img[self._tex_ids[key]], want[key])
-            self._tex_shown = self.lid_band
+            for key, mips in want.items():
+                self._reupload(self._tex_vk[key], mips)
+            self._tex_shown = (self.lid_band, self.style)
             img = super().render(width, height, pose=pose, mode=mode)
         return img
 
@@ -212,9 +276,51 @@ class HeadRenderer(R.MeshyModelRenderer):
             self._rig(m)
         else:
             self.names = list(m.target_names)
+        self._wire(m)
         base = m.posed_joints
         m.posed_joints = lambda bones, rot: self._posed(base, bones, rot)
         self._model = m
+
+    def _wire(self, m):
+        """Wireframe data (facekit.wire): a lighter triangle set for dense heads, eyeball/brow/eye-zone flags."""
+        try:
+            t0 = time.monotonic()
+            vtx = np.frombuffer(m.vertices, dtype=VERT_DT)
+            P = vtx["p"].astype(np.float64)
+            dt = np.uint32 if m.index_type == R.vk.VK_INDEX_TYPE_UINT32 else np.uint16
+            idx = np.frombuffer(m.indices, dtype=dt).reshape(-1, 3).astype(np.int64)
+            base_img = m.textures["base"][0][0] if m.textures and "base" in m.textures else None
+            emis_img = m.textures["emissive"][0][0] if m.textures and "emissive" in m.textures else None
+            N, UV = vtx["n"].astype(np.float64), vtx["t"].astype(np.float64)
+            names = list(m.target_names)
+            d = (np.frombuffer(m.morph_deltas, np.float32).reshape(len(names), m.vertex_count, 2, 4)[:, :, 0, :3]
+                 if names and m.morph_deltas else None)
+            if self.kind == "raw":
+                eyes = [np.nonzero((vtx["j"][:, 1] == EYE_JOINT[t]) & (vtx["w"][:, 1] > 0.3))[0] for t in ("R", "L")]
+                specs = [(f"blink_{t}", f"blink_mid_{t}", e, EYE_JOINT[t]) for t, e in zip(("R", "L"), eyes)]
+                reg, n_brow, brow = wire.regions(P, N, UV, base_img, eyes, eyeball=True)
+            else:
+                specs = [("eyeBlinkRight", None, None, None), ("eyeBlinkLeft", None, None, None)]
+                eyes = [wire.blink_patch(d, names, b) for b, *_ in specs if d is not None and b in names]
+                reg, n_brow, brow = wire.regions(P, N, UV, base_img, eyes, deltas=d, names=names)
+            m.wire_eyes = wire.eye_shapes(P, N, d, names, specs, uv=UV, idx=idx, base_img=base_img,
+                                          emissive_img=emis_img) if d is not None else []
+            # the mouth pocket (raw heads: appended after the head's own vertices) is no wire: it only fills,
+            # invisibly, so the oral cavity is clean and still hides the wires behind it
+            n_head = len(P) - (self.mouth["pocket_verts"] if self.kind == "raw" and getattr(self, "mouth", None) else 0)
+            cav = (idx >= n_head).any(1)
+            idx, pocket = idx[~cav], idx[cav]
+            st = os.stat(self.path)
+            m.wire_tris = wire.wire_tris(P, idx, key=f"{self.path}:{st.st_size}:{st.st_mtime}:{len(idx)}")
+            m.wire_region = reg
+            fill = wire.eye_fill_tris(P, idx, m.wire_tris, m.wire_eyes, reg) if m.wire_eyes else m.wire_tris
+            m.wire_fill = np.r_[np.asarray(fill, np.int64), pocket] if len(pocket) else fill
+            m.wire_brows = wire.brow_shapes(P, N, reg)
+            log(f"wireframe data in {time.monotonic() - t0:.1f}s: {len(m.wire_tris)} triangles, brows {n_brow} verts, "
+                f"eyes: " + ", ".join(f"{e['blink']} {2 * e['hw']:.3f} wide" for e in m.wire_eyes) + f", {len(m.wire_brows)} brow shapes")
+        except Exception as exc:                # the textured head must not depend on this
+            log(f"WARNING: wireframe data failed ({exc!r}); using the plain wireframe")
+            m.wire_tris = None
 
     def _posed(self, base, bones, rot):
         """The renderer's joint matrices, plus head roll and the eye joints."""
@@ -278,8 +384,8 @@ class HeadRenderer(R.MeshyModelRenderer):
                 log("low GPU memory: base and normal maps at half size")
             for k in keys:
                 m.textures[k] = (clean[k], m.textures[k][1])
-            self._tex_ids = {k: id(clean[k]) for k in keys}
-            self._tex_shown = False
+            self._own_sets = self.tex_sets
+            self._tex_shown = (False, None)
             log(f"lid band: {binfo['base_texels']} base / {binfo['mr_texels']} MR texels repainted "
                    f"in {time.monotonic() - t1:.1f}s")
             # gaze: the eyeball inside each opening is skinned to its own joint (slot 1 right, 2 left)
@@ -292,6 +398,7 @@ class HeadRenderer(R.MeshyModelRenderer):
                 self.eye_verts += int(sel.sum())
             # mouth: the seam strip is cut and the pocket appended, all in memory
             uv = black_patch(m, vtx["t"], sets=(band,))
+            self.mouth_uv = tuple(float(c) for c in uv)
             extra = np.zeros(len(built["pocket_pos"]), dtype=VERT_DT)
             extra["p"], extra["n"], extra["t"] = built["pocket_pos"], built["pocket_normals"], uv
             extra["w"][:, 0] = 1.0
@@ -369,6 +476,7 @@ class HeadRenderer(R.MeshyModelRenderer):
         f = max(1.0, self.zoom) / t
         proj = np.array([[f / (w / h), 0, 0, 0], [0, -f, 0, 0],
                          [0, 0, far / (near - far), near * far / (near - far)], [0, 0, -1, 0]])
+        proj[0, 2], proj[1, 2] = -self.pan[0], -self.pan[1]
         to_c, from_c = np.eye(4), np.eye(4)
         to_c[:3, 3], from_c[:3, 3] = m.centre, -m.centre
         roll = self.roll if roll is None else roll

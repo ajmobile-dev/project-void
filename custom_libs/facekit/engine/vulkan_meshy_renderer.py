@@ -27,7 +27,10 @@ TEXTURE_MAX = {"base": 4096, "normal": 4096, "mr": 2048, "emissive": 2048}
 MSAA_SAMPLES = 4            # on-GPU resolve before readback; falls back to 1 if unsupported
 MAX_ANISOTROPY = 16.0
 VERTEX_STRIDE = 80          # pos 12 | normal 12 | uv 8 | joints uvec4 16 | weights 16 | tangent 16 (xyz, w sign; 0 = none)
-UBO_SIZE = 784              # view, proj, joints[8], cameraPos, baseColor, emissive, mrn, morphWeights[4], morphInfo
+EYE_VEC4 = 12               # wireframe eyes: vec4s per eye in the UBO (see meshy_wire2_eyes.glsl)
+UBO_SIZE = 800 + 4 * EYE_VEC4 * 16   # view, proj, joints[8], cameraPos, baseColor, emissive, mrn, morphWeights[4],
+                            # morphInfo, wireInfo (head centre, radius), shapes[4 * EYE_VEC4]: 2 eyes, 2 brows
+WIRE_STREAM = np.dtype([("src", "<u4"), ("flags", "<u4"), ("edge", "<f4", 3)])   # wireframe 2 vertex: 20 bytes
 MAX_MORPHS = 16             # GLB targets beyond this are dropped (logged once)
 MAX_JOINTS = 8
 FOV_Y = math.radians(24.0)
@@ -278,9 +281,11 @@ class MeshyModelRenderer:
         self._t0 = time.monotonic()
         self.wire_supported = False  # pose morph names the GLB lacks (each logged once)
         self.zoom = 1.0               # camera zoom: 1.0 = whole model fits, >1 narrows the field of view
+        self.pan = (0.0, 0.0)         # image shift in screen units (x right, y down; 1 = half the view)
         self._target = []             # per-size render target resources
         self.device = None
         self.instance = None
+        self.keep_cpu = False         # keep the CPU copies after upload, so suspend() + render() can re-upload
         if not os.path.isfile(path):
             self.failed = True
             _log(f"ERROR: model file not found: {path} (Column 3 stays empty)")
@@ -354,6 +359,15 @@ class MeshyModelRenderer:
             vk.vkDestroyInstance(self.instance, None)
             self.instance = None
 
+    def suspend(self) -> None:
+        """Free everything on the GPU; the model stays loaded (keep_cpu), and the next render() re-uploads it."""
+        if not self.keep_cpu:
+            raise RuntimeError("suspend() needs keep_cpu = True before the first render")
+        self.close()
+        self._ready = False
+        self._size = None
+        self._target = []
+
     # ------------------------------------------------------------------ setup
 
     def _keep(self, destroy, handle):
@@ -424,12 +438,16 @@ class MeshyModelRenderer:
         self.fence = self._keep(vk.vkDestroyFence, vk.vkCreateFence(d, vk.VkFenceCreateInfo(), None))
 
         host = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-        self.vbuf = self._buffer_device_local(m.vertices, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        self.vbuf = self._buffer_device_local(m.vertices, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                                              | vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)   # wireframe 2 reads it by id
+        self.vbuf_size = len(m.vertices)
+        self._wire_streams(m)
         self.ibuf = self._buffer_device_local(m.indices, vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
         self.ubuf, self.umem = self._buffer(UBO_SIZE, vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, host)
         self.mbuf = self._buffer_device_local(m.morph_deltas, vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
         self.morph_size = len(m.morph_deltas)
-        m.morph_deltas = None
+        if not self.keep_cpu:
+            m.morph_deltas = None
 
         self.sampler = self._keep(vk.vkDestroySampler, vk.vkCreateSampler(d, vk.VkSamplerCreateInfo(
             magFilter=vk.VK_FILTER_LINEAR, minFilter=vk.VK_FILTER_LINEAR, mipmapMode=vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
@@ -439,20 +457,21 @@ class MeshyModelRenderer:
             maxAnisotropy=self.aniso, compareEnable=vk.VK_FALSE, compareOp=vk.VK_COMPARE_OP_ALWAYS, minLod=0.0,
             maxLod=16.0, borderColor=vk.VK_BORDER_COLOR_INT_OPAQUE_BLACK, unnormalizedCoordinates=vk.VK_FALSE), None))
         views = {name: self._texture(mips, srgb) for name, (mips, srgb) in m.textures.items()}
-        m.textures = None                                   # free the CPU copies
+        if not self.keep_cpu:
+            m.textures = None                               # free the CPU copies
 
         bindings = [vk.VkDescriptorSetLayoutBinding(binding=0, descriptorType=vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                                     descriptorCount=1, stageFlags=vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT)]
         bindings += [vk.VkDescriptorSetLayoutBinding(binding=b, descriptorType=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                      descriptorCount=1, stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT) for b in (1, 2, 3, 4)]
-        bindings.append(vk.VkDescriptorSetLayoutBinding(binding=5, descriptorType=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                                        descriptorCount=1, stageFlags=vk.VK_SHADER_STAGE_VERTEX_BIT))
+        bindings += [vk.VkDescriptorSetLayoutBinding(binding=b, descriptorType=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                     descriptorCount=1, stageFlags=vk.VK_SHADER_STAGE_VERTEX_BIT) for b in (5, 6)]
         self.set_layout = self._keep(vk.vkDestroyDescriptorSetLayout, vk.vkCreateDescriptorSetLayout(
             d, vk.VkDescriptorSetLayoutCreateInfo(bindingCount=len(bindings), pBindings=bindings), None))
         self.dpool = self._keep(vk.vkDestroyDescriptorPool, vk.vkCreateDescriptorPool(d, vk.VkDescriptorPoolCreateInfo(
             maxSets=1, poolSizeCount=3, pPoolSizes=[
                 vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorCount=1),
-                vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount=1),
+                vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount=2),
                 vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount=4)]), None))
         self.dset = vk.vkAllocateDescriptorSets(d, vk.VkDescriptorSetAllocateInfo(
             descriptorPool=self.dpool, descriptorSetCount=1, pSetLayouts=[self.set_layout]))[0]
@@ -467,6 +486,9 @@ class MeshyModelRenderer:
         writes.append(vk.VkWriteDescriptorSet(dstSet=self.dset, dstBinding=5, descriptorCount=1,
                                               descriptorType=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                               pBufferInfo=[vk.VkDescriptorBufferInfo(buffer=self.mbuf, offset=0, range=self.morph_size)]))
+        writes.append(vk.VkWriteDescriptorSet(dstSet=self.dset, dstBinding=6, descriptorCount=1,
+                                              descriptorType=vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                              pBufferInfo=[vk.VkDescriptorBufferInfo(buffer=self.vbuf, offset=0, range=self.vbuf_size)]))
         vk.vkUpdateDescriptorSets(d, len(writes), writes, 0, None)
 
         self.depth_format = vk.VK_FORMAT_D32_SFLOAT
@@ -482,6 +504,13 @@ class MeshyModelRenderer:
             self.wire_pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline(
                 frag_name="meshy_wire.frag", polygon=vk.VK_POLYGON_MODE_LINE, depth_write=False,
                 compare=vk.VK_COMPARE_OP_LESS_OR_EQUAL))
+        if self.wire_fill_n:
+            # Wireframe 2: the wire mesh's own triangles (eyes, brows, depth), then its edges as a circuit
+            self.wire2_fill_pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline(
+                frag_name="meshy_wire2_fill.frag", vert_name="meshy_wire2.vert", stream=True, depth_bias=(1.5, 1.5)))
+            self.wire2_line_pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline(
+                frag_name="meshy_wire2.frag", vert_name="meshy_wire2.vert", stream=True, depth_write=False,
+                compare=vk.VK_COMPARE_OP_LESS_OR_EQUAL, topology=vk.VK_PRIMITIVE_TOPOLOGY_LINE_LIST))
 
     def _memory_type(self, bits, props):
         for i in range(self.mem_props.memoryTypeCount):
@@ -598,6 +627,74 @@ class MeshyModelRenderer:
         vk.vkFreeMemory(self.device, smem, None)
         return view
 
+    def _wire_streams(self, m):
+        """Wireframe 2 vertex streams from m.wire_tris / m.wire_region (set by facekit); none: old wireframe."""
+        self.wire_fill_n = self.wire_line_n = 0
+        tris = getattr(m, "wire_tris", None)
+        if tris is None or len(tris) == 0:
+            return
+        reg = np.asarray(getattr(m, "wire_region", None) if getattr(m, "wire_region", None) is not None
+                         else np.zeros(m.vertex_count, np.uint8), np.uint32)
+        P = np.frombuffer(m.vertices, np.float32).reshape(-1, VERTEX_STRIDE // 4)[:, :3]
+        tris = np.asarray(tris, np.uint32)
+        ft = getattr(m, "wire_fill", None)                 # fill triangles (default: the wire mesh's own)
+        ft = tris if ft is None else np.asarray(ft, np.uint32)
+        r = reg[ft]
+        two = lambda bit: ((r & bit) > 0).sum(1) >= 2       # a triangle is eyeball/brow when 2 of its 3 corners are
+        tri_flags = np.where(two(1), 1, 0) | np.where(two(2), 2, 0) | ((r[:, 0] | r[:, 1] | r[:, 2]) & 4)
+        fill = np.zeros(ft.size, WIRE_STREAM)
+        fill["src"] = ft.ravel()
+        fill["flags"] = np.repeat(tri_flags.astype(np.uint32), 3)
+        e = np.unique(np.sort(np.r_[tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=1), axis=0)
+        # circuit: some wires carry a data particle, in a random direction; every particle bound for the same
+        # junction arrives there at the same moment (the junction's own phase), so they collide and flash
+        rng = np.random.default_rng(7)
+        live = rng.random(len(e)) < 0.22
+        rev = rng.random(len(e)) < 0.5
+        target = np.where(rev, e[:, 0], e[:, 1])
+        phase = ((target.astype(np.uint64) * np.uint64(2654435761)) % np.uint64(1 << 32)).astype(np.float64) / 2.0 ** 32
+        length = np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1).astype(np.float32)
+        line = np.zeros(e.size, WIRE_STREAM)
+        line["src"] = e.ravel()
+        flags = ((reg[e[:, 0]] | reg[e[:, 1]]) & 5) | (reg[e[:, 0]] & reg[e[:, 1]] & 2) | np.where(rev, 8, 0) | np.where(live, 16, 0)
+        line["flags"] = np.repeat(flags.astype(np.uint32), 2)
+        line["edge"][0::2, 0], line["edge"][1::2, 0] = 0.0, 1.0
+        line["edge"][:, 1] = np.repeat(phase.astype(np.float32), 2)
+        line["edge"][:, 2] = np.repeat(length, 2)
+        self.wfill = self._buffer_device_local(fill.tobytes(), vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        self.wline = self._buffer_device_local(line.tobytes(), vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        self.wire_fill_n, self.wire_line_n = int(fill.size), int(line.size)
+        if not self.keep_cpu:
+            m.wire_tris = m.wire_fill = None
+        _log(f"wireframe: {len(tris)} triangles ({len(ft)} filled), {len(e)} wires, {int((reg & 1).astype(bool).sum())} eyeball / "
+             f"{int((reg & 2).astype(bool).sum())} brow vertices")
+
+    @staticmethod
+    def _eye_block(m, morphs, joints):
+        """The wireframe eyes (facekit.wire.eye_shapes) for the shader: per eye its frame, lid polynomials,
+        blink weights and the cornea, which follows the eyeball's gaze joint when the head has one."""
+        out = np.zeros((4, EYE_VEC4, 4), np.float32)
+        shapes = [(i, e) for i, e in enumerate((getattr(m, "wire_eyes", None) or [])[:2])]
+        shapes += [(2 + i, e) for i, e in enumerate((getattr(m, "wire_brows", None) or [])[:2])]
+        for i, e in shapes:
+            out[i, 0] = (*e["o"], e["hw"])
+            out[i, 1] = (*e["ex"], e["zmin"])
+            out[i, 2] = (*e["ey"], e["zmax"])
+            blink = float(np.clip(morphs.get(e["blink"], 0.0), 0.0, 1.0)) if e["blink"] else 0.0
+            mid = float(morphs.get(e["mid"], 0.0)) if e["mid"] else 0.0
+            flat = np.r_[np.asarray(e["polys"], np.float32).ravel(), blink, mid, 1.0]   # 25 + 3 floats
+            out[i, 3:10] = flat.reshape(7, 4)
+            cx, cy, rc = e["cornea"]
+            if e["ball"] is not None and e["slot"] is not None:
+                c, r = e["ball"]
+                g = np.linalg.inv(joints[0]) @ joints[e["slot"]]          # the eye's rotation in the head
+                p = (g @ np.r_[c + e["en"] * r, 1.0])[:3] - e["o"]
+                cx, cy = float(p @ e["ex"]), float(p @ e["ey"])
+            out[i, 10] = (cx, cy, rc, e.get("rim_z", e["zmin"]))
+        if any(e["ball"] is not None for _, e in shapes):
+            out[0, 11, 0] = 1.0                 # eyeball heads: the head frame comes from the skinning
+        return out.tobytes()
+
     def _make_render_pass(self):
         msaa = self.samples != vk.VK_SAMPLE_COUNT_1_BIT
         color = vk.VkAttachmentDescription(
@@ -649,22 +746,28 @@ class MeshyModelRenderer:
         return vk.vkCreateShaderModule(self.device, vk.VkShaderModuleCreateInfo(codeSize=len(code), pCode=code), None)
 
     def _make_pipeline(self, frag_name="meshy_model.frag", polygon=vk.VK_POLYGON_MODE_FILL, color_write=0xF,
-                       depth_write=True, compare=vk.VK_COMPARE_OP_LESS, depth_bias=None):
+                       depth_write=True, compare=vk.VK_COMPARE_OP_LESS, depth_bias=None, vert_name="meshy_model.vert",
+                       stream=False, topology=vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST):
         d = self.device
-        vert, frag = self._shader("meshy_model.vert"), self._shader(frag_name)
+        vert, frag = self._shader(vert_name), self._shader(frag_name)
         stages = [vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_VERTEX_BIT, module=vert, pName="main"),
                   vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT, module=frag, pName="main")]
         attrs = [vk.VkVertexInputAttributeDescription(location=loc, binding=0, format=fmt, offset=off) for loc, fmt, off in (
             (0, vk.VK_FORMAT_R32G32B32_SFLOAT, 0), (1, vk.VK_FORMAT_R32G32B32_SFLOAT, 12), (2, vk.VK_FORMAT_R32G32_SFLOAT, 24),
             (3, vk.VK_FORMAT_R32G32B32A32_UINT, 32), (4, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 48),
             (5, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 64))]
+        stride = VERTEX_STRIDE
+        if stream:                                          # wireframe 2: (head vertex id, flags, edge)
+            attrs = [vk.VkVertexInputAttributeDescription(location=loc, binding=0, format=fmt, offset=off) for loc, fmt, off in (
+                (0, vk.VK_FORMAT_R32_UINT, 0), (1, vk.VK_FORMAT_R32_UINT, 4), (2, vk.VK_FORMAT_R32G32B32_SFLOAT, 8))]
+            stride = WIRE_STREAM.itemsize
         info = vk.VkGraphicsPipelineCreateInfo(
             stageCount=2, pStages=stages,
             pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
                 vertexBindingDescriptionCount=1, pVertexBindingDescriptions=[vk.VkVertexInputBindingDescription(
-                    binding=0, stride=VERTEX_STRIDE, inputRate=vk.VK_VERTEX_INPUT_RATE_VERTEX)],
+                    binding=0, stride=stride, inputRate=vk.VK_VERTEX_INPUT_RATE_VERTEX)],
                 vertexAttributeDescriptionCount=len(attrs), pVertexAttributeDescriptions=attrs),
-            pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+            pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=topology),
             pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1),
             pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(
                 polygonMode=polygon, cullMode=vk.VK_CULL_MODE_NONE,
@@ -743,6 +846,7 @@ class MeshyModelRenderer:
         f = max(1.0, self.zoom) / t                         # zoom narrows the field of view (camera stays put)
         proj = np.array([[f / aspect, 0, 0, 0], [0, -f, 0, 0],          # Vulkan: y down, depth 0..1
                          [0, 0, far / (near - far), near * far / (near - far)], [0, 0, -1, 0]])
+        proj[0, 2], proj[1, 2] = -self.pan[0], -self.pan[1]     # shift the image (zoom toward the pointer)
         c = m.centre
         to_c, from_c = np.eye(4), np.eye(4)
         to_c[:3, 3], from_c[:3, 3] = c, -c
@@ -765,6 +869,8 @@ class MeshyModelRenderer:
         flags = 1 if m.skin_f0 > 0.0 else 0
         blob += np.array([m.vertex_count, len(m.target_names), flags, 0], np.uint32).tobytes()[:12]
         blob += np.array([m.skin_f0], np.float32).tobytes()
+        blob += np.array([*m.centre, float(np.max(m.bounds_max - m.bounds_min)) / 2.0], np.float32).tobytes()
+        blob += self._eye_block(m, morphs, joints)
         assert len(blob) == UBO_SIZE
         ptr = vk.vkMapMemory(self.device, self.umem, 0, UBO_SIZE, 0)
         vk.ffi.memmove(ptr, blob, UBO_SIZE)
@@ -788,10 +894,18 @@ class MeshyModelRenderer:
         vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipe_layout, 0, 1, [self.dset], 0, None)
         vk.vkCmdBindVertexBuffers(cmd, 0, 1, [self.vbuf], [0])
         vk.vkCmdBindIndexBuffer(cmd, self.ibuf, 0, self._model.index_type)
-        vk.vkCmdDrawIndexed(cmd, self._model.index_count, 1, 0, 0, 0)
-        if mode == "wire":
-            vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.wire_pipeline)
+        if mode == "wire" and self.wire_fill_n:
+            vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.wire2_fill_pipeline)
+            vk.vkCmdBindVertexBuffers(cmd, 0, 1, [self.wfill], [0])
+            vk.vkCmdDraw(cmd, self.wire_fill_n, 1, 0, 0)
+            vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.wire2_line_pipeline)
+            vk.vkCmdBindVertexBuffers(cmd, 0, 1, [self.wline], [0])
+            vk.vkCmdDraw(cmd, self.wire_line_n, 1, 0, 0)
+        else:
             vk.vkCmdDrawIndexed(cmd, self._model.index_count, 1, 0, 0, 0)
+            if mode == "wire":
+                vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.wire_pipeline)
+                vk.vkCmdDrawIndexed(cmd, self._model.index_count, 1, 0, 0, 0)
         vk.vkCmdEndRenderPass(cmd)
         vk.vkCmdCopyImageToBuffer(cmd, self._color, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self._rbuf, 1, [vk.VkBufferImageCopy(
             bufferOffset=0, bufferRowLength=0, bufferImageHeight=0,

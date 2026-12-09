@@ -30,7 +30,7 @@ GROUPS = {"blink": ("blink_L", "blink_R"), "smile": ("smile_L", "smile_R"), "fro
 
 # Speech: 14 visemes. A viseme channel adds its recipe (channel: amount) times its weight.
 VISEMES = {
-    "SIL": {}, "MBP": {"mouth_close": 0.3},
+    "SIL": {}, "MBP": {"mouth_close": 0.3, "press": 0.5},
     "FV": {"jaw": 0.10, "frown_L": 0.2, "frown_R": 0.2},
     "TH": {"jaw": 0.18, "smile_L": 0.15, "smile_R": 0.15}, "TDNL": {"jaw": 0.14, "smile_L": 0.15, "smile_R": 0.15},
     "SZ": {"jaw": 0.08, "smile_L": 0.30, "smile_R": 0.30}, "SHCH": {"jaw": 0.14, "funnel": 0.65, "pucker": 0.30},
@@ -84,6 +84,7 @@ RAW = {
     "jaw": {"jaw_open": 1}, "lips_part": {"lips_part": 1},
     "smile_L": {"smile_L": 1}, "smile_R": {"smile_R": 1}, "frown_L": {"frown_L": 1}, "frown_R": {"frown_R": 1},
     "pucker": {"pucker": 1}, "funnel": {"pucker": 0.6},
+    "mouth_close": {"mouth_close": 1}, "press": {"press": 1},
 }
 
 # Rigged GLBs: per channel, candidate morph recipes tried in order; the first whose names all exist is used.

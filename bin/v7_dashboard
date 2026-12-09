@@ -51,7 +51,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QIcon, QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QIcon, QImage, QKeyEvent, QKeySequence, QShortcut, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -88,9 +88,16 @@ from PySide6.QtWidgets import (
 TITLE = "Vulkan Window Pane"
 SETTINGS_PATH = Path.home() / ".void_dashboard" / "settings.json"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
-MESHY_MODEL_PATH = "/python/glb_models/smooth_head_onyx_black.glb"      # the corrected head (facekit)
-# --head PATH (or $V7_HEAD) replaces the default head; --model is the older name for the same thing.
-MESHY_MODEL_PATH = os.environ.get("V7_HEAD") or MESHY_MODEL_PATH
+# One head mesh, many looks: the smooth heads in HEADS_DIR are one mesh, so the onyx head is loaded once and wears
+# each head's maps (extracted by bin/extract_head_styles into STYLES_DIR). The styles show as thumbnails down the
+# left of Column 3; click one, or Ctrl+Up / Ctrl+Down, to change the look (a texture swap, no reload).
+# --head PATH (or $V7_HEAD) shows another head (styles only apply to the mesh they were extracted for).
+HEADS_DIR = "/python/glb_models"
+STYLES_DIR = os.path.join(HEADS_DIR, "styles")
+MESH_PATH = os.path.join(HEADS_DIR, "smooth_head_onyx_black.glb")
+MESHY_MODEL_PATH = os.environ.get("V7_HEAD") or MESH_PATH
+THUMB_PX = 256                       # thumbnail render size (cached in ~/.cache/facekit/thumbs)
+THUMB_VERSION = 1                    # bump when the look of the heads changes, to redraw the cached thumbnails
 # The head is always drawn with facekit.Face (/python/custom_libs/facekit) instead of
 # MeshyModelRenderer, and speak through Face.speak (descriptor + audio). --cpu renders without the GPU.
 USE_FACEKIT = True       # always: facekit applies the head corrections (mouth, blink, lids); --facekit is accepted, not needed
@@ -879,12 +886,30 @@ CHAT_HTML = r"""<!DOCTYPE html>
     }
     return p;
   }
+  // Reply words fade in (.sw: blur to sharp). Text-only replies: a sentence at a time, its words a beat apart.
+  const finished = {};                     // reply id -> its text, for words the head says after the reply ended
+  function addWords(p, text, step) {
+    text.split(/\s+/).filter(Boolean).forEach((w, i) => {
+      const span = document.createElement("span");
+      span.className = "sw";
+      if (step) span.style.animationDelay = (i * step) + "ms";
+      span.textContent = w + " ";
+      p.appendChild(span);
+    });
+  }
   window.appendReplyText = function(id, text) {
     const row = replies[id];
     if (!row) return;
     const stick = nearBottom();
-    const p = replyText(row);
-    p.textContent += (p.textContent ? " " : "") + text;
+    addWords(replyText(row), text, 45);
+    if (stick) scrollBottom();
+  };
+  // A spoken reply: each word as the head says it.
+  window.appendReplyWord = function(id, word) {
+    const p = replies[id] ? replyText(replies[id]) : finished[id];
+    if (!p) return;
+    const stick = nearBottom();
+    addWords(p, word, 0);
     if (stick) scrollBottom();
   };
   // A spoken turn: what was heard, as the user's bubble, then the reply like a typed turn.
@@ -908,7 +933,10 @@ CHAT_HTML = r"""<!DOCTYPE html>
     if (!row) return;
     const stick = nearBottom();
     const p = replyText(row);
-    p.textContent += (p.textContent ? "\n" : "") + text;
+    const span = document.createElement("span");
+    span.className = "sw";
+    span.textContent = (p.textContent ? "\n" : "") + text;
+    p.appendChild(span);
     if (stick) scrollBottom();
   };
   // Files and folders staged in the Filesystem tab: a bubble naming them, then the reply, like a typed turn.
@@ -946,6 +974,7 @@ CHAT_HTML = r"""<!DOCTYPE html>
     actions.querySelector(".copy-btn").addEventListener("click", () => {
       navigator.clipboard?.writeText(p.innerText.trim());
     });
+    finished[id] = p;
     delete replies[id];
     if (nearBottom()) scrollBottom();
   };
@@ -1173,6 +1202,8 @@ class BrokerChat(QObject):
     _line = Signal(str, str)            # reply id, a line of its own
     _end = Signal(str, str)             # reply id, error ("" when it went fine)
     _heard_only = Signal(str)           # a phrase that only asked the voice to stop
+    _say = Signal(str, str, object, float, int)   # reply id, sentence, its sound (float32), when it sounds, rate
+    _say_stop = Signal()                # the voice was stopped: the head stops too
 
     def __init__(self, page, assistant_name, voice=None) -> None:
         super().__init__(page)
@@ -1189,9 +1220,19 @@ class BrokerChat(QObject):
         self._heard.connect(js("hostSpeechTurn"))
         self._text.connect(js("appendReplyText"))
         self._line.connect(js("appendReplyLine"))
-        self._end.connect(js("endReply"))
+        self._end.connect(self._ended)
+        self.head_ok = lambda: False                # set by the window: the head can lip-sync the voice
+        self.end_hold = None                        # set by the window: (id, error) -> True while the head still speaks
         self._heard_only.connect(lambda t: self.page.runJavaScript(f"window.hostHeardOnly({json.dumps(t)});"))
         threading.Thread(target=self._worker, name="broker-chat", daemon=True).start()
+
+    def _ended(self, key: str, error: str) -> None:
+        if self.end_hold is not None and self.end_hold(key, error):
+            return                                  # finish_end() once the head has said the last word
+        self.finish_end(key, error)
+
+    def finish_end(self, key: str, error: str) -> None:
+        self.page.runJavaScript(f"window.endReply({json.dumps(key)}, {json.dumps(error)});")
 
     # ------------------------------------------------------------------ from the GUI thread
     def submit(self, reply_id: int, text: str) -> None:
@@ -1266,7 +1307,13 @@ class BrokerChat(QObject):
                         return self._client().sentences(text, CHAT_CONFIG["user"], options)
 
                     if self.voice is not None and self.voice.ready():
-                        _, stopped = self.voice.speak(reply, lambda s, key=key: self._text.emit(key, s))
+                        if self.head_ok():          # the head says each sentence; its words reach the chat as said
+                            part = lambda s, pcm, t, key=key: self._say.emit(key, s, pcm, t, self.voice.player.sample_rate)
+                            _, stopped = self.voice.speak(reply, lambda s: None, on_part=part)
+                            if stopped:
+                                self._say_stop.emit()
+                        else:
+                            _, stopped = self.voice.speak(reply, lambda s, key=key: self._text.emit(key, s))
                         log(f"[chat] {kind} {key}: spoken in {time.monotonic() - t0:.1f} s"
                             f"{' (interrupted)' if stopped else ''}")
                     else:
@@ -1474,15 +1521,17 @@ class VoiceOut:
         return self.player is not None
 
     # ------------------------------------------------------------------ speaking (the chat's worker thread)
-    def speak(self, sentences, on_sentence) -> tuple[str, bool]:
+    def speak(self, sentences, on_sentence, on_part=None) -> tuple[str, bool]:
         """v6's _say: speaks a reply; on_sentence(text) as each sentence begins to sound. Returns (what was
-        spoken, whether it was stopped). Stopped: the broker has been told what was spoken."""
+        spoken, whether it was stopped). Stopped: the broker has been told what was spoken.
+        on_part(text, pcm, t0): each whole sentence's sound and when it starts (the head lip-syncs to it)."""
         def said(sentence: str) -> None:
             with self._lock:
                 self._said.append((self._clean(sentence), time.monotonic()))
             on_sentence(sentence)
 
         self._turn = True
+        self.player.on_part = on_part
         try:
             if self.barge is not None and self.barge.enabled:
                 spoken = self.barge.speak(sentences, self.voice, said)
@@ -1493,6 +1542,7 @@ class VoiceOut:
                 self._tell_broker(spoken)
             return spoken, stopped
         finally:
+            self.player.on_part = None
             self._turn = False
             self._ended = time.monotonic()
 
@@ -4016,6 +4066,7 @@ class LoadIndicator:
         p.restore()
 
 
+
 class OverlayWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -4065,6 +4116,14 @@ class OverlayWindow(QWidget):
         self.chat_view.setHtml(CHAT_HTML, QUrl("https://localhost/"))
         self.voice_out = VoiceOut() if CHAT_CONFIG["tts"] else None
         self.chat = BrokerChat(self.chat_page, lambda: self.assistant_name, self.voice_out)
+        self._head_reply = {}          # utterance id -> broker reply id (sentences the head is saying)
+        self._head_pending = {}        # broker reply id -> its utterances not yet ended
+        self._held_end = {}            # broker reply id -> error, ended by the broker while the head still speaks
+        self.chat.head_ok = lambda: (USE_FACEKIT and getattr(self, "meshy", None) is not None
+                                     and not self.meshy.failed and self.meshy._ready)
+        self.chat.end_hold = self._hold_reply_end
+        self.chat._say.connect(self._head_say)
+        self.chat._say_stop.connect(self._head_stop)
         self.chat_page.promptSubmitted.connect(self.chat.submit)
         self.speech_in = SpeechIn(self.chat_page, self.chat)
         self.chat_page.micToggled.connect(self.speech_in.set_on)
@@ -4136,6 +4195,8 @@ class OverlayWindow(QWidget):
         self._anim_last = None
         self._zoom = 1.0               # current camera zoom (eases toward _zoom_goal)
         self._zoom_goal = 1.0
+        self._pan = (0.0, 0.0)         # image shift that keeps the zoom anchor still (screen units, y down)
+        self._zoom_anchor = (0.0, 0.0) # where the zoom is aimed: the pointer (wheel) or the centre (buttons)
         self._zoom_hover = None        # "in" / "out" while the pointer is over a zoom button
         self._zoom_pressed = None
         self.animator = None
@@ -4147,6 +4208,14 @@ class OverlayWindow(QWidget):
                 from facekit import Face
                 self.meshy = Face(MESHY_MODEL_PATH)        # same render()/zoom/failed/_ready/close() as below
                 self.meshy.listeners.append(self._on_face_event)
+                self._heads = self._find_styles(MESHY_MODEL_PATH)
+                saved = getattr(self, "_saved_style", None)
+                names = [h["name"] for h in self._heads]
+                self._head_idx = names.index(saved) if saved in names else 0
+                if self._heads:
+                    self.meshy.apply_style(self._heads[self._head_idx]["dir"])
+                print(f"[meshy] styles: {', '.join(names) or 'none'}"
+                      + (f"; wearing {names[self._head_idx]}" if names else ""), flush=True)
                 print(f"[meshy] facekit Face from {os.path.dirname(facekit.__file__)}", flush=True)
             else:
                 from facekit.engine.vulkan_meshy_renderer import MeshyModelRenderer
@@ -4159,6 +4228,16 @@ class OverlayWindow(QWidget):
         self._meshy_timer.setInterval(MESHY_FRAME_MS)
         self._meshy_timer.timeout.connect(self._tick_meshy)
         self._meshy_timer.start()
+        self._pending_head = None          # a head picked before it finished loading
+        self._heads_timer = QTimer(self)   # background loading of the other heads, and their thumbnails
+        self._heads_timer.setInterval(400)
+        self._heads_timer.timeout.connect(self._tick_heads)
+        if len(getattr(self, "_heads", [])) > 1:
+            self._heads_timer.start()
+        for keys, step in (("Ctrl+Up", -1), ("Ctrl+Down", 1)):
+            sc = QShortcut(QKeySequence(keys), self)
+            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            sc.activated.connect(lambda step=step: self._cycle_head(step))
 
         # Start-up spinner + progress bar in the top black bar (see LoadIndicator)
         self._loader = LoadIndicator()
@@ -4253,6 +4332,156 @@ class OverlayWindow(QWidget):
         h = int(round(CAPTION_HEIGHT * self._mid_scale()))
         margin_b = max(10, int(round(14 * self._mid_scale())))
         return QRect(col.x() + 12, col.bottom() - margin_b - h + 1, max(0, col.width() - 24), h)
+
+    # ------------------------------------------------------------------ styles (one mesh, several looks)
+    def _find_styles(self, mesh):
+        """Style folders extracted for this mesh (bin/extract_head_styles), the mesh's own first."""
+        out = []
+        if not os.path.isdir(STYLES_DIR):
+            return out
+        for name in sorted(os.listdir(STYLES_DIR)):
+            d = os.path.join(STYLES_DIR, name)
+            try:
+                meta = json.load(open(os.path.join(d, "style.json")))
+            except (OSError, ValueError):
+                continue
+            if os.path.abspath(meta.get("mesh", "")) != os.path.abspath(mesh):
+                continue
+            h = {"name": name, "dir": d, "thumb": None, "thumb_wire": None,
+                 "own": os.path.abspath(meta["source"]["glb"]) == os.path.abspath(mesh)}
+            h["thumb"], h["thumb_wire"] = self._thumb_cached(d)
+            out.append(h)
+        out.sort(key=lambda h: not h["own"])
+        return out if len(out) > 1 else []
+
+    def _thumb_files(self, folder):
+        import hashlib
+        st = os.stat(os.path.join(folder, "style.json"))
+        key = hashlib.sha1(f"{folder}:{st.st_mtime}:{THUMB_PX}:{THUMB_VERSION}".encode()).hexdigest()[:16]
+        d = os.path.join(os.path.expanduser("~"), ".cache", "facekit", "thumbs")
+        return os.path.join(d, f"{key}-tex.png"), os.path.join(d, f"{key}-wire.png")
+
+    def _thumb_cached(self, folder):
+        try:
+            out = [QImage(p) for p in self._thumb_files(folder)]
+            return tuple(None if im.isNull() else im.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+                         for im in out)
+        except OSError:
+            return None, None
+
+    def _render_thumbs(self, i):
+        """Textured and wireframe stills of style i (whole head, front, rest pose): the head wears it for a
+        moment, then puts the current one back."""
+        h, f = self._heads[i], self.meshy
+        t0 = time.monotonic()
+        z, pan = f.zoom, f.pan
+        f.zoom, f.pan, f._last_key = 1.0, (0.0, 0.0), None
+        try:
+            if i != self._head_idx:
+                f.apply_style(h["dir"])
+            tex = f.render(THUMB_PX, THUMB_PX)
+            wire = f.render(THUMB_PX, THUMB_PX, mode="wire") if f.wire_supported else None
+        finally:
+            if i != self._head_idx:
+                f.apply_style(self._heads[self._head_idx]["dir"])
+            f.zoom, f.pan, f._last_key = z, pan, None
+        if tex is None:
+            return False
+        h["thumb"], h["thumb_wire"] = tex, wire
+        try:
+            ft, fw = self._thumb_files(h["dir"])
+            os.makedirs(os.path.dirname(ft), exist_ok=True)
+            tex.save(ft)
+            if wire is not None:
+                wire.save(fw)
+        except OSError as exc:
+            print(f"[meshy] WARNING: thumbnail not cached: {exc!r}", file=sys.stderr, flush=True)
+        print(f"[meshy] thumbnail of {h['name']} in {time.monotonic() - t0:.1f}s", flush=True)
+        self.update(self._model_render_rect())
+        return True
+
+    def _tick_heads(self):
+        """Missing thumbnails, one per tick, while the head is idle."""
+        f = self.meshy
+        if f is None or f.failed:
+            self._heads_timer.stop()
+            return
+        if not f._ready or self._face_speech is not None or self._drag_pos is not None:
+            return
+        for i, h in enumerate(self._heads):
+            if h["thumb"] is None:
+                self._render_thumbs(i)
+                return
+        self._heads_timer.stop()
+
+    def _focus_head(self, i):
+        """Wear style i: the maps change on the GPU in place (the mesh, rig, wireframe and speech carry on)."""
+        if i == self._head_idx or not (0 <= i < len(self._heads)):
+            return
+        self._head_idx = i
+        self.meshy.apply_style(self._heads[i]["dir"])
+        print(f"[meshy] style {self._heads[i]['name']}", flush=True)
+        self._schedule_save_settings()
+        self.update()
+
+    def _cycle_head(self, step):
+        if len(getattr(self, "_heads", [])) > 1:
+            self._focus_head((self._head_idx + step) % len(self._heads))
+
+    def _head_thumb_rects(self):
+        """Thumbnail boxes, top-down along the left edge of the model area (none with a single head)."""
+        heads = getattr(self, "_heads", [])
+        if len(heads) < 2:
+            return []
+        r = self._model_render_rect()
+        s = self._mid_scale()
+        gap = max(6, int(round(8 * s)))
+        side = min(int(round(104 * s)), (r.height() - gap * (len(heads) + 1)) // len(heads))
+        if side < 24:
+            return []
+        return [QRect(r.x() + gap, r.y() + gap + k * (side + gap), side, side) for k in range(len(heads))]
+
+    def _head_hit(self, pos):
+        return next((i for i, b in enumerate(self._head_thumb_rects()) if b.contains(pos)), None)
+
+    def _draw_head_thumbs(self, p):
+        rects = self._head_thumb_rects()
+        if not rects:
+            return
+        e = self._wire_mix * self._wire_mix * (3 - 2 * self._wire_mix)
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont("Noto Sans")
+        font.setPixelSize(max(9, int(round(10 * self._mid_scale()))))
+        p.setFont(font)
+        for i, (b, h) in enumerate(zip(rects, self._heads)):
+            focus = i == self._head_idx
+            pending = False
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 90))
+            p.drawRoundedRect(QRectF(b), 6, 6)
+            tex, wire = h["thumb"], h["thumb_wire"]
+            if tex is not None and e < 1.0:
+                p.setOpacity(1.0 - e if wire is not None else 1.0)
+                p.drawImage(QRectF(b), tex)
+            if wire is not None and e > 0.0:
+                p.setOpacity(e)
+                p.drawImage(QRectF(b), wire)
+            p.setOpacity(1.0)
+            if tex is None:
+                p.setPen(QColor(255, 255, 255, 150))
+                p.drawText(QRectF(b), int(Qt.AlignmentFlag.AlignCenter), h["name"].replace("_", " "))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if focus or pending:
+                pen = QPen(QColor(70, 160, 255, 255 if focus else 150), 2.0)
+                pen.setStyle(Qt.PenStyle.SolidLine if focus else Qt.PenStyle.DashLine)
+            else:
+                pen = QPen(QColor(255, 255, 255, 60), 1.0)
+            p.setPen(pen)
+            p.drawRoundedRect(QRectF(b).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+        p.restore()
 
     def _model_render_rect(self) -> QRect:
         """Part of Column 3 the model is rendered into: everything above the caption strip."""
@@ -4387,12 +4616,22 @@ class OverlayWindow(QWidget):
         out_rect = QRect(right - size, y, size, size)
         return {"in": QRect(out_rect.x() - gap - size, y, size, size), "out": out_rect}
 
+    def _tab_labels(self) -> tuple:
+        return TABS
+
     def _zoom_hit(self, pos) -> str | None:
         if not self._zoom_available():
             return None
         return next((k for k, r in self._zoom_button_rects().items() if r.contains(pos)), None)
 
-    def _zoom_by(self, factor: float) -> None:
+    def _zoom_by(self, factor: float, at=None) -> None:
+        """Zoom by factor toward `at` (a window point; None: the middle of the view)."""
+        self._zoom_anchor = (0.0, 0.0)
+        rect = self._model_render_rect()
+        if at is not None and rect.width() > 0 and rect.height() > 0:
+            ax = 2.0 * (at.x() - rect.x()) / rect.width() - 1.0
+            ay = 2.0 * (at.y() - rect.y()) / rect.height() - 1.0
+            self._zoom_anchor = (max(-1.0, min(1.0, ax)), max(-1.0, min(1.0, ay)))
         self._zoom_goal = max(ZOOM_MIN, min(ZOOM_MAX, self._zoom_goal * factor))
         for r in self._zoom_button_rects().values():
             self.update(r)
@@ -4520,8 +4759,14 @@ class OverlayWindow(QWidget):
         if self._zoom != self._zoom_goal:                          # smooth zoom (log space, per frame)
             k = 1.0 - math.exp(-(MESHY_FRAME_MS / 1000.0) / ZOOM_EASE_S)
             z = math.exp(math.log(self._zoom) + (math.log(self._zoom_goal) - math.log(self._zoom)) * k)
-            self._zoom = self._zoom_goal if abs(z - self._zoom_goal) < 1e-3 else z
+            z = self._zoom_goal if abs(z - self._zoom_goal) < 1e-3 else z
+            # keep the anchor point still: screen = zoom * base + pan, solved for the new zoom
+            (cx, cy), (px, py), k = self._zoom_anchor, self._pan, z / self._zoom
+            lim = max(0.0, z - 1.0)                                # never shows past the zoom-1 framing
+            self._pan = (max(-lim, min(lim, cx - k * (cx - px))), max(-lim, min(lim, cy - k * (cy - py))))
+            self._zoom = z
         self.meshy.zoom = self._zoom
+        self.meshy.pan = self._pan
         size = (int(rect.width() * dpr), int(rect.height() * dpr))
         frame = None
         if self._wire_mix < 1.0:                                   # textured view needed
@@ -4634,6 +4879,47 @@ class OverlayWindow(QWidget):
         print(f"[voice] utterance {uid} queued (facekit)", flush=True)
         return True
 
+    # ------------------------------------------------------------------ broker replies said by the head
+    def _head_say(self, key, text, pcm, t0, rate) -> None:
+        """One sentence of a broker reply, as it starts to sound from the speaker: the head mouths it in step
+        (the speaker keeps the sound; barge-in is unchanged) and its words stream into the reply as said."""
+        try:
+            if not self.chat.head_ok():
+                raise RuntimeError("head not ready")
+            import numpy as np
+            pcm16 = (np.clip(np.asarray(pcm, np.float32), -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+            d = {"text": text, "audio": {"format": "pcm", "sample_rate": int(rate), "channels": 1, "sample_width": 2},
+                 "play_audio": False, "transcribe": False, "queue": True, "t0": float(t0)}
+            uid = self.meshy.speak(d, pcm16)
+        except Exception as exc:                        # noqa: BLE001  the words still reach the chat
+            print(f"[voice] head not speaking this sentence ({exc!r})", file=sys.stderr, flush=True)
+            self.chat._text.emit(key, text)
+            return
+        self._head_reply[uid] = key
+        self._head_pending[key] = self._head_pending.get(key, 0) + 1
+
+    def _head_stop(self) -> None:
+        if self.meshy is not None and self._head_reply:
+            self.meshy.stop_speaking()
+
+    def _hold_reply_end(self, key, error) -> bool:
+        if self._head_pending.get(key):
+            self._held_end[key] = error
+            return True
+        return False
+
+    def _head_sentence_done(self, uid) -> None:
+        key = self._head_reply.pop(uid, None)
+        if key is None:
+            return
+        n = self._head_pending.get(key, 1) - 1
+        if n > 0:
+            self._head_pending[key] = n
+            return
+        self._head_pending.pop(key, None)
+        if key in self._held_end:
+            self.chat.finish_end(key, self._held_end.pop(key))
+
     def _on_face_event(self, ev: dict) -> None:
         """facekit speech events (Qt thread, from Face.render): captions, the chat stream, the done log."""
         from facekit.engine.meshy_animation import Captions
@@ -4644,7 +4930,11 @@ class OverlayWindow(QWidget):
             self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
             self._face_speech = {"id": ev["id"], "t0": time.monotonic()}
             self._end_chat_reply()
-            if captions is not None and captions.words and getattr(self, "_voice_to_chat", True):
+            if ev["id"] in self._head_reply:                 # a broker reply's sentence: into that reply
+                if captions is not None and captions.words:
+                    self._chat_reply = {"id": self._head_reply[ev["id"]], "words": [w for _, _, w in captions.words],
+                                        "sent": 0, "fn": "appendReplyWord"}
+            elif captions is not None and captions.words and getattr(self, "_voice_to_chat", True):
                 self._chat_reply_seq += 1
                 self._chat_reply = {"id": self._chat_reply_seq, "words": [w for _, _, w in captions.words], "sent": 0}
                 self.chat_page.runJavaScript(f"window.beginSpokenReply({self._chat_reply_seq});")
@@ -4654,10 +4944,12 @@ class OverlayWindow(QWidget):
                   f"audio={'on' if ev.get('audio') else 'off'}", flush=True)
         elif kind == "speech_end":
             if self._face_speech is None or self._face_speech["id"] != ev["id"]:
+                self._head_sentence_done(ev["id"])
                 return                                       # a queued utterance that never started
             wall = time.monotonic() - self._face_speech["t0"]
             self._face_speech = None
-            self._end_chat_reply()
+            self._end_chat_reply(flush=ev.get("reason") != "stopped")     # stopped: only what was said
+            self._head_sentence_done(ev["id"])
             closed = ev.get("mbp_closed") or []
             print(f"[voice] done (facekit {ev['id']}, {ev['reason']}): played {ev.get('played', 0):.2f} s in "
                   f"{wall:.2f} s; MBP closed frames {closed}", flush=True)
@@ -4703,13 +4995,16 @@ class OverlayWindow(QWidget):
         upto = min(upto, len(reply["words"]) - 1)
         while reply["sent"] <= upto:
             word = reply["words"][reply["sent"]]
-            self.chat_page.runJavaScript(f"window.appendSpokenWord({reply['id']}, {json.dumps(word)});")
+            fn = reply.get("fn", "appendSpokenWord")
+            self.chat_page.runJavaScript(f"window.{fn}({json.dumps(reply['id'])}, {json.dumps(word)});")
             reply["sent"] += 1
 
-    def _end_chat_reply(self) -> None:
+    def _end_chat_reply(self, flush: bool = True) -> None:
         if self._chat_reply is not None:
-            self._stream_chat_words(len(self._chat_reply["words"]) - 1)    # nothing left unsaid
-            self.chat_page.runJavaScript(f"window.endSpokenReply({self._chat_reply['id']});")
+            if flush:
+                self._stream_chat_words(len(self._chat_reply["words"]) - 1)    # nothing left unsaid
+            if "fn" not in self._chat_reply:                 # a broker reply is ended by the broker (endReply)
+                self.chat_page.runJavaScript(f"window.endSpokenReply({self._chat_reply['id']});")
             self._chat_reply = None
 
     def _finish_speech(self) -> None:
@@ -4807,6 +5102,8 @@ class OverlayWindow(QWidget):
                 self.panel_bg = default_bg
             if "wireframe" in data:
                 self._wire_on = bool(data["wireframe"])
+            if isinstance(data.get("style"), str):
+                self._saved_style = data["style"]
             if isinstance(data.get("instructions"), dict):
                 self._loaded_instructions = data["instructions"]
             return True
@@ -4823,6 +5120,7 @@ class OverlayWindow(QWidget):
             "dark_theme": bool(self.dark_theme),
             "panel_bg": self._serialize_color_setting(self.panel_bg),
             "wireframe": bool(self._wire_on),
+            "style": (self._heads[self._head_idx]["name"] if getattr(self, "_heads", None) else None),
             "instructions": self.instructions_panel.get_state(),
         }
         try:
@@ -4838,6 +5136,8 @@ class OverlayWindow(QWidget):
             self._settings_save_timer.stop()
         self._save_settings()
         self._meshy_timer.stop()
+        if getattr(self, "_heads_timer", None) is not None:
+            self._heads_timer.stop()
         if self.meshy is not None:
             self.meshy.close()
         if self.voice_out is not None and self.voice_out.player is not None:
@@ -4964,7 +5264,7 @@ class OverlayWindow(QWidget):
         p.drawText(
             QRect(text_x, 0, rect.width() - text_x - 8, rect.height()),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            TABS[tab_idx],
+            self._tab_labels()[tab_idx],
         )
         p.end()
         return pm
@@ -5176,7 +5476,7 @@ class OverlayWindow(QWidget):
         start_y = mid_y + max(14, int(round(22 * s)))
         return [
             QRect(x0, start_y + i * (tab_h + tab_gap), tab_w, tab_h)
-            for i in range(len(TABS))
+            for i in range(len(self._tab_labels()))
         ]
 
     # --------------------------------------------------------------- events
@@ -5286,6 +5586,8 @@ class OverlayWindow(QWidget):
         elif tab is None and self._replay_button_rect().contains(pos):
             self._replay_pressed = True
             self.update(self._replay_button_rect())
+        elif tab is None and self._head_hit(pos) is not None:
+            self._focus_head(self._head_hit(pos))
         elif tab is None and self._model_column_rect().contains(pos):
             self._drag_pos = pos                    # drag in Column 3 rotates the model
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -5295,7 +5597,7 @@ class OverlayWindow(QWidget):
         if self._zoom_available() and self._model_column_rect().contains(event.position().toPoint()):
             notches = event.angleDelta().y() / 120.0
             if notches:
-                self._zoom_by(ZOOM_STEP ** notches)
+                self._zoom_by(ZOOM_STEP ** notches, event.position().toPoint())
             event.accept()
             return
         super().wheelEvent(event)
@@ -5416,12 +5718,13 @@ class OverlayWindow(QWidget):
 
         # 2b. Column 3: Vulkan-rendered Meshy model over the transparent band (alpha 0 around it)
         model_rect = self._model_render_rect()
-        if self._meshy_image is not None and model_rect.width() > 0 and model_rect.height() > 0:
+        if (self._meshy_image is not None or self._wire_image is not None) and model_rect.width() > 0 \
+                and model_rect.height() > 0:                     # either view may be the only one rendered yet
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             p.save()
             p.setClipRect(model_rect)
             e = self._wire_mix * self._wire_mix * (3 - 2 * self._wire_mix)   # eased cross-dissolve
-            if e < 1.0:
+            if e < 1.0 and self._meshy_image is not None:
                 p.setOpacity(1.0 - e)
                 p.drawImage(model_rect.topLeft(), self._meshy_image)
             if e > 0.0 and self._wire_image is not None:
@@ -5430,6 +5733,7 @@ class OverlayWindow(QWidget):
             p.setOpacity(1.0)
             p.restore()
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        self._draw_head_thumbs(p)
         if self.meshy is not None and not self.meshy.failed:
             self._draw_captions(p)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
@@ -5444,7 +5748,7 @@ class OverlayWindow(QWidget):
         col2_left_x = TAB_SEPARATOR_X
 
         accent_bar_col = QColor(138, 180, 248, 255) if self.dark_theme else QColor(26, 115, 232, 255)
-        for i, (label, rect) in enumerate(zip(TABS, tab_rects)):
+        for i, (label, rect) in enumerate(zip(self._tab_labels(), tab_rects)):
             is_active = i == self.active_tab
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             if is_active:
@@ -5588,7 +5892,7 @@ def main() -> None:
     for flag in ("--model", "--head"):              # --head wins when both are given
         if flag in sys.argv[1:] and sys.argv.index(flag) + 1 < len(sys.argv):
             MESHY_MODEL_PATH = sys.argv[sys.argv.index(flag) + 1]       # e.g. /python/glb_models/smooth_head_onyx_black.glb
-    if not os.path.isfile(MESHY_MODEL_PATH):
+    if MESHY_MODEL_PATH and not os.path.isfile(MESHY_MODEL_PATH):
         print(f"[meshy] ERROR: head not found: {MESHY_MODEL_PATH}", file=sys.stderr, flush=True)
     argv = sys.argv[1:]
     VERBOSE = "--verbose" in argv or "-v" in argv

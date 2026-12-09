@@ -22,6 +22,7 @@ Descriptor (dict, JSON string, or path to a .json file); every key is optional:
       "expression": {"smile": 0.3},       # channels held while speaking (added to the face)
       "transcribe": true,                 # use Whisper when there is no text / no word times
       "play_audio": true,                 # false: the caller plays the audio; the mouth runs on the wall clock
+      "t0": 1234.5,                       # with play_audio false: the time.monotonic() the caller's sound starts
       "queue": false,                     # true: wait for the current utterance instead of cutting it off
       "offset_ms": 0                      # + moves the mouth later, - earlier
     }
@@ -106,7 +107,7 @@ def load_descriptor(d):
         d = {"marks": d}
     if not isinstance(d, dict):
         raise TypeError("descriptor must be a JSON object")
-    known = {"id", "text", "words", "visemes", "marks", "audio", "expression", "transcribe", "play_audio",
+    known = {"id", "text", "words", "visemes", "marks", "audio", "expression", "transcribe", "play_audio", "t0",
              "queue", "offset_ms"}
     extra = set(d) - known
     if extra:
@@ -404,7 +405,9 @@ class Utterance:
         if self.play_audio:
             self.player = _anim.VoicePlayer(self.clip, parent)
         else:
-            self.player = WallClock(self.duration)
+            if self.d.get("t0") is not None:           # in step with the caller's sound, however late this starts
+                self.offset = time.monotonic() - float(self.d["t0"])
+            self.player = WallClock(max(0.0, self.duration + self.offset))
         self.player.start()
 
     @property

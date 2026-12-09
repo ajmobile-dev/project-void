@@ -36,8 +36,9 @@ def _smooth(t):
 
 
 class Face:
-    def __init__(self, path, low_mem=False, auto_blink=False, idle=False):
+    def __init__(self, path, low_mem=False, auto_blink=False, idle=False, keep_cpu=False):
         self.path = os.path.abspath(path)
+        self.keep_cpu = keep_cpu                    # several heads share one GPU: suspend() frees this one's
         self.values = {n: rest for n, (_, _, rest) in C.CHANNELS.items()}
         self.morph_values = {}                      # set_morph(): the model's own targets, by name
         self.idle = idle                            # small head sway (and hair inertia when the model has it)
@@ -56,6 +57,7 @@ class Face:
         self.auto_blink = auto_blink
         self.view_yaw = self.view_pitch = 0.0       # camera orbit (rad), not part of the face
         self.zoom = 1.0
+        self.pan = (0.0, 0.0)                       # image shift with zoom (screen units, see the renderer)
         self.lid_band = False                       # raw heads: show the original lower-lid paint
         self.last_pose = None                       # what the renderer got last frame (the model's own names)
         self._anims = {}                            # channel -> (from, to, t0, seconds)
@@ -64,7 +66,9 @@ class Face:
         self._next_blink = time.monotonic() + random.uniform(*AUTO_BLINK_S)
         self._last_key = None
         self._map = None
+        self.style = None
         self.r = HeadRenderer(self.path, low_mem)
+        self.r.keep_cpu = keep_cpu
 
     # ------------------------------------------------------------------ state
     @property
@@ -88,6 +92,18 @@ class Face:
 
     def close(self):
         self.r.close()
+
+    def apply_style(self, folder):
+        """Wear another head's maps (a folder from bin/extract_head_styles; None: the GLB's own). The mesh, rig
+        and wireframe stay; only the textures change, on the GPU in place."""
+        self.style = folder
+        self.r.apply_style(folder)
+        self._last_key = None
+
+    def suspend(self):
+        """Free this head's GPU memory (needs keep_cpu); the next render() uploads it again, nothing rebuilt."""
+        self.r.suspend()
+        self._last_key = None
 
     def _can_retry(self):
         r = self.r
@@ -441,14 +457,18 @@ class Face:
         if self._can_retry():
             log("retrying with half-size maps (the GPU ran out of memory)")
             self.r = HeadRenderer(self.path, low_mem=True)
+            self.r.keep_cpu = self.keep_cpu
+            if self.style:
+                self.r.apply_style(self.style)
             self._map = None
             return None
         self.update()
         rp = self.renderer_pose(pose)
-        key = (width, height, mode, self.zoom, self.lid_band, self.r.roll, repr(self.r.gaze), repr(rp))
+        key = (width, height, mode, self.zoom, tuple(self.pan), self.lid_band, self.r.roll, repr(self.r.gaze), repr(rp))
         if pose is None and mode != "wire" and key == self._last_key and self.r._size == (width, height):
             return None
         self.r.zoom = self.zoom
+        self.r.pan = tuple(self.pan)
         self.r.lid_band = self.lid_band
         img = self.r.render(width, height, pose=rp, mode=mode)
         if img is not None:

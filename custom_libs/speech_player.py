@@ -63,6 +63,10 @@ class SpeechPlayer:
         stopped at the first buffer, 2026-11-30); 0.2 and 0.3 never did. stop() drops what it holds, so it stays quick."""
         self.tts = tts
         self.sample_rate = int(sample_rate or getattr(tts, "sample_rate", 24000))
+        # on_part(text, pcm, t0): when set, each sentence waits until it is fully synthesized, then this is told its
+        # whole sound (float32) and the time.monotonic() at which it starts to sound (an avatar lip-syncs to it).
+        # Unset (the default, v6): nothing waits.
+        self.on_part = None
         self._open, self._latency = open_stream, latency
         self._lock = threading.Lock()           # guards the state below
         self._turn = threading.Lock()           # one say() at a time
@@ -214,6 +218,7 @@ class SpeechPlayer:
                 if not text:
                     continue
                 part = _Part(text)
+                part.pcm = [] if self.on_part is not None else None
                 with self._lock:
                     if stop.is_set():
                         break
@@ -223,6 +228,8 @@ class SpeechPlayer:
                 try:
                     for chunk in pcm:
                         data = np.asarray(chunk, dtype=np.float32).ravel()
+                        if part.pcm is not None:
+                            part.pcm.append(data)
                         with self._lock:
                             part.samples += data.size
                         for i in range(0, data.size, size):
@@ -286,6 +293,18 @@ class SpeechPlayer:
                     card(out.start)
                 if part is not announced:
                     announced = part
+                    if part.pcm is not None and self.on_part is not None:
+                        waited = time.monotonic()      # the whole sentence first (synthesis runs faster than speech)
+                        while not part.complete and not stop.is_set() and time.monotonic() - waited < 20.0:
+                            time.sleep(0.005)
+                        if stop.is_set():
+                            return
+                        lag = float(getattr(out, "latency", 0.0) or 0.0)      # what the card holds plays first
+                        try:
+                            self.on_part(part.text, np.concatenate(part.pcm) if part.pcm else np.zeros(0, np.float32),
+                                         time.monotonic() + lag)
+                        except Exception as e:  # noqa: BLE001  the voice must not stop for the avatar
+                            print(f"[speech] on_part failed: {e!r}", flush=True)
                     self._tell(on_sentence, part.text)
                 target = self._gain
                 if target == gain == 1.0:

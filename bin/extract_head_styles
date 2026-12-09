@@ -1,0 +1,104 @@
+#!/python/.venv/bin/python
+"""Extract each head's look (its texture maps) as PNGs, so one head mesh can wear them all.
+
+The smooth heads in /python/glb_models are one mesh with one UV layout (the chrome head is only scaled), so a
+"head" is really a set of maps. For every GLB this runs facekit's own load (the mouth patch and the lid-band
+repaint included) and writes, per style, to STYLES_DIR/<style>/:
+    base.png, mr.png, normal.png  the maps as the GLB has them (plus the mouth pocket's black patch)
+    *_clean.png                   the same with the lower-lid band repainted (what the head shows by default)
+    style.json                    name, source GLB (size, mtime), files, material factors
+The GLBs are only read. Run again after a GLB changes; unchanged styles are skipped unless --force.
+
+usage: extract_head_styles [--force] [--mesh /python/glb_models/smooth_head_onyx_black.glb] [GLB ...]
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, "/python/custom_libs")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+HEADS_DIR = "/python/glb_models"
+STYLES_DIR = os.path.join(HEADS_DIR, "styles")
+MESH = os.path.join(HEADS_DIR, "smooth_head_onyx_black.glb")
+
+
+def style_name(path):
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for cut in ("smooth_head_", "smooth_", "_head"):
+        stem = stem.replace(cut, "")
+    return stem
+
+
+def level0(mips):
+    return mips[0]
+
+
+def load(path):
+    from facekit.renderer import HeadRenderer
+    r = HeadRenderer(path)
+    t0 = time.monotonic()
+    while r._model is None and r._load_error is None and getattr(r, "rig_error", None) is None:
+        if time.monotonic() - t0 > 600:
+            raise RuntimeError("timed out loading")
+        time.sleep(0.2)
+    if r._load_error is not None or r.rig_error is not None or not r.tex_sets:
+        raise RuntimeError(f"load failed: {r._load_error or r.rig_error or 'no texture sets'}")
+    return r
+
+
+def main():
+    from PySide6.QtGui import QGuiApplication
+    app = QGuiApplication(sys.argv[:1])          # noqa: F841  QImage scaling needs it
+    args = sys.argv[1:]
+    force = "--force" in args
+    mesh = MESH
+    if "--mesh" in args:
+        mesh = args[args.index("--mesh") + 1]
+        args = [a for a in args if a != mesh]
+    glbs = [a for a in args if a.endswith(".glb")] or sorted(
+        os.path.join(HEADS_DIR, n) for n in os.listdir(HEADS_DIR) if n.lower().endswith(".glb"))
+    glbs.sort(key=lambda p: os.path.abspath(p) != os.path.abspath(mesh))     # the mesh head first
+    for path in glbs:
+        name, st = style_name(path), os.stat(path)
+        out = os.path.join(STYLES_DIR, name)
+        meta_path = os.path.join(out, "style.json")
+        src = {"glb": os.path.abspath(path), "size": st.st_size, "mtime": st.st_mtime}
+        if not force and os.path.isfile(meta_path):
+            try:
+                if json.load(open(meta_path)).get("source") == src:
+                    print(f"{name}: up to date", flush=True)
+                    continue
+            except (OSError, ValueError):
+                pass
+        t0 = time.monotonic()
+        r = load(path)
+        m = r._model
+        os.makedirs(out, exist_ok=True)
+        files = {}
+        keys = [k for k in ("base", "mr", "normal") if k in r.tex_sets["clean"]]
+        for k in keys:
+            for tag, st_ in (("", r.tex_sets["band"]), ("_clean", r.tex_sets["clean"])):
+                img = level0(st_[k])
+                fn = f"{k}{tag}.png"
+                if not img.save(os.path.join(out, fn)):
+                    raise RuntimeError(f"could not write {fn}")
+                files[f"{k}{tag}"] = fn
+        meta = {"name": name, "source": src, "mesh": os.path.abspath(mesh), "files": files,
+                "srgb": {"base": True, "mr": False, "normal": False},
+                "factors": {"base_color": list(map(float, m.base_color_factor)),
+                            "emissive": list(map(float, m.emissive_factor)),
+                            "metallic": float(m.metallic_factor), "roughness": float(m.roughness_factor),
+                            "normal_scale": float(m.normal_scale), "skin_sss": float(m.skin_sss)},
+                "mouth_patch_uv": list(map(float, getattr(r, "mouth_uv", None) or [])) or None}
+        with open(meta_path + ".tmp", "w") as fh:
+            json.dump(meta, fh, indent=2)
+        os.replace(meta_path + ".tmp", meta_path)
+        print(f"{name}: {len(files)} maps ({', '.join(keys)}, as given and lid-repainted) "
+              f"in {time.monotonic() - t0:.0f}s -> {out}", flush=True)
+        del r, m
+
+
+if __name__ == "__main__":
+    main()
