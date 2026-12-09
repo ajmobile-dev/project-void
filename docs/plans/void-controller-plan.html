@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Void Controller Model Plan</title>
+<meta name="claude:search" content="A build plan for a small mixture-of-experts language model made from an empty Gemma 4 configuration. It compares a generated config with a corrected one, shows where the parameters go, draws one decoder layer and the layer pattern, and lays out tokenizer, data phases, AWS GPU hours and the build order. Reads like an engineering design review.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering design review for one reader who will fund and run it
+   IDEA a planning-office drawing sheet: ruled tables, verdicts in the margin, brick for what changes
+   PICTURE the parameter budget drawn as bars: where the active 484M goes, and the 4B cap with headroom
+   COLOUR stone ground, black ink, brick accent, white panels; night is warm near-black
+   TYPE Schibsted Grotesk throughout, 800 for titles
+   LAYOUT title and verdict across the top, budget bars full width under it; sections below as text beside drawings, stacking under 760px */
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141414,#ece8e2);--soft:light-dark(#5b5650,#a49d94);--panel:light-dark(#fff,#221f1c);--rule:light-dark(#cfcac3,#3a3530);--brick:light-dark(#c8371e,#ef6a4f);--quiet:light-dark(#b9b2a8,#57504a)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;font-weight:800;margin:0 0 16px;text-wrap:balance;max-width:20ch}
+h2{font-size:28px;line-height:1.1;letter-spacing:-.01em;font-weight:800;margin:0 0 12px;text-wrap:balance}
+h3{font-size:17px;margin:18px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:18px;max-width:62ch}
+.nav{display:flex;gap:18px;flex-wrap:wrap;padding:10px max(5vw,16px);border-bottom:2px solid var(--ink);font-size:15px}
+.nav a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--quiet)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:0;border-top:3px solid var(--ink);margin:22px 0 26px}
+.figs div{padding:12px 14px 10px 0;border-bottom:1px solid var(--rule)}
+.figs b{display:block;font-size:clamp(26px,3vw,34px);font-weight:800;line-height:1.1;white-space:nowrap}
+.figs span{font-size:14px;color:var(--soft)}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:clamp(16px,2.4vw,26px)}
+.bars .row{display:grid;grid-template-columns:11em minmax(0,1fr);gap:14px;align-items:center;margin:14px 0}
+.bars .lab{font-weight:600;font-size:15px}
+.bars .lab small{display:block;font-weight:400;color:var(--soft);font-size:13px}
+.track{display:flex;height:40px;background:light-dark(#f1eee9,#2b2723)}
+.seg{display:flex;align-items:center;padding:0 8px;font-size:13px;white-space:nowrap;overflow:hidden;color:#fff}
+.seg.v{background:var(--quiet);color:var(--ink)}
+.seg.b{background:var(--brick)}
+.seg.k{background:var(--ink);color:var(--bg)}
+.seg.h{background:repeating-linear-gradient(135deg,transparent 0 6px,var(--rule) 6px 7px);color:var(--soft)}
+.note{font-size:14px;color:var(--soft)}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:start}
+figure{margin:0}
+figcaption{font-size:14px;color:var(--soft);margin-top:8px}
+svg.d{width:100%;height:auto;display:block;color:var(--ink)}
+svg text{font-family:"Schibsted Grotesk",system-ui,sans-serif;font-size:13px;fill:currentColor}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0}
+td{border-bottom:1px solid var(--rule);padding:8px 10px 8px 0;vertical-align:top}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.chg{color:var(--brick);font-weight:700}
+code{font-size:14px;background:light-dark(#f1eee9,#2b2723);padding:1px 5px;overflow-wrap:anywhere}
+.fix{list-style:none;padding:0;margin:0}
+.fix li{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.tag{font-size:13px;font-weight:700;padding:2px 8px;align-self:start;text-align:center}
+.tag.bad{background:var(--brick);color:#fff}
+.tag.ok{border:1px solid var(--ink)}
+.phases{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink)}
+.phases div{padding:14px 14px 14px 0;border-right:1px solid var(--rule)}
+.phases div+div{padding-left:14px}
+.phases div:last-child{border-right:0}
+.phases b{display:block;font-size:22px;font-weight:800;line-height:1.1;margin:4px 0}
+.phases .w{height:10px;background:var(--brick);margin:6px 0 10px}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}
+.steps li{display:grid;grid-template-columns:2.4em minmax(0,1fr) 9em;gap:12px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.steps li::before{counter-increment:s;content:counter(s);font-size:24px;font-weight:800;line-height:1}
+.steps .where{font-size:14px;color:var(--soft);text-align:right}
+.ask{border-left:4px solid var(--brick);padding:4px 0 4px 16px;margin:12px 0}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}.phases{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.phases div:nth-child(2){border-right:0}.phases div:nth-child(3){padding-left:0}}
+@media(max-width:600px){.bars .row{grid-template-columns:minmax(0,1fr);gap:4px}.steps li{grid-template-columns:2em minmax(0,1fr)}.steps .where{grid-column:2;text-align:left}table{font-size:13px}th,td{padding:6px 6px 6px 0}}
+@media(prefers-reduced-motion:no-preference){.seg{transition:flex-basis .6s ease}}
+</style>
+</head>
+<body>
+<nav class="nav"><a href="#budget">Budget</a><a href="#model">Model</a><a href="#review">Script review</a><a href="#data">Data</a><a href="#compute">AWS compute</a><a href="#order">Build order</a></nav>
+
+<header class="band" id="budget"><div class="wrap">
+<h1>Build it at 2.1B total, 484M active, on a 49k English vocabulary</h1>
+<p class="lead">It can be built as you described: an empty Gemma 4 mixture-of-experts model, pretrained on English only, then trained on the code. The generated script is mostly right, but it keeps Gemma's 262k multilingual vocabulary. That table takes 57% of its active budget. Switching to an English vocabulary of 32k to 100k tokens, as you planned, frees enough budget to double the part of the model that actually thinks, and it stays under your limits.</p>
+<div class="figs">
+<div><b>2.14B</b><span>total parameters (cap 4B)</span></div>
+<div><b>484M</b><span>active per token (cap 500M)</span></div>
+<div><b>421M</b><span>working body, was 205M</span></div>
+<div><b>49,152</b><span>English vocabulary, was 262,144</span></div>
+<div><b>1.86B</b><span>left for adjoining models</span></div>
+</div>
+<div class="panel bars">
+<div class="row"><div class="lab">Generated script<small>473M active per token</small></div><div class="track"><div class="seg v" style="flex:0 0 56.7%">Vocab table 268M</div><div class="seg b" style="flex:0 0 43.3%">Body 205M</div></div></div>
+<div class="row"><div class="lab">Proposed<small>484M active per token</small></div><div class="track"><div class="seg v" style="flex:0 0 13%">63M</div><div class="seg b" style="flex:0 0 87%">Body 421M: attention, shared MLP, 8 of 64 experts</div></div></div>
+<div class="row"><div class="lab">Proposed vs 4B cap<small>all experts counted</small></div><div class="track"><div class="seg k" style="flex:0 0 53.4%">This model 2.14B</div><div class="seg h" style="flex:0 0 46.6%">Headroom 1.86B</div></div></div>
+<p class="note">Counts are exact. Both configs were built on PyTorch's meta device with transformers 5.24.1, the version installed here, and their parameters counted. Active = everything outside the routed experts plus top_k/64 of the expert weights.</p>
+</div>
+</div></header>
+
+<section class="band" id="model" style="background:var(--panel)"><div class="wrap">
+<h2>Every layer runs a shared MLP and 8 of 64 small experts side by side</h2>
+<div class="two">
+<div>
+<p>The structure is Gemma 4's own, as coded in transformers 5.24.1. In each layer, attention is followed by two feed-forward paths running in parallel. One is a dense MLP every token passes through. The other is a router that sends each token to 8 of 64 small experts. The two outputs are normalised and added. That is the same plan as Google's 26B-A4B, scaled down.</p>
+<p>Five layers out of six use a 512-token sliding attention window. Every sixth layer sees the whole 8,192-token context. That keeps memory flat for long dashboard sessions.</p>
+<p>The ratios copy 26B-A4B's published config as I recall it: shared MLP at 0.75× the width, experts at 0.25× the width, 8 experts active. I could not download that config here to re-check it.</p>
+</div>
+<figure>
+<svg class="d" viewBox="0 0 520 380" role="img" aria-label="One decoder layer: attention, then a shared MLP and a router choosing 8 of 64 experts in parallel, summed back into the residual stream; 24 such layers, every sixth with full attention">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="160" y="10" width="200" height="40" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="260" y="35" text-anchor="middle">Attention · 10 heads, 2 KV</text>
+<line x1="260" y1="50" x2="260" y2="78" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="260" y1="80" x2="110" y2="80" stroke="currentColor"/><line x1="260" y1="80" x2="380" y2="80" stroke="currentColor"/>
+<line x1="110" y1="80" x2="110" y2="108" stroke="currentColor" marker-end="url(#ar)"/><line x1="380" y1="80" x2="380" y2="108" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="30" y="110" width="160" height="100" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="110" y="150" text-anchor="middle" font-weight="700">Shared MLP</text><text x="110" y="172" text-anchor="middle">width 960</text><text x="110" y="192" text-anchor="middle">every token</text>
+<rect x="290" y="110" width="180" height="32" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="380" y="131" text-anchor="middle">Router picks 8 of 64</text>
+<g id="ex">
+<rect x="290" y="152" width="18" height="18" fill="var(--brick)"/><rect x="311" y="152" width="18" height="18" fill="none" stroke="currentColor" stroke-opacity=".4"/><rect x="332" y="152" width="18" height="18" fill="var(--brick)"/><rect x="353" y="152" width="18" height="18" fill="none" stroke="currentColor" stroke-opacity=".4"/><rect x="374" y="152" width="18" height="18" fill="none" stroke="currentColor" stroke-opacity=".4"/><rect x="395" y="152" width="18" height="18" fill="var(--brick)"/><rect x="416" y="152" width="18" height="18" fill="none" stroke="currentColor" stroke-opacity=".4"/><rect x="437" y="152" width="18" height="18" fill="var(--brick)"/>
+</g>
+<use href="#ex" y="22" transform="translate(21 0)"/>
+<text x="380" y="210" text-anchor="middle">experts, width 320 each</text>
+<line x1="110" y1="210" x2="250" y2="250" stroke="currentColor" marker-end="url(#ar)"/><line x1="380" y1="216" x2="272" y2="250" stroke="currentColor" marker-end="url(#ar)"/>
+<circle cx="260" cy="262" r="12" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="260" y="267" text-anchor="middle">+</text>
+<line x1="260" y1="274" x2="260" y2="298" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="10" y="318">24 layers, left to right; brick = full attention</text>
+<g>
+<rect x="10" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="31" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="52" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="73" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="94" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="115" y="328" width="18" height="34" fill="var(--brick)"/>
+</g>
+<g id="six2" transform="translate(126 0)"><rect x="10" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="31" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="52" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="73" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="94" y="328" width="18" height="34" fill="var(--quiet)"/><rect x="115" y="328" width="18" height="34" fill="var(--brick)"/></g>
+<use href="#six2" transform="translate(126 0)"/><use href="#six2" transform="translate(252 0)"/>
+</svg>
+<figcaption>One decoder layer (top) and the 24-layer stack (bottom). Brick squares are the 8 experts one token happens to use.</figcaption>
+</figure>
+</div>
+<h3>The configuration</h3>
+<div class="scroll"><table>
+<thead><tr><th>Setting</th><th>Generated</th><th>Proposed</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td><code>vocab_size</code></td><td class="n">262,144</td><td class="n chg">49,152</td><td>English-only BPE, inside your 32k–100k range. 512 slots reserved for control tokens (events, state, actions).</td></tr>
+<tr><td><code>hidden_size</code></td><td class="n">1,024</td><td class="n chg">1,280</td><td>Uses the budget the smaller vocabulary frees.</td></tr>
+<tr><td><code>num_hidden_layers</code></td><td class="n">24</td><td class="n">24</td><td>Four full-attention layers (6, 12, 18, 24).</td></tr>
+<tr><td><code>num_attention_heads</code> / KV</td><td class="n">8 / 4</td><td class="n chg">10 / 2</td><td>Head size stays 128. Fewer KV heads mean a smaller cache at inference.</td></tr>
+<tr><td><code>intermediate_size</code> (shared)</td><td class="n">1,024</td><td class="n chg">960</td><td>0.75 × width, the 26B-A4B ratio.</td></tr>
+<tr><td><code>num_experts</code> / <code>top_k_experts</code></td><td class="n">64 / 2</td><td class="n chg">64 / 8</td><td>Many small experts, 8 active. More combinations per token, same active budget.</td></tr>
+<tr><td><code>moe_intermediate_size</code></td><td class="n">352</td><td class="n chg">320</td><td>0.25 × width, the 26B-A4B ratio.</td></tr>
+<tr><td><code>global_head_dim</code></td><td class="n">128</td><td class="n">128</td><td>Correct. The library's default of 512 would make the full-attention layers inconsistent.</td></tr>
+<tr><td><code>hidden_size_per_layer_input</code></td><td class="n">0</td><td class="n">0</td><td>Correct. The default (256) adds a per-layer embedding table of vocab × 24 × 256.</td></tr>
+<tr><td>Window / context / softcap</td><td class="n">512 / 8,192 / 30</td><td class="n">same</td><td>Same as Gemma 4.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="review"><div class="wrap">
+<h2>The generated script: two settings to change, one gap the trainer must fill</h2>
+<ul class="fix">
+<li><span class="tag bad">Change</span><div><b>The vocabulary ignores the English-only requirement.</b> 262,144 tokens × 1,024 = 268M parameters. That is 57% of the "active" figure, and the output layer pays for it at every token.</div></li>
+<li><span class="tag bad">Change</span><div><b>It downloads <code>google/gemma-4-26B-A4B</code>'s config just to print it.</b> That needs a Hugging Face login with the licence accepted, and builds nothing. Drop step 1.</div></li>
+<li><span class="tag bad">Gap</span><div><b>Nothing keeps the experts balanced.</b> The Gemma 4 code in transformers 5.24.1 computes no load-balancing loss (I checked <code>modeling_gemma4.py</code>). The training loop must add one: a Switch-style balance loss (about 0.01) and a router z-loss (about 0.001), computed from <code>output_router_logits</code>. Without them a few experts take all the tokens and the rest never learn.</div></li>
+<li><span class="tag bad">Gap</span><div><b>The library runs the experts one at a time in a Python loop.</b> That is fine for tests but slow for pretraining. Replace it with a grouped matrix-multiply kernel (one call for all experts), or accept a slower run. Decide after the smoke test measures it.</div></li>
+<li><span class="tag ok">Keep</span><div>Initialising directly in bf16, the NaN check, tied embeddings, <code>global_head_dim=128</code>, per-layer embeddings off, the active-parameter arithmetic.</div></li>
+</ul>
+</div></section>
+
+<section class="band" id="data" style="background:var(--panel)"><div class="wrap">
+<h2>English first, then code, then your code, then the dashboard's job</h2>
+<p>"Every bit of code" is real but small. The Python in <code>custom_libs</code> is about 1.0 MB, roughly 250k tokens. The dashboard, facekit and speech player are about 0.55 MB, roughly 140k tokens. Those are character counts ÷ 4, not tokenizer counts. That is too little to learn programming from, so general code comes first. Your code is then repeated in a final, slower-learning-rate phase, where the model memorises it on purpose.</p>
+<div class="phases">
+<div><span class="note">Phase 1 · English</span><b>20–40B tokens</b><div class="w" style="width:100%"></div>FineWeb-Edu, an English-only filtered web corpus. The only pretraining text, as you required. The tokenizer is trained on a sample of it first.</div>
+<div><span class="note">Phase 2 · Code</span><b>3–6B tokens</b><div class="w" style="width:15%"></div>Permissively licensed Python, JS, GLSL, SQL and shell, plus 20% English replayed so it doesn't forget.</div>
+<div><span class="note">Phase 3 · Your code</span><b>~5M tokens seen</b><div class="w" style="width:2%"></div>The /python stack, docs and commit messages, repeated 10–20×. Learning rate decays to zero. Keys, .cloudflared, dumps, face_ids and voice_ids are excluded.</div>
+<div><span class="note">Phase 4 · Controller</span><b>5–20k examples</b><div class="w" style="width:1%"></div>Event → action pairs from logged dashboard sessions, plus synthetic pairs generated from the action schema. This step is what makes it the dashboard's model.</div>
+</div>
+<p class="note" style="margin-top:12px">Bar widths are to scale with phase 1's 40B. Phase 4 is examples, not tokens.</p>
+</div></section>
+
+<section class="band" id="compute"><div class="wrap">
+<h2>Your P cluster: about a day of one 8-GPU node</h2>
+<div class="two">
+<div>
+<p>Training cost ≈ 6 × active parameters × tokens. At 484M active, that is 5.8×10¹⁹ operations for 20B tokens and 1.2×10²⁰ for 40B. On H100s at about 25% use (typical for MoE), that is roughly <b>65–130 GPU-hours</b>.</p>
+<p>The training state needs about 16 bytes per parameter: weights, fp32 master copy and Adam state, about 34 GB, plus activations. That fits on a single 80 GB GPU, so each GPU holds a full copy and they only share gradients (plain data parallel). No model splitting is needed. More nodes in the cluster cut the time nearly in proportion.</p>
+<p>Inference is cheap. The whole 4.3 GB (bf16) model must sit in memory, but each token costs about what a 0.5B dense model costs. That suits zeus's CPU or the Mac.</p>
+</div>
+<div class="scroll"><table>
+<thead><tr><th>Instance</th><th>GPUs</th><th>Fit</th><th>Estimate</th></tr></thead>
+<tbody>
+<tr><td>p5.48xlarge</td><td>8 × H100 80 GB</td><td>Proven training stack, NVLink</td><td class="n">8–16 h</td></tr>
+<tr><td>p5en / p6</td><td>8 × H200 / B200</td><td>Faster, scarcer</td><td class="n">5–12 h</td></tr>
+</tbody></table>
+<p class="note" style="margin-top:8px">Times are for one node. The smoke run (step 5) measures the real tokens per second before the long run is booked. Prices left out on purpose: check current AWS rates.</p></div>
+</div>
+</div></section>
+
+<section class="band" id="order" style="background:var(--panel)"><div class="wrap">
+<h2>Build order: training runs on your P cluster</h2>
+<ol class="steps">
+<li><div><b>Lock the config</b><br>Proposed column above, or your edits.</div><span class="where">You</span></li>
+<li><div><b>Train the tokenizer</b><br>49,152 BPE on ~10 GB of FineWeb-Edu plus a code sample. Byte fallback on, digits split, whitespace runs kept for Python. Control tokens reserved.</div><span class="where">AWS, CPU part</span></li>
+<li><div><b>Build the code corpus</b><br>Pack the /python stack with an allow-list of paths and file types. Secrets and data folders never leave this machine. You review the file list before upload.</div><span class="where">Local → S3</span></li>
+<li><div><b>Create the empty checkpoint</b><br>The generated script with the two changes. About 4.3 GB of safetensors. Saved for every later phase.</div><span class="where">AWS</span></li>
+<li><div><b>Smoke run</b><br>A 1/20-size copy for 30 minutes. Pass criteria: loss falls, every expert receives tokens, no NaNs, and tokens per second measured. That figure sets the real budget.</div><span class="where">AWS, 1 GPU</span></li>
+<li><div><b>Phases 1 to 3</b><br>Checkpoint every 2 hours to S3. Evaluate after each phase on held-out English, code, and questions about your stack.</div><span class="where">P cluster</span></li>
+<li><div><b>Log the dashboard, then phase 4</b><br>Add an event/action log to v7_dashboard. Collect sessions, generate the synthetic pairs, run the fine-tune.</div><span class="where">Local + AWS</span></li>
+<li><div><b>Put it between the broker and the dashboard</b><br>Serve it on zeus or the Mac. The dashboard sends events and executes the actions it returns.</div><span class="where">zeus / Mac</span></li>
+</ol>
+<div class="ask"><b>Your decisions before step 2:</b> 49,152 or 65,536 vocabulary · 20B or 40B English tokens · approval to download FineWeb-Edu and code datasets on the node, about 100–150 GB.</div>
+<p class="note">No research upload is needed for these steps. Send me papers only where they change a setting above.</p>
+</div></section>
+</body>
+</html>
