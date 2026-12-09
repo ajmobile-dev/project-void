@@ -135,7 +135,7 @@ mouth_close <= jaw. The descriptor is JSON, and every key is optional:
     sound owns the mouth.
 
 ## In the dashboard (step 4)
-`/python/workspace/vulkan_window.py --facekit` (or `DASHBOARD_FACEKIT=1`) draws the head with `Face` and
+`/python/bin/v7_dashboard --facekit` (or `DASHBOARD_FACEKIT=1`) draws the head with `Face` and
 speaks through `Face.speak`. Without the flag, the dashboard runs exactly as before.
 - **What stays:** captions, the chat word stream, replay, `--speak`/`--speak-bytes`/`--text` and
   `--exit-after-speech`. The dashboard's animator still supplies idle sway, blinks and drag.
