@@ -12,8 +12,13 @@ Tested target: Fedora 44, KDE Plasma (Wayland / KWin).
 
 import json
 import math
+import mimetypes
 import os
+import queue
+import re
+import socket
 import sys
+import threading
 from pathlib import Path
 import time
 
@@ -28,6 +33,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QFileInfo,
+    QObject,
     QSequentialAnimationGroup,
     QPoint,
     QPointF,
@@ -41,7 +47,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QIcon, QKeyEvent, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -79,6 +85,9 @@ TITLE = "Vulkan Window Pane"
 SETTINGS_PATH = Path.home() / ".void_dashboard" / "settings.json"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
 MESHY_MODEL_PATH = "/python/workspace/meshy_handoff/rigged/cyborg_avatar_rigged.glb"
+# --facekit (or DASHBOARD_FACEKIT=1): draw the head with facekit.Face (/python/custom_libs/facekit) instead of
+# MeshyModelRenderer, and speak through Face.speak (descriptor + audio). --cpu renders without the GPU.
+USE_FACEKIT = os.environ.get("DASHBOARD_FACEKIT") == "1"
 MESHY_FRAME_MS = 33       # 16 ms (60 fps) measured 37-47 fps on the Quadro M600M: readback cannot sustain it
 IDLE_CHECK_S = 2.0        # after a voice ends, jawOpen is watched this long (must stay 0)
 REPLAY_BTN_SIZE = 40      # replay button under the model (scaled with the 7/8 band)
@@ -410,6 +419,11 @@ CHAT_HTML = r"""<!DOCTYPE html>
   }
 
   /* Typing dots */
+  .reply { white-space: pre-wrap; }
+  .reply-error {
+    color: #d93025;
+    font-size: 0.92em;
+  }
   .typing {
     display: inline-flex;
     align-items: center;
@@ -750,31 +764,22 @@ CHAT_HTML = r"""<!DOCTYPE html>
   // Note: Do NOT invoke window.webkitSpeechRecognition in QtWebEngine —
   // QtWebEngine omits the media.mojom.SpeechRecognizer Mojo binder and kills
   // the renderer process (reason 123) if SpeechRecognition.start() is called.
-  micBtn.addEventListener("click", async () => {
-    if (recording) {
-      stopMicStream();
-      setRecording(false);
-      console.log("__VOID_MIC_STOP__");
-      return;
-    }
-    setRecording(true);
-    console.log("__VOID_MIC_START__");
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (!recording) {
-          stopMicStream();
-        }
-      } catch (err) {
-        micStatus.textContent = "Mic unavailable";
-        setTimeout(() => {
-          if (!recording) micStatus.textContent = "Listening...";
-        }, 1800);
-        setRecording(false);
-        console.log("__VOID_MIC_STOP__");
-      }
-    }
+  // Speech in: the dashboard (Python) owns the microphone and transcribes it; the button only toggles it.
+  // Off by default; on until it is clicked again.
+  micBtn.addEventListener("click", () => {
+    stopMicStream();
+    setRecording(!recording);
+    micStatus.textContent = recording ? "Starting mic..." : "Listening...";
+    console.log(recording ? "__VOID_MIC_START__" : "__VOID_MIC_STOP__");
   });
+  window.setMicState = function(on, status) {
+    setRecording(!!on);
+    micStatus.textContent = status || "Listening...";
+    if (!on && status) {
+      micStatus.classList.add("active");
+      setTimeout(() => { if (!recording) { micStatus.classList.remove("active"); micStatus.textContent = "Listening..."; } }, 2500);
+    }
+  };
 
   function scrollBottom() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -836,10 +841,108 @@ CHAT_HTML = r"""<!DOCTYPE html>
     renderPending();
     inputEl.value = "";
     autoResize();
-    if (recording) setRecording(false);
     appendUserMessage(text, files);
-    appendModelReply(text, files);
+    if (!text) {                       // attachments alone are not sent yet
+      appendModelReply(text, files);
+      return;
+    }
+    const id = beginReply();
+    console.log("__VOID_PROMPT__" + JSON.stringify({id: id, text: text, files: files.map(f => f.name)}));
   }
+
+  // Typed turns: Python sends the prompt to the broker and streams the reply back sentence by sentence.
+  let replySeq = 0;
+  const replies = {};
+  function beginReply() {
+    const id = ++replySeq;
+    const row = document.createElement("div");
+    row.className = "msg-row model";
+    row.innerHTML = `<div class="sparkle-badge">${sparkleSvg()}</div>
+      <div class="model-body"><div class="typing"><span></span><span></span><span></span></div></div>`;
+    messagesEl.appendChild(row);
+    replies[id] = row;
+    scrollBottom();
+    return id;
+  }
+  function replyText(row) {
+    let p = row.querySelector(".reply");
+    if (!p) {
+      const body = row.querySelector(".model-body");
+      body.innerHTML = `<p class="reply"></p>`;
+      p = body.querySelector(".reply");
+    }
+    return p;
+  }
+  window.appendReplyText = function(id, text) {
+    const row = replies[id];
+    if (!row) return;
+    const stick = nearBottom();
+    const p = replyText(row);
+    p.textContent += (p.textContent ? " " : "") + text;
+    if (stick) scrollBottom();
+  };
+  // A spoken turn: what was heard, as the user's bubble, then the reply like a typed turn.
+  window.hostSpeechTurn = function(id, text) {
+    appendUserMessage(text, []);
+    const row = document.createElement("div");
+    row.className = "msg-row model";
+    row.innerHTML = `<div class="sparkle-badge">${sparkleSvg()}</div>
+      <div class="model-body"><div class="typing"><span></span><span></span><span></span></div></div>`;
+    messagesEl.appendChild(row);
+    replies[id] = row;
+    scrollBottom();
+  };
+  // A phrase that only asked the voice to stop ("stop", "wait"): the user's bubble, nothing to answer.
+  window.hostHeardOnly = function(text) {
+    appendUserMessage(text, []);
+    scrollBottom();
+  };
+  window.appendReplyLine = function(id, text) {
+    const row = replies[id];
+    if (!row) return;
+    const stick = nearBottom();
+    const p = replyText(row);
+    p.textContent += (p.textContent ? "\n" : "") + text;
+    if (stick) scrollBottom();
+  };
+  // Files and folders staged in the Filesystem tab: a bubble naming them, then the reply, like a typed turn.
+  window.hostBeginShare = function(id, names) {
+    appendUserMessage("", names.map(n => ({name: n})));
+    const row = document.createElement("div");
+    row.className = "msg-row model";
+    row.innerHTML = `<div class="sparkle-badge">${sparkleSvg()}</div>
+      <div class="model-body"><div class="typing"><span></span><span></span><span></span></div></div>`;
+    messagesEl.appendChild(row);
+    replies[id] = row;
+    scrollBottom();
+  };
+  window.endReply = function(id, error) {
+    const row = replies[id];
+    if (!row) return;
+    const p = replyText(row);
+    if (error) {
+      const e = document.createElement("p");
+      e.className = "reply-error";
+      e.textContent = error;
+      p.after(e);
+    } else if (!p.textContent) {
+      p.textContent = "(no reply)";
+    }
+    const body = row.querySelector(".model-body");
+    const actions = document.createElement("div");
+    actions.className = "model-actions";
+    actions.innerHTML = `<button class="action-btn copy-btn" title="Copy response" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg></button>`;
+    body.appendChild(actions);
+    actions.querySelector(".copy-btn").addEventListener("click", () => {
+      navigator.clipboard?.writeText(p.innerText.trim());
+    });
+    delete replies[id];
+    if (nearBottom()) scrollBottom();
+  };
 
   inputEl.addEventListener("input", autoResize);
   inputEl.addEventListener("keydown", (ev) => {
@@ -943,6 +1046,8 @@ class ChatWebPage(QWebEnginePage):
     """WebEngine page that supports native file selection, mic permissions, and theme sync."""
 
     themeToggleRequested = Signal()
+    promptSubmitted = Signal(int, str)              # reply id, typed text
+    micToggled = Signal(bool)                       # the chat's mic button: speech in on / off
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -951,6 +1056,16 @@ class ChatWebPage(QWebEnginePage):
     def javaScriptConsoleMessage(self, level, message, lineNumber, sourceID) -> None:
         if message == "__VOID_THEME_TOGGLE__":
             self.themeToggleRequested.emit()
+            return
+        if message in ("__VOID_MIC_START__", "__VOID_MIC_STOP__"):
+            self.micToggled.emit(message == "__VOID_MIC_START__")
+            return
+        if message.startswith("__VOID_PROMPT__"):
+            try:
+                d = json.loads(message[len("__VOID_PROMPT__"):])
+                self.promptSubmitted.emit(int(d["id"]), str(d["text"]))
+            except (ValueError, KeyError, TypeError) as exc:
+                print(f"[chat] bad prompt message: {exc!r}", file=sys.stderr, flush=True)
             return
         super().javaScriptConsoleMessage(level, message, lineNumber, sourceID)
 
@@ -972,6 +1087,620 @@ class ChatWebPage(QWebEnginePage):
         path, _ = QFileDialog.getOpenFileName(parent, "Add Attachment")
         return [path] if path else []
 
+
+
+# Typed chat goes to the broker's conversation service (the same one v6 uses; custom_libs/conversation).
+# Filled from the command line in main(): --pyro_host PYRO:void@host:3180 [--conversation_host URI]
+# [--client_id NAME] [--instructions persona.json] [--user NAME] [--temperature T].
+VERBOSE = False         # --verbose / -v: progress lines ([chat], [speech]) on stdout; errors go to stderr always
+
+
+def log(message: str) -> None:
+    if VERBOSE:
+        print(message, flush=True)
+
+
+CHAT_CONFIG = {"pyro_host": "", "conversation_host": "", "client_id": "", "instructions": "",
+               "user": "user", "temperature": 0.55,
+               # speech out: --voice NAME (a Pocket-TTS voice; default the assistant's name if there is one, else
+               # alba), --no_tts (text only), --barge_in auto|on|off (as v6: talk over the voice to stop it)
+               "voice": "", "tts": True, "barge_in": "auto"}
+
+
+def extract_pdf_text(pdf_path: str, max_chars: int = 1_000_000) -> str:
+    """All the text of a PDF, page by page (as v6 reads it; the broker condenses what is too big)."""
+    import fitz
+    parts = []
+    with fitz.open(pdf_path) as doc:
+        for i, page in enumerate(doc):
+            t = page.get_text("text").strip()
+            if t:
+                parts.append(f"--- [PAGE {i + 1}] ---\n{t}")
+    return "\n\n".join(parts)[:max_chars]
+
+
+def read_text_file(path: str, max_bytes: int = 2_000_000) -> str | None:
+    """The text of a plain-text file of any name (.spec, .log, .md, code ...) or a Word .docx; None if it isn't
+    text. Longer than max_bytes: the beginning. (As v6 reads it.)"""
+    if path.lower().endswith(".docx"):
+        import docx
+        return "\n".join(p.text for p in docx.Document(path).paragraphs)
+    with open(path, "rb") as f:
+        data = f.read(max_bytes)
+    if b"\x00" in data[:8192]:
+        return None
+    text = data.decode("utf-8", "replace")
+    return None if text.count("�") > max(8, len(text) // 100) else text
+
+
+SHARE_SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".mypy_cache",
+                   ".pytest_cache", ".ruff_cache", ".cache"}
+SHARE_MAX_FILES = 100           # a folder: at most this many files go to the broker
+
+
+def folder_files(folder: str) -> tuple[list[str], bool]:
+    """The files under a folder, sorted, hidden ones and tool folders (.git, __pycache__, .venv ...) left out.
+    (files, cut) where cut is True when there were more than SHARE_MAX_FILES."""
+    out = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SHARE_SKIP_DIRS)
+        for name in sorted(files):
+            if not name.startswith("."):
+                out.append(os.path.join(root, name))
+                if len(out) > SHARE_MAX_FILES:
+                    return out[:SHARE_MAX_FILES], True
+    return out, False
+
+
+class BrokerChat(QObject):
+    """The chat's link to the broker's conversation service. Jobs run one at a time on a worker thread, in order:
+      - typed turns: prompt in, sentences stream into the chat page as the broker yields them;
+      - shared files (staged in the Filesystem tab): read and sent the way v6 does it, documents into the Context
+        Bank with a summary, images described; a folder sends every file under it;
+      - forgetting: a file taken out of staging comes out of the Context Bank too.
+    Replies are spoken through `voice` (VoiceOut) once it has loaded: each sentence shows as it begins to sound.
+    Only the model's replies are spoken; shared-file lines and errors are not."""
+
+    _begin = Signal(str, list)          # reply id, names shared
+    _heard = Signal(str, str)           # reply id, what was heard
+    _text = Signal(str, str)            # reply id, sentence
+    _line = Signal(str, str)            # reply id, a line of its own
+    _end = Signal(str, str)             # reply id, error ("" when it went fine)
+    _heard_only = Signal(str)           # a phrase that only asked the voice to stop
+
+    def __init__(self, page, assistant_name, voice=None) -> None:
+        super().__init__(page)
+        self.page = page
+        self.assistant_name = assistant_name        # callable: the name shown in the header (--name)
+        self.voice = voice                          # VoiceOut, or None: text only
+        self._conv = None
+        self._jobs = queue.Queue()
+        self._shares = 0
+        self._bank: dict[str, str] = {}             # file path -> its name in the Context Bank (worker thread only)
+        self._drop_lines = None
+        js = lambda f: (lambda i, t: self.page.runJavaScript(f"window.{f}({json.dumps(i)}, {json.dumps(t)});"))
+        self._begin.connect(js("hostBeginShare"))
+        self._heard.connect(js("hostSpeechTurn"))
+        self._text.connect(js("appendReplyText"))
+        self._line.connect(js("appendReplyLine"))
+        self._end.connect(js("endReply"))
+        self._heard_only.connect(lambda t: self.page.runJavaScript(f"window.hostHeardOnly({json.dumps(t)});"))
+        threading.Thread(target=self._worker, name="broker-chat", daemon=True).start()
+
+    # ------------------------------------------------------------------ from the GUI thread
+    def submit(self, reply_id: int, text: str) -> None:
+        """A typed turn. Typing while the voice speaks stops it (the broker learns what was spoken)."""
+        if self.voice is not None:
+            self.voice.stop()
+        self._jobs.put(("prompt", str(reply_id), text))
+
+    def heard_only(self, text: str) -> None:
+        self._heard_only.emit(text)
+
+    def speech(self, text: str, heard_by: str) -> None:
+        """A phrase heard by speech in: shown as the user's turn, answered like a typed one."""
+        self._shares += 1
+        key = f"speech{self._shares}"
+        self._heard.emit(key, text)
+        self._jobs.put(("speech", key, (text, heard_by)))
+
+    def share(self, paths: list) -> None:
+        """Paths staged in the Filesystem tab (files or folders)."""
+        for path in paths:
+            self._shares += 1
+            key = f"share{self._shares}"
+            self._begin.emit(key, [os.path.basename(path.rstrip("/")) + ("/" if os.path.isdir(path) else "")])
+            self._jobs.put(("share", key, path))
+
+    def forget(self, paths: list) -> None:
+        """Paths taken out of staging: what came from them leaves the Context Bank."""
+        if paths:
+            self._jobs.put(("forget", "", list(paths)))
+
+    # ------------------------------------------------------------------ the worker
+    def _connected(self) -> bool:
+        return bool(CHAT_CONFIG["pyro_host"] or CHAT_CONFIG["conversation_host"])
+
+    def _persona(self) -> dict:
+        """The persona file as it is now (read before every turn: it is the source of truth)."""
+        with open(CHAT_CONFIG["instructions"]) as fh:
+            d = json.load(fh)
+        d.setdefault("your_designation", self.assistant_name() or "assistant")
+        return d
+
+    def _client(self):
+        if self._conv is None:
+            from conversation.client import ConversationClient, conversation_uri
+            uri = CHAT_CONFIG["conversation_host"] or conversation_uri(CHAT_CONFIG["pyro_host"])
+            self._conv = ConversationClient(
+                uri, client_id=CHAT_CONFIG["client_id"] or f"{socket.gethostname().lower()}-dashboard",
+                persona=self._persona if CHAT_CONFIG["instructions"] else None,
+                options={"assistant_name": self.assistant_name() or "assistant", "user_name": CHAT_CONFIG["user"],
+                         "temperature": CHAT_CONFIG["temperature"]})
+            log(f"[chat] broker conversation service: {uri}")
+        return self._conv
+
+    def _worker(self) -> None:
+        while True:
+            kind, key, arg = self._jobs.get()
+            if kind == "forget":
+                self._forget(arg)
+                continue
+            if not self._connected():
+                self._end.emit(key, "No broker set. Start the dashboard with --pyro_host PYRO:void@<host>:3180.")
+                continue
+            try:
+                t0 = time.monotonic()
+                if kind in ("prompt", "speech"):
+                    text, options = arg, {"modality": "text", "temperature": CHAT_CONFIG["temperature"]}
+                    if kind == "speech":
+                        text, heard_by = arg
+                        options.update(modality="speech", heard_by=heard_by)
+                    def reply(text=text, options=options):
+                        return self._client().sentences(text, CHAT_CONFIG["user"], options)
+
+                    if self.voice is not None and self.voice.ready():
+                        _, stopped = self.voice.speak(reply, lambda s, key=key: self._text.emit(key, s))
+                        log(f"[chat] {kind} {key}: spoken in {time.monotonic() - t0:.1f} s"
+                            f"{' (interrupted)' if stopped else ''}")
+                    else:
+                        n = 0
+                        for sentence in reply():
+                            n += 1
+                            self._text.emit(key, sentence)
+                        log(f"[chat] {kind} {key}: {n} sentences in {time.monotonic() - t0:.1f} s")
+                    self._end.emit(key, "")
+                else:
+                    error = self._share_folder(key, arg) if os.path.isdir(arg) else self._share_file(key, arg)
+                    log(f"[chat] shared {arg} in {time.monotonic() - t0:.1f} s{': ' + error if error else ''}")
+                    self._end.emit(key, error)
+            except Exception as exc:        # noqa: BLE001  shown in the chat, the app keeps running
+                print(f"[chat] {kind} {key} failed: {exc!r}", file=sys.stderr, flush=True)
+                self._end.emit(key, f"The broker didn't answer: {exc}")
+
+    # ------------------------------------------------------------------ shared files (v6's _on_files_dropped)
+    def _react(self, path: str, kind: str = "") -> str:
+        """v6's on-screen line for a dropped file (documents/drop_lines.json); only shown, never sent."""
+        try:
+            if self._drop_lines is None:
+                from delores_paths import document
+                from drop_lines import DropLines
+                self._drop_lines = DropLines(document("drop_lines.json"))
+            traits = {}
+            if CHAT_CONFIG["instructions"]:
+                traits = self._persona().get("personality", {}).get("adopt", {}).get("traits", {}) or {}
+            return self._drop_lines.pick(os.path.basename(path), os.path.getsize(path), CHAT_CONFIG["user"],
+                                         float(traits.get("aggression", 0) or 0), kind)
+        except Exception as exc:            # noqa: BLE001  a missing line never stops the file
+            print(f"[chat] drop line: {exc!r}", file=sys.stderr, flush=True)
+            return ""
+
+    def _send(self, path: str, name: str, summarize: bool) -> tuple[str, dict | None]:
+        """One file to the broker. (what happened, the broker's answer): "image", "document", "big", "refused",
+        "unreadable"."""
+        from drop_lines import sniff
+        mime = mimetypes.guess_type(path)[0] or sniff(path) or ""
+        if "image" in mime:
+            from io import BytesIO
+
+            from PIL import Image
+            with Image.open(path) as im:
+                im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+                fmt = im.format if im.format in ("JPEG", "PNG", "WEBP") else "PNG"
+                if fmt == "JPEG" and im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                buf = BytesIO()
+                im.save(buf, format=fmt)
+            out = self._client().image(buf.getvalue(), "Describe the photo you see in detail.", CHAT_CONFIG["user"],
+                                       {"max_new_tokens": 512, "temperature": 0.25})
+            return "image", out
+        text = extract_pdf_text(path) if "pdf" in mime else read_text_file(path)
+        if not (text or "").strip():
+            return "unreadable", None
+        options = {"summarize": True, "max_new_tokens": 250} if summarize else {}
+        out = self._client().document(name, text, CHAT_CONFIG["user"], options)
+        if out.get("accepted") or out.get("remembered"):
+            self._bank[path] = name
+        if out.get("accepted"):
+            return "document", out
+        return ("big" if out.get("remembered") else "refused"), out
+
+    def _share_file(self, key: str, path: str) -> str:
+        """A single file, as v6 does it: a line about it at once, then what the model made of it."""
+        name = os.path.basename(path)
+        line = self._react(path)
+        if line:
+            self._line.emit(key, line)
+        what, out = self._send(path, name, summarize=True)
+        if what == "image":
+            self._line.emit(key, out["entry"]["text"])
+        elif what == "document":
+            summary = (out.get("summary_entry") or {}).get("text") or out["entry"]["text"]
+            self._line.emit(key, summary)
+        elif what == "big":
+            extra = self._react(path, "big")
+            if extra:
+                self._line.emit(key, extra)
+            self._line.emit(key, out.get("message") or f"{name} is kept in long-term memory.")
+        elif what == "unreadable":
+            extra = self._react(path, "unreadable")
+            if extra:
+                self._line.emit(key, extra)
+            return f"{name}: no readable text; send a text file, PDF, Word file or image."
+        else:
+            return out.get("message") or f"{name} was not accepted."
+        return ""
+
+    def _share_folder(self, key: str, folder: str) -> str:
+        """Every file under a folder (up to SHARE_MAX_FILES), named folder/relative/path in the Context Bank. No
+        summary per file (that would take minutes): one line of what went in, then ask about it."""
+        top = os.path.basename(folder.rstrip("/"))
+        files, cut = folder_files(folder)
+        if not files:
+            return f"{top}/ has no files to read."
+        done = {"document": 0, "image": 0, "big": 0, "refused": 0, "unreadable": 0, "failed": 0}
+        for path in files:
+            name = f"{top}/{os.path.relpath(path, folder)}"
+            try:
+                what, _ = self._send(path, name, summarize=False)
+            except Exception as exc:        # noqa: BLE001  one bad file doesn't stop the folder
+                print(f"[chat] {name}: {exc!r}", file=sys.stderr, flush=True)
+                what = "failed"
+            done[what] += 1
+        parts = [f"{done['document']} in the Context Bank"]
+        for what, words in (("image", "pictures looked at"), ("big", "too big to read at once, kept in long-term memory"),
+                            ("refused", "not accepted"), ("unreadable", "skipped, no readable text"),
+                            ("failed", "failed")):
+            if done[what]:
+                parts.append(f"{done[what]} {words}")
+        self._line.emit(key, f"{top}/: {len(files)} files read: " + "; ".join(parts) + "."
+                        + (f" Only the first {SHARE_MAX_FILES} files were sent." if cut else ""))
+        return ""
+
+    def _forget(self, paths: list) -> None:
+        """Takes the files that came from these paths (a folder: everything under it) out of the Context Bank."""
+        gone = [p for p in self._bank if any(p == q or p.startswith(q.rstrip("/") + "/") for q in paths)]
+        if not gone or not CHAT_CONFIG["pyro_host"]:
+            for p in gone:
+                self._bank.pop(p, None)
+            return
+        try:
+            import Pyro5.api
+            with Pyro5.api.Proxy(CHAT_CONFIG["pyro_host"]) as proxy:
+                for p in gone:
+                    proxy.remove_from_context_bank(self._bank.pop(p))
+            log(f"[chat] forgot {len(gone)} file(s)")
+        except Exception as exc:            # noqa: BLE001
+            print(f"[chat] forget failed: {exc!r}", file=sys.stderr, flush=True)
+
+
+def use_barge_in() -> bool:
+    """v6's rule: --barge_in on/off, or (auto) whether the default microphone and speaker are one USB device that
+    cancels its own echo (a speakerphone or headset)."""
+    if CHAT_CONFIG["barge_in"] != "auto":
+        return CHAT_CONFIG["barge_in"] == "on"
+    try:
+        import pulsectl
+        from barge_in import cancels_its_own_echo
+        with pulsectl.Pulse("dashboard-barge-in") as pulse:
+            info = pulse.server_info()
+            return cancels_its_own_echo(info.default_source_name, info.default_sink_name)
+    except Exception as exc:        # noqa: BLE001
+        print(f"[voice] barge-in: devices unknown ({exc!r})", file=sys.stderr, flush=True)
+        return False
+
+
+class VoiceOut:
+    """Speech out, as v6 does it (custom_libs/tts_server.py, speech_player.py, barge_in.py): Pocket-TTS on this
+    machine, straight to the speaker; nothing goes through the avatar head.
+      - Only the model's replies are spoken, sentence by sentence as the broker yields them.
+      - Barge-in on (an echo-cancelling speakerphone or headset): the microphone stays open; talking over the voice
+        quiets it, then stops it, and the broker learns what was spoken. "stop" / "wait" only ask for silence.
+      - Barge-in off: the microphone is deaf for the whole spoken turn and a moment after (v6 mutes it).
+      - Either way, typing a new prompt stops the voice, and a phrase that matches what was just said is dropped as
+        the voice's own echo (v6's AudioEchoFilter: 80 % alike within 10 s)."""
+
+    TAIL_S = 0.6                # the microphone stays deaf this long after the voice ends (the room's echo)
+    ECHO_S = 10.0
+    ECHO_RATIO = 0.8
+
+    def __init__(self) -> None:
+        self.player = None
+        self.barge = None
+        self.voice = ""
+        self.wants_barge = use_barge_in()       # decided now: the microphone is set up for it when turned on
+        self._turn = False
+        self._ended = 0.0
+        self._said: list[tuple[str, float]] = []
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ loading (a thread)
+    def load(self, assistant_name: str, interrupt) -> str:
+        """Loads Pocket-TTS and the voice. Returns the voice's name. `interrupt(spoken)`: the broker call that cuts
+        the latest reply to what was heard. _shell must already be imported (main thread: it sets signals)."""
+        import contextlib
+        import io
+        quiet = contextlib.nullcontext() if VERBOSE else contextlib.redirect_stdout(io.StringIO())
+        with quiet:
+            from speech_player import SpeechPlayer
+            from tts_server import TTSServer
+            tts = TTSServer()
+        name = (assistant_name or "").lower()
+        voice = CHAT_CONFIG["voice"].lower() or (name if name in tts.system_voices else "alba")
+        if voice not in tts.system_voices:
+            print(f"[voice] no voice named {voice!r}; using alba", file=sys.stderr, flush=True)
+            voice = "alba"
+        player = SpeechPlayer(tts)
+        if self.wants_barge:
+            from barge_in import BargeIn
+
+            class Barge(BargeIn):
+                def _log(self, what: str) -> None:
+                    if VERBOSE:
+                        super()._log(what)
+
+            self.barge = Barge(player, interrupt, notify=lambda t: print(f"[voice] {t}", file=sys.stderr, flush=True))
+        self._interrupt = interrupt
+        self.voice, self.player = voice, player
+        log(f"[voice] ready: {voice}, barge-in {'on' if self.barge else 'off'}")
+        return voice
+
+    def ready(self) -> bool:
+        return self.player is not None
+
+    # ------------------------------------------------------------------ speaking (the chat's worker thread)
+    def speak(self, sentences, on_sentence) -> tuple[str, bool]:
+        """v6's _say: speaks a reply; on_sentence(text) as each sentence begins to sound. Returns (what was
+        spoken, whether it was stopped). Stopped: the broker has been told what was spoken."""
+        def said(sentence: str) -> None:
+            with self._lock:
+                self._said.append((self._clean(sentence), time.monotonic()))
+            on_sentence(sentence)
+
+        self._turn = True
+        try:
+            if self.barge is not None and self.barge.enabled:
+                spoken = self.barge.speak(sentences, self.voice, said)
+                return spoken, self.player.was_stopped
+            spoken = self.player.say(sentences, self.voice, said)
+            stopped = self.player.was_stopped
+            if stopped:             # typed over: the broker keeps only what was heard
+                self._tell_broker(spoken)
+            return spoken, stopped
+        finally:
+            self._turn = False
+            self._ended = time.monotonic()
+
+    def _tell_broker(self, spoken: str) -> None:
+        """BargeIn._tell_broker: stopped so early the broker may not have the turn yet."""
+        try:
+            for _ in range(15):
+                if self._interrupt(spoken) is not None:
+                    return
+                time.sleep(0.05)
+        except Exception as exc:        # noqa: BLE001
+            print(f"[voice] the broker was not told what was spoken: {exc!r}", file=sys.stderr, flush=True)
+
+    def stop(self) -> None:
+        """Stops the voice if it is speaking (from any thread; returns at once)."""
+        if self.player is not None and self.player.speaking:
+            threading.Thread(target=self.player.stop, name="voice-stop", daemon=True).start()
+
+    # ------------------------------------------------------------------ the microphone's side
+    def mic_deaf(self) -> bool:
+        """Barge-in off: true for the whole spoken turn and TAIL_S after (v6 mutes the microphone)."""
+        if self.player is None or (self.barge is not None and self.barge.enabled):
+            return False
+        return self._turn or time.monotonic() - self._ended < self.TAIL_S
+
+    def feed(self, block) -> None:
+        """Every microphone block, for barge-in."""
+        if self.barge is not None:
+            self.barge.feed(block)
+
+    @staticmethod
+    def _clean(text: str) -> str:
+        return re.sub(r"[^\w\s']", "", text.lower()).strip()
+
+    def is_echo(self, heard: str) -> bool:
+        """v6's AudioEchoFilter.should_discard_stt: the voice heard itself."""
+        import difflib
+        heard = self._clean(heard)
+        now = time.monotonic()
+        with self._lock:
+            self._said = [(t, at) for t, at in self._said if now - at < self.ECHO_S]
+            said = [t for t, _ in self._said]
+        return any(difflib.SequenceMatcher(None, heard, t).ratio() >= self.ECHO_RATIO for t in said)
+
+    def heard(self, text: str) -> bool:
+        """A phrase was heard (barge-in: whoever spoke was real; stops the voice). True when it only asked for
+        silence and there is nothing to answer."""
+        return self.barge is not None and self.barge.enabled and self.barge.heard(text)
+
+
+SPEECH_MODEL = "tiny.en"            # whisper model for speech in (pywhispercpp), as v6
+
+
+class SpeechIn(QObject):
+    """Speech in, as v6 does it: the local microphone, phrases cut at pauses, whisper tiny.en, each phrase sent to
+    the broker as a spoken turn. Off until the chat's mic button turns it on; on until it is clicked again.
+    "pause listening" turns it off too. A phrase still being spoken when it is turned off is transcribed."""
+
+    _heard = Signal(str)
+    _failed = Signal(str)
+    _ready = Signal()
+
+    def __init__(self, page, chat) -> None:
+        super().__init__(page)
+        self.page, self.chat = page, chat
+        self._listener = None
+        self._lock = threading.Lock()
+        self._heard.connect(self._on_heard)
+        self._failed.connect(self._on_failed)
+        self._ready.connect(lambda: self._mic(True, "Listening..."))
+
+    def _mic(self, on: bool, status: str = "") -> None:
+        self.page.runJavaScript(f"window.setMicState({json.dumps(on)}, {json.dumps(status)});")
+
+    def set_on(self, on: bool) -> None:
+        if on:
+            # speech2textListener is imported here, on the GUI thread: its _shell import sets signal handlers,
+            # which only the main thread may do. A moment the first time (torch, whisper); the button already shows
+            # "Starting mic...".
+            QTimer.singleShot(30, self._import_then_start)
+        else:
+            self._stop()
+
+    def _import_then_start(self) -> None:
+        try:
+            _speech_module()
+        except Exception as exc:            # noqa: BLE001
+            print(f"[speech] could not load speech2textListener: {exc!r}", file=sys.stderr, flush=True)
+            self._mic(False, "Mic unavailable")
+            return
+        threading.Thread(target=self._start, name="speech-in-start", daemon=True).start()
+
+    def _start(self) -> None:
+        with self._lock:
+            if self._listener is not None:
+                return
+            try:
+                self._listener = _make_listener(self)       # loads the model: a moment the first time
+                self._listener.start()
+            except Exception as exc:        # noqa: BLE001  no mic, no model: the button goes back off
+                self._listener = None
+                print(f"[speech] could not start: {exc!r}", file=sys.stderr, flush=True)
+                self._failed.emit("Mic unavailable")
+                return
+        log(f"[speech] listening (whisper {SPEECH_MODEL})")
+        self._ready.emit()
+
+    def _stop(self) -> None:
+        with self._lock:
+            listener, self._listener = self._listener, None
+        if listener is not None:
+            threading.Thread(target=listener.finish, name="speech-in-stop", daemon=True).start()
+            log("[speech] off")
+
+    # called from the listener's threads
+    def process(self, user_input: str, audio_data=None) -> None:
+        text = (user_input or "").strip()
+        if text:
+            self._heard.emit(text)
+
+    def failed(self, message: str) -> None:
+        with self._lock:
+            self._listener = None
+        self._failed.emit(message)
+
+    # GUI thread
+    def _on_failed(self, message: str) -> None:
+        self._mic(False, message)
+
+    def _on_heard(self, text: str) -> None:
+        log(f"[speech] heard: {text}")
+        voice = self.chat.voice
+        if voice is not None:
+            if voice.is_echo(text):         # the voice heard itself
+                log(f"[speech] echo ignored: {text}")
+                return
+            if voice.heard(text):           # barge-in: "stop", "wait" while it spoke; nothing to answer
+                self.chat.heard_only(text)
+                return
+        words = re.sub(r"[^\w\s]", "", text).lower().split()
+        if words[-2:] == ["pause", "listening"] or " ".join(words) == "pause listening":
+            self._stop()
+            self._mic(False, "Paused")
+            return
+        self.chat.speech(text, f"whisper-{SPEECH_MODEL}")
+
+
+_SPEECH_MODULE = None
+
+
+def import_keeping_signals(name: str):
+    """Imports a module on the main thread, keeping the dashboard's SIGINT / SIGTERM / SIGQUIT handlers: _shell
+    (which speech2textListener and tts_server import) replaces them with an exit, and only the main thread may set
+    them. Once _shell is in, those modules can be imported from any thread."""
+    import importlib
+    import signal
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT)}
+    try:
+        return importlib.import_module(name)
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
+def _speech_module():
+    """speech2textListener, imported once on the main thread (see import_keeping_signals)."""
+    global _SPEECH_MODULE
+    if _SPEECH_MODULE is None:
+        speech2textListener = import_keeping_signals("speech2textListener")
+        speech2textListener._debug_ = VERBOSE        # its "processing <phrase>" line
+        _SPEECH_MODULE = speech2textListener
+    return _SPEECH_MODULE
+
+
+def _make_listener(owner: SpeechIn):
+    """v6's SentenceIsolatedTranscriber (custom_libs/speech2textListener.py) with a run loop that stops cleanly
+    and keeps the last phrase when it is turned off. Imported on first use: it pulls in torch and whisper."""
+    import sounddevice as sd
+    SentenceIsolatedTranscriber = _speech_module().SentenceIsolatedTranscriber
+
+    voice = owner.chat.voice
+
+    class Listener(SentenceIsolatedTranscriber):
+        def _audio_callback(self, indata, frames, time_info, status):
+            # barge-in off: deaf while the voice speaks (v6 mutes the microphone); on: every block to barge-in
+            if voice is not None and voice.mic_deaf():
+                indata = indata * 0.0
+            super()._audio_callback(indata, frames, time_info, status)
+
+        def run(self) -> None:
+            self.is_running.set()
+            self.worker_thread = threading.Thread(target=self._transcription_worker, daemon=True)
+            self.worker_thread.start()
+            try:
+                with sd.InputStream(samplerate=self.sample_rate, channels=self.channels, dtype="float32",
+                                    blocksize=self.block_size, callback=self._audio_callback):
+                    while self.is_running.is_set():
+                        time.sleep(0.1)
+            except Exception as exc:        # noqa: BLE001  the device went away
+                print(f"[speech] microphone: {exc!r}", file=sys.stderr, flush=True)
+                self.is_running.clear()
+                owner.failed("Mic unavailable")
+
+        def finish(self) -> None:
+            """Off: stop listening, then transcribe what was being said."""
+            self.stop()
+            self.join(timeout=2.0)
+            self._process_isolated_phrase()
+
+    # v6: with barge-in the microphone is open all the time and hears you over the voice in pieces, so a lower
+    # threshold and every block to the detector.
+    barge = {"silence_threshold": 0.008, "on_block": voice.feed} if voice is not None and voice.wants_barge else {}
+    return Listener(model_name=SPEECH_MODEL, endpoint=owner, silence_duration_sec=1.2, preroll_sec=0.6, **barge)
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico"}
@@ -1086,6 +1815,8 @@ class DropStagingTree(QTreeWidget):
     """FileZilla-style expandable tree staging area with per-row remove buttons."""
 
     itemsChanged = Signal(int)
+    pathsAdded = Signal(list)           # a file or folder was staged: it goes to the model
+    pathsRemoved = Signal(list)         # taken out of staging: the model lets go of it
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1207,6 +1938,7 @@ class DropStagingTree(QTreeWidget):
         self.setItemWidget(item, 2, btn)
 
     def _remove_item(self, item: QTreeWidgetItem) -> None:
+        path = item.data(0, ITEM_PATH_ROLE)
         parent = item.parent()
         if parent is not None:
             parent.removeChild(item)
@@ -1215,6 +1947,8 @@ class DropStagingTree(QTreeWidget):
             if idx >= 0:
                 self.takeTopLevelItem(idx)
         self.itemsChanged.emit(self.topLevelItemCount())
+        if path:
+            self.pathsRemoved.emit([path])
 
     def _make_entry_item(self, path: str, parent: QTreeWidgetItem | None = None) -> QTreeWidgetItem:
         info = QFileInfo(path)
@@ -1279,10 +2013,14 @@ class DropStagingTree(QTreeWidget):
             self._populate_folder_children(item)
             item.setExpanded(True)
         self.itemsChanged.emit(self.topLevelItemCount())
+        self.pathsAdded.emit([norm])
 
     def clear_all(self) -> None:
+        paths = [self.topLevelItem(i).data(0, ITEM_PATH_ROLE) for i in range(self.topLevelItemCount())]
         self.clear()
         self.itemsChanged.emit(0)
+        if paths:
+            self.pathsRemoved.emit(paths)
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
@@ -3110,6 +3848,169 @@ class ContainerTransformOverlay(QWidget):
 
         p.end()
 
+class LoadIndicator:
+    """Start-up spinner and progress bar, drawn in the left of the top black IMAX bar while the dashboard loads:
+    the chat page, the avatar GLB (read on a background thread), the renderer (Vulkan, after the GLB) and the
+    broker (reachable or not). Stages run side by side; the bar creeps within a running stage and jumps when it
+    ends. When all are done it says "Ready" and fades out; a stage that failed is named in amber a little longer."""
+
+    STAGES = (("page", "Loading chat", 0.10), ("model", "Reading avatar", 0.35),
+              ("gpu", "Starting renderer", 0.15), ("broker", "Reaching broker", 0.10),
+              ("voice", "Loading voice", 0.30))
+    HOLD_S, HOLD_FAILED_S, FADE_S = 1.1, 5.0, 0.7
+
+    def __init__(self) -> None:
+        now = time.monotonic()
+        self.state = {k: None for k, _, _ in self.STAGES}      # None: running, True: done, False: failed
+        self.start = {k: now for k, _, _ in self.STAGES}
+        self.start["gpu"] = None                                # starts when the GLB is read
+        self.notes = []
+        self.shown = 0.0
+        self.alpha = 1.0
+        self.finished_at = None
+        self._last = now
+
+    def done(self, key: str, ok: bool = True, note: str = "") -> None:
+        if self.state.get(key, 0) is None:
+            self.state[key] = bool(ok)
+            if not ok and note:
+                self.notes.append(note)
+            if key == "model":
+                if ok:
+                    self.start["gpu"] = time.monotonic()
+                else:
+                    self.state["gpu"] = False
+
+    def _target(self, now: float) -> float:
+        total = 0.0
+        for key, _, weight in self.STAGES:
+            if self.state[key] is not None:
+                total += weight
+            elif self.start[key] is not None:
+                total += weight * 0.9 * (1.0 - math.exp(-(now - self.start[key]) / 1.6))
+        return total
+
+    def label(self) -> str:
+        if self.finished_at is not None or all(v is not None for v in self.state.values()):
+            return "; ".join(self.notes) if self.notes else "Ready"
+        for key, text, _ in self.STAGES:
+            if self.state[key] is None and self.start[key] is not None:
+                return text
+        return "Loading"
+
+    def tick(self, now: float) -> bool:
+        """Advances the bar and the fade; False once it has faded out."""
+        dt, self._last = min(0.1, now - self._last), now
+        self.shown += (self._target(now) - self.shown) * min(1.0, dt * 7.0)
+        if self.finished_at is None and all(v is not None for v in self.state.values()) and self.shown > 0.985:
+            self.finished_at, self.shown = now, 1.0
+        if self.finished_at is not None:
+            hold = self.HOLD_FAILED_S if self.notes else self.HOLD_S
+            self.alpha = max(0.0, 1.0 - max(0.0, now - self.finished_at - hold) / self.FADE_S)
+        return self.alpha > 0.0
+
+    def rect(self, bar_y: int, bar_h: int, scale: float) -> QRect:
+        return QRect(0, bar_y, round(330 * scale), bar_h)
+
+    def paint(self, p: QPainter, bar_y: int, bar_h: int, scale: float, now: float) -> None:
+        if self.alpha <= 0.0 or bar_h < 12:
+            return
+        p.save()
+        p.setOpacity(self.alpha)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cy = bar_y + bar_h / 2.0
+        d = max(12.0, min(22.0 * scale, bar_h * 0.46))
+        x0 = 18.0 * scale
+        ring = QRectF(x0, cy - d / 2.0, d, d)
+        width = max(2.0, d * 0.13)
+        failed = bool(self.notes)
+        head = QColor(255, 200, 90) if failed else QColor(138, 180, 248)
+        tail = QColor(255, 140, 60) if failed else QColor(161, 66, 244)
+
+        # spinner: a faint track, and a comet arc (violet tail to blue head) that spins and breathes
+        p.setPen(QPen(QColor(255, 255, 255, 26), width))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(ring)
+        if self.finished_at is None:
+            start = -(now * 360.0 * 1.15) % 360.0
+            span = 70.0 + 200.0 * (0.5 + 0.5 * math.sin(now * 2.4))
+            grad = QConicalGradient(ring.center(), start)
+            t_end = span / 360.0
+            c0 = QColor(tail)
+            c0.setAlpha(0)
+            c1 = QColor(tail)
+            c1.setAlpha(210)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(t_end * 0.55, c1)
+            grad.setColorAt(t_end, head)
+            grad.setColorAt(min(1.0, t_end + 0.002), QColor(0, 0, 0, 0))
+            glow = QColor(head)
+            glow.setAlpha(40)
+            p.setPen(QPen(glow, width * 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(ring, int(start * 16), int(span * 16))
+            p.setPen(QPen(QBrush(grad), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(ring, int(start * 16), int(span * 16))
+        else:
+            done = QColor(255, 190, 80) if failed else QColor(129, 201, 149)
+            p.setPen(QPen(done, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawEllipse(ring)
+            c = ring.center()
+            k = d * 0.22
+            if failed:
+                p.drawLine(QPointF(c.x(), c.y() - k * 1.1), QPointF(c.x(), c.y() + k * 0.3))
+                p.drawPoint(QPointF(c.x(), c.y() + k * 1.1))
+            else:
+                path = QPainterPath(QPointF(c.x() - k, c.y()))
+                path.lineTo(QPointF(c.x() - k * 0.25, c.y() + k * 0.8))
+                path.lineTo(QPointF(c.x() + k * 1.1, c.y() - k * 0.75))
+                p.drawPath(path)
+
+        # label and percentage above a thin bar with a moving sheen
+        tx = x0 + d + 12.0 * scale
+        bar_w = 190.0 * scale
+        font = QFont("Noto Sans")
+        font.setPixelSize(max(9, round(11 * scale)))
+        font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 104)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        line_h = fm.height()
+        bar_h_px = max(2.0, 3.0 * scale)
+        gap = 5.0 * scale
+        top = cy - (line_h + gap + bar_h_px) / 2.0
+        p.setPen(QColor(255, 214, 140) if failed and self.finished_at is not None else QColor(226, 230, 238))
+        label = self.label() + ("" if self.finished_at is not None else "…")
+        p.drawText(QRectF(tx, top, bar_w - 40 * scale, line_h),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), label)
+        p.setPen(QColor(154, 160, 166))
+        p.drawText(QRectF(tx, top, bar_w, line_h), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                   f"{round(self.shown * 100)}%")
+        by = top + line_h + gap
+        track = QRectF(tx, by, bar_w, bar_h_px)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 30))
+        p.drawRoundedRect(track, bar_h_px / 2, bar_h_px / 2)
+        fill = QRectF(tx, by, max(bar_h_px, bar_w * self.shown), bar_h_px)
+        lg = QLinearGradient(track.topLeft(), track.topRight())
+        lg.setColorAt(0.0, tail)
+        lg.setColorAt(0.6, head)
+        lg.setColorAt(1.0, QColor(178, 235, 242) if not failed else QColor(255, 230, 170))
+        p.setBrush(QBrush(lg))
+        p.drawRoundedRect(fill, bar_h_px / 2, bar_h_px / 2)
+        if self.finished_at is None:
+            sw = 46.0 * scale
+            sx = tx - sw + ((now * 0.9) % 1.0) * (fill.width() + sw)
+            sheen = QLinearGradient(QPointF(sx, by), QPointF(sx + sw, by))
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 0))
+            sheen.setColorAt(0.5, QColor(255, 255, 255, 150))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.save()
+            p.setClipRect(fill)
+            p.setBrush(QBrush(sheen))
+            p.drawRoundedRect(fill, bar_h_px / 2, bar_h_px / 2)
+            p.restore()
+        p.restore()
+
+
 class OverlayWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -3157,10 +4058,17 @@ class OverlayWindow(QWidget):
         )
         self.chat_view.renderProcessTerminated.connect(self._on_chat_renderer_terminated)
         self.chat_view.setHtml(CHAT_HTML, QUrl("https://localhost/"))
+        self.voice_out = VoiceOut() if CHAT_CONFIG["tts"] else None
+        self.chat = BrokerChat(self.chat_page, lambda: self.assistant_name, self.voice_out)
+        self.chat_page.promptSubmitted.connect(self.chat.submit)
+        self.speech_in = SpeechIn(self.chat_page, self.chat)
+        self.chat_page.micToggled.connect(self.speech_in.set_on)
 
         # Split Filesystem + Drag-and-Drop panel for the Filesystem tab
         self.fs_panel = FilesystemPanel(self.center_stage)
         self.fs_panel.hide()
+        self.fs_panel.drop_tree.pathsAdded.connect(self.chat.share)
+        self.fs_panel.drop_tree.pathsRemoved.connect(self.chat.forget)
 
         # Instruction Sets panel for the Instruction Sets tab
         self.instructions_panel = InstructionSetsPanel(self.center_stage)
@@ -3226,10 +4134,18 @@ class OverlayWindow(QWidget):
         self._zoom_hover = None        # "in" / "out" while the pointer is over a zoom button
         self._zoom_pressed = None
         self.animator = None
+        self._face_speech = None       # facekit: {"id", "t0"} of the utterance playing
         try:
             from meshy_animation import MeshyAnimator
-            from vulkan_meshy_renderer import MeshyModelRenderer
-            self.meshy = MeshyModelRenderer(MESHY_MODEL_PATH)
+            if USE_FACEKIT:
+                import facekit
+                from facekit import Face
+                self.meshy = Face(MESHY_MODEL_PATH)        # same render()/zoom/failed/_ready/close() as below
+                self.meshy.listeners.append(self._on_face_event)
+                print(f"[meshy] facekit Face from {os.path.dirname(facekit.__file__)}", flush=True)
+            else:
+                from vulkan_meshy_renderer import MeshyModelRenderer
+                self.meshy = MeshyModelRenderer(MESHY_MODEL_PATH)
             self.animator = MeshyAnimator()
         except Exception as exc:
             print(f"[meshy] ERROR: renderer unavailable: {exc!r}", file=sys.stderr, flush=True)
@@ -3238,6 +4154,75 @@ class OverlayWindow(QWidget):
         self._meshy_timer.setInterval(MESHY_FRAME_MS)
         self._meshy_timer.timeout.connect(self._tick_meshy)
         self._meshy_timer.start()
+
+        # Start-up spinner + progress bar in the top black bar (see LoadIndicator)
+        self._loader = LoadIndicator()
+        self.chat_view.loadFinished.connect(lambda ok: self._loader.done("page", ok, "Chat page failed"))
+        if self.meshy is None:
+            self._loader.done("model", False, "Avatar unavailable")
+        if not CHAT_CONFIG["pyro_host"]:
+            self._loader.done("broker", True)
+        else:
+            threading.Thread(target=self._probe_broker, name="broker-probe", daemon=True).start()
+        if self.voice_out is None:
+            self._loader.done("voice", True)
+        else:
+            QTimer.singleShot(0, self._load_voice_out)
+        self._loader_timer = QTimer(self)
+        self._loader_timer.setInterval(16)
+        self._loader_timer.timeout.connect(self._tick_loader)
+        self._loader_timer.start()
+
+    def _probe_broker(self) -> None:
+        """Start-up: is the broker there? (Only tells the load indicator; the chat connects on its own.)"""
+        try:
+            import Pyro5.api
+            with Pyro5.api.Proxy(CHAT_CONFIG["pyro_host"]) as proxy:
+                proxy._pyroTimeout = 6
+                proxy._pyroBind()
+            self._loader.done("broker", True)
+        except Exception as exc:            # noqa: BLE001
+            print(f"[chat] broker not reachable at start-up: {exc!r}", file=sys.stderr, flush=True)
+            self._loader.done("broker", False, "Broker unreachable")
+
+    def _load_voice_out(self) -> None:
+        """Speech out: _shell here on the main thread (it sets signal handlers), then Pocket-TTS on a thread."""
+        try:
+            import_keeping_signals("_shell")
+        except Exception as exc:            # noqa: BLE001
+            print(f"[voice] unavailable: {exc!r}", file=sys.stderr, flush=True)
+            self._loader.done("voice", False, "Voice unavailable")
+            return
+        name = self.assistant_name
+
+        def load() -> None:
+            try:
+                self.voice_out.load(name, lambda spoken: self.chat._client().interrupt(spoken))
+                self._loader.done("voice", True)
+            except Exception as exc:        # noqa: BLE001  text only, as before
+                print(f"[voice] unavailable, replies are text only: {exc!r}", file=sys.stderr, flush=True)
+                self._loader.done("voice", False, "Voice unavailable")
+
+        threading.Thread(target=load, name="voice-load", daemon=True).start()
+
+    def _tick_loader(self) -> None:
+        ld = self._loader
+        m = self.meshy
+        if m is not None:
+            r = getattr(m, "r", m)                 # facekit Face keeps its renderer in .r
+            if m.failed:
+                ld.done("model", False, "Avatar unavailable")
+                ld.done("gpu", False, "Renderer failed")
+            elif getattr(r, "_model", None) is not None or m._ready:
+                ld.done("model", True)
+            if m._ready:
+                ld.done("gpu", True)
+        bar_h, _, _ = self._imax_band()
+        area = ld.rect(TITLEBAR_HEIGHT, bar_h, self._mid_scale())
+        if not ld.tick(time.monotonic()):
+            self._loader_timer.stop()
+            self._loader = None
+        self.update(area)
 
     def _model_column_rect(self) -> QRect:
         """Column 3: right of the center separator, full height of the 7/8 band."""
@@ -3270,6 +4255,14 @@ class OverlayWindow(QWidget):
         cap = self._caption_rect()
         return QRect(col.x(), col.y(), col.width(), max(0, cap.y() - col.y() - 4))
 
+    def _voice(self):
+        """The playing voice's clock (.elapsed in seconds), or None: the animator's player, or with facekit
+        the Face's utterance."""
+        if USE_FACEKIT:
+            utt = getattr(self.meshy, "_utt", None)
+            return utt if utt is not None and self._face_speech is not None else None
+        return self.animator.voice if self.animator is not None else None
+
     def _draw_captions(self, p: QPainter) -> None:
         """Closed-caption style: one phrase at a time, words revealed as they are heard.
 
@@ -3279,7 +4272,7 @@ class OverlayWindow(QWidget):
         caps, rect = self._captions, self._caption_rect()
         if caps is None or not caps.words or rect.width() <= 0:
             return
-        voice = self.animator.voice if self.animator is not None else None
+        voice = self._voice()
         idx = caps.index_at(voice.elapsed) if voice is not None else len(caps.words) - 1
         if idx < 0:
             return
@@ -3458,6 +4451,10 @@ class OverlayWindow(QWidget):
         if self._last_voice is None:
             print("[voice] replay: nothing has been spoken yet", file=sys.stderr, flush=True)
             return
+        if USE_FACEKIT:
+            descriptor, audio = self._last_voice
+            self.speak_descriptor(descriptor, audio, chat=False)
+            return
         source, sample_rate, channels, sample_width, captions = self._last_voice
         self.speak(source, sample_rate, channels, sample_width, captions=captions, chat=False)
 
@@ -3544,7 +4541,7 @@ class OverlayWindow(QWidget):
                 print(f"[voice] transcribed in {job.seconds:.1f} s: {len(job.captions.words)} words", flush=True)
             self._start_voice(*pending, job.captions)
         if self._captions is not None:
-            voice = self.animator.voice
+            voice = self._voice()
             idx = self._captions.index_at(voice.elapsed) if voice is not None else -2
             if voice is None and self._caption_clear_at is None:
                 self._caption_clear_at = __import__("time").monotonic() + CAPTION_HOLD_S
@@ -3582,6 +4579,16 @@ class OverlayWindow(QWidget):
         if self.animator is None:
             print("[voice] ERROR: no model animator", file=sys.stderr, flush=True)
             return False
+        if USE_FACEKIT:
+            descriptor = {}
+            if text:
+                descriptor["text"] = text
+            if captions is not None and captions.words:          # replay: the words are already timed
+                descriptor["words"] = [[a, b, w] for a, b, w in captions.words]
+            if isinstance(source, (bytes, bytearray, memoryview)) and bytes(source[:4]) != b"RIFF":
+                descriptor["audio"] = {"format": "pcm", "sample_rate": sample_rate, "channels": channels,
+                                       "sample_width": sample_width}
+            return self.speak_descriptor(descriptor, source, chat=chat)
         from meshy_animation import CaptionJob, Captions, VoiceClip
         try:
             clip = VoiceClip.from_source(source, sample_rate, channels, sample_width)
@@ -3604,6 +4611,55 @@ class OverlayWindow(QWidget):
             captions = Captions.from_text(text, clip)           # no Whisper: time words by loudness
         self._start_voice(*voice_args, captions)
         return True
+
+    def speak_descriptor(self, descriptor=None, audio=None, chat: bool = True) -> bool:
+        """facekit only: speak with a speech descriptor (dict, JSON string or .json path; see
+        facekit/speech.py) and audio as a path or bytes. Captions and the chat words come from the
+        descriptor's or Whisper's word times. Returns False if it could not start."""
+        if not USE_FACEKIT or self.meshy is None:
+            print("[voice] ERROR: speak_descriptor needs --facekit", file=sys.stderr, flush=True)
+            return False
+        self._voice_to_chat = chat
+        try:
+            uid = self.meshy.speak(descriptor, audio)
+        except Exception as exc:
+            print(f"[voice] ERROR: cannot speak: {exc!r}", file=sys.stderr, flush=True)
+            return False
+        self._last_voice = (descriptor, audio)
+        print(f"[voice] utterance {uid} queued (facekit)", flush=True)
+        return True
+
+    def _on_face_event(self, ev: dict) -> None:
+        """facekit speech events (Qt thread, from Face.render): captions, the chat stream, the done log."""
+        from meshy_animation import Captions
+        kind = ev["type"]
+        if kind == "speech_start":
+            words = [(w["start"], w["end"], w["word"]) for w in ev.get("words", [])]
+            captions = Captions(words, ev.get("source") or "facekit") if words else None
+            self._captions, self._caption_clear_at, self._caption_idx = captions, None, None
+            self._face_speech = {"id": ev["id"], "t0": time.monotonic()}
+            self._end_chat_reply()
+            if captions is not None and captions.words and getattr(self, "_voice_to_chat", True):
+                self._chat_reply_seq += 1
+                self._chat_reply = {"id": self._chat_reply_seq, "words": [w for _, _, w in captions.words], "sent": 0}
+                self.chat_page.runJavaScript(f"window.beginSpokenReply({self._chat_reply_seq});")
+            if captions is not None:
+                print(f"[voice] captions ({captions.source}): {captions.text}", flush=True)
+            print(f"[voice] speaking (facekit {ev['id']}): {ev['duration']:.2f} s, timing from {ev.get('source')}, "
+                  f"audio={'on' if ev.get('audio') else 'off'}", flush=True)
+        elif kind == "speech_end":
+            if self._face_speech is None or self._face_speech["id"] != ev["id"]:
+                return                                       # a queued utterance that never started
+            wall = time.monotonic() - self._face_speech["t0"]
+            self._face_speech = None
+            self._end_chat_reply()
+            closed = ev.get("mbp_closed") or []
+            print(f"[voice] done (facekit {ev['id']}, {ev['reason']}): played {ev.get('played', 0):.2f} s in "
+                  f"{wall:.2f} s; MBP closed frames {closed}", flush=True)
+            if getattr(self, "exit_after_speech", False):
+                QTimer.singleShot(int(IDLE_CHECK_S * 1000), self.close)
+        elif kind == "error":
+            print(f"[voice] ERROR (facekit {ev.get('id')}): {ev.get('message')}", file=sys.stderr, flush=True)
 
     def _start_voice(self, source, sample_rate, channels, sample_width, clip, captions) -> None:
         from meshy_animation import VoicePlayer
@@ -3779,6 +4835,8 @@ class OverlayWindow(QWidget):
         self._meshy_timer.stop()
         if self.meshy is not None:
             self.meshy.close()
+        if self.voice_out is not None and self.voice_out.player is not None:
+            self.voice_out.player.stop()
         super().closeEvent(event)
 
     def _on_chat_renderer_terminated(self, status, exit_code: int) -> None:
@@ -4415,6 +5473,8 @@ class OverlayWindow(QWidget):
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.fillRect(0, mid_y, w, 1, IMAX_EDGE_COLOR)
         p.fillRect(0, mid_y + mid_h - 1, w, 1, IMAX_EDGE_COLOR)
+        if getattr(self, "_loader", None) is not None:
+            self._loader.paint(p, TITLEBAR_HEIGHT, bar_h, s, time.monotonic())
 
         # 4c. Model controls (Zoom + / -, Wireframe toggle, Replay button) inside the bottom black bar, right-aligned
         if self.meshy is not None and not self.meshy.failed:
@@ -4510,9 +5570,32 @@ def main() -> None:
     app.setApplicationName(TITLE)
     app.setDesktopFileName(APP_ID)
 
-    global MESHY_MODEL_PATH
+    global MESHY_MODEL_PATH, USE_FACEKIT, VERBOSE
+    USE_FACEKIT = USE_FACEKIT or "--facekit" in sys.argv[1:]
+    if "--cpu" in sys.argv[1:]:                     # render on the CPU (Mesa lavapipe), anti-aliasing off
+        try:
+            import vulkan_meshy_renderer
+            from facekit.renderer import use_cpu
+            print(f"[meshy] rendering on the CPU: {use_cpu()}, anti-aliasing off", flush=True)
+            vulkan_meshy_renderer.MSAA_SAMPLES = 1      # use_cpu() sets facekit's own copy; this is the old path's
+        except Exception as exc:
+            print(f"[meshy] ERROR: --cpu: {exc!r}", file=sys.stderr, flush=True)
     if "--model" in sys.argv[1:] and sys.argv.index("--model") + 1 < len(sys.argv):
         MESHY_MODEL_PATH = sys.argv[sys.argv.index("--model") + 1]      # e.g. the human head avatar_core.glb
+    argv = sys.argv[1:]
+    VERBOSE = "--verbose" in argv or "-v" in argv
+    for key, flags in (("pyro_host", ("--pyro_host", "-u")), ("conversation_host", ("--conversation_host",)),
+                       ("client_id", ("--client_id",)), ("instructions", ("--instructions", "-i")),
+                       ("user", ("--user",)), ("temperature", ("--temperature",))):
+        for f in flags:
+            if f in argv and argv.index(f) + 1 < len(argv):
+                v = argv[argv.index(f) + 1]
+                CHAT_CONFIG[key] = float(v) if key == "temperature" else v
+    if "--voice" in argv and argv.index("--voice") + 1 < len(argv):
+        CHAT_CONFIG["voice"] = argv[argv.index("--voice") + 1]
+    if "--barge_in" in argv and argv.index("--barge_in") + 1 < len(argv):
+        CHAT_CONFIG["barge_in"] = argv[argv.index("--barge_in") + 1]
+    CHAT_CONFIG["tts"] = "--no_tts" not in argv
     win = OverlayWindow()
     win.showMaximized()
 
@@ -4531,10 +5614,16 @@ def main() -> None:
     if "--wireframe" in args:                       # start with the switch on (cross-dissolves in)
         QTimer.singleShot(1500, lambda: win._set_wireframe(True))
     text = args[args.index("--text") + 1] if "--text" in args else None
-    if voice is not None:
+    # --descriptor <json or .json path> (with --facekit): speak with a speech descriptor; the audio, if any,
+    # comes from --speak / --speak-bytes.
+    descriptor = args[args.index("--descriptor") + 1] if "--descriptor" in args else None
+    if voice is not None or descriptor is not None:
         def start_voice():
             if win.meshy_ready:
-                win.speak(voice, text=text)
+                if descriptor is not None:
+                    win.speak_descriptor(descriptor, voice)
+                else:
+                    win.speak(voice, text=text)
             elif win.meshy is not None and not win.meshy.failed:
                 QTimer.singleShot(200, start_voice)
         QTimer.singleShot(500, start_voice)
