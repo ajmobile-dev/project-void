@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# Project Delores — Option 2 (TensorRT 11.2+ / Blackwell Native 5D GridSample)
+# Project Void — Option 2 (TensorRT 11.2+ / Blackwell Native 5D GridSample)
 # Runs ON THE EC2 INSTANCE (g7e.2xlarge / RTX PRO 6000 Blackwell / CUDA 13.4)
 #
 # Key TensorRT 11.5 upgrades:
@@ -589,4 +589,4 @@ fi
 
 echo ""
 echo "=== TensorRT 11.5 Blackwell Setup Complete ==="
-echo "Next: restart run_g7_gemma.py on EC2 and test v5_delores_ui.py!"
+echo "Next: restart run_g7_gemma.py on EC2 and test the Void dashboard!"

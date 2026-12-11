@@ -45,9 +45,9 @@ REPO_DOCS = pathlib.Path(__file__).resolve().parents[2] / "documents"
 
 
 def documents_dir() -> pathlib.Path:
-    """The documents directory: $DELORES_DOCUMENTS_DIR (as custom_libs/delores_paths.py uses), else
+    """The documents directory: $VOID_DOCUMENTS_DIR (as custom_libs/void_paths.py uses), else
     /python/documents, else <repo>/documents (ai-development kept the files in the repo; ai-python does not)."""
-    env = os.environ.get("DELORES_DOCUMENTS_DIR")
+    env = os.environ.get("VOID_DOCUMENTS_DIR")
     for candidate in ([pathlib.Path(env)] if env else []) + [pathlib.Path("/python/documents"), REPO_DOCS]:
         if candidate.is_dir():
             return candidate

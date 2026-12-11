@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# Project Delores — Unified 1-Shot Setup Script for AWS g7e.2xlarge (Fedora 45)
+# Project Void — Unified 1-Shot Setup Script for AWS g7e.2xlarge (Fedora 45)
 # Strict merge of:
 #   1. setup-g7e.2xlarge.sh       (PyTorch cu134 + llama-cpp-python + XTTS-v2 + Pyro5)
 #   2. setup_ditto_trt_ec2_trt11.sh (+ Ditto deps & TensorRT 11.5 native 5D GridSample)
@@ -129,7 +129,7 @@ if [[ -z "${TORCH_IDX}" ]]; then
     exit 1
 fi
 
-CONSTRAINTS_FILE="/tmp/delores_g7e_constraints.txt"
+CONSTRAINTS_FILE="/tmp/void_g7e_constraints.txt"
 "${VENV_PY}" - <<'PYEOF' > "${CONSTRAINTS_FILE}"
 import torch, torchvision, torchaudio
 print(f"torch=={torch.__version__}")

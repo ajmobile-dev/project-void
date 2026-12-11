@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Webcam & Microphone Streamers for Project DELORES.
+"""Webcam & Microphone Streamers for Project VOID.
 
 Provides:
 - stream(): Yields raw JPEG bytes for UI/display.

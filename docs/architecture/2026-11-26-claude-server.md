@@ -47,7 +47,7 @@
 ```mermaid
 flowchart LR
     subgraph Clients
-        V6["v6_delores_ui.py"]
+        V6["v6_void_ui"]
         DASH["dashboard / kiosk / Nexus 7"]
     end
     subgraph Broker["Broker host (no GPU)"]

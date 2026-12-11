@@ -1,4 +1,4 @@
-from delores_paths import document
+from void_paths import document
 import json
 import sys
 import time

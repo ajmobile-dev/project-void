@@ -5,7 +5,7 @@ live viewer windows. Consolidates custom_libs/cctv_cams.py, _amcrest_cams.py,
 rtsp_services.py, rtsp_utils.py and the bin scripts stream.rtsp, rtsp.view,
 stream_webcam, video_stream, video_stream_headless, gst_fedora_devices.py,
 c922_secure_record.py and image_capture. webcam_discovery.py,
-_webcam_utils*.py and webcam_server stay in place for the Delores UI.
+_webcam_utils*.py and webcam_server stay in place for the Void UI.
 
 Security: bin/stream.rtsp had the NVR's admin password in the source (Jira
 DEL-12). Camera URLs now come only from the environment:

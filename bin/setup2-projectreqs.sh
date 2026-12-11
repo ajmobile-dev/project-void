@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Delores setup, part 2 of 2: project requirements. Run as root after part 1
+# Void setup, part 2 of 2: project requirements. Run as root after part 1
 # (setup1-sysreqs.sh) and a reboot.
 #
 #   - NVIDIA driver: RPM Fusion akmod-nvidia, open kernel modules by default
@@ -10,7 +10,7 @@
 #     nvcc set up to accept Fedora's GCC 16
 #   - Python 3.12 venv in /python/.venv with gemma4_server.py's packages and
 #     the Hugging Face download tools (huggingface_hub, hf_transfer)
-#   - /etc/profile.d/ajmobile_env.sh (PYTHONPATH, PATH, DELORES_DOCUMENTS_DIR,
+#   - /etc/profile.d/ajmobile_env.sh (PYTHONPATH, PATH, VOID_DOCUMENTS_DIR,
 #     LLAMA_SERVER_URL)
 #
 # Then reboot, check nvidia-smi and nvcc --version, and build llama.cpp with
@@ -21,7 +21,7 @@
 #   CUDA_PACKAGE=name     CUDA package to install (default: cuda-toolkit)
 set -euo pipefail
 
-LOG=/var/log/delores-setup2.log
+LOG=/var/log/void-setup2.log
 exec > >(tee -a "$LOG") 2>&1
 say() { printf '\n=== %s ===\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -35,7 +35,7 @@ source /etc/os-release
 FEDORA="$VERSION_ID"
 ARCH="$(uname -m)"
 [[ -d /python/.git ]] || die "/python is not set up; run setup1-sysreqs.sh first"
-say "Delores setup part 2: Fedora $FEDORA ($ARCH), log: $LOG"
+say "Void setup part 2: Fedora $FEDORA ($ARCH), log: $LOG"
 
 # 1. Make sure we are running the newest installed kernel (the module is built for it)
 RUNNING="$(uname -r)"
@@ -151,13 +151,13 @@ SKIP_TRAIN=1 bash /python/bin/steve-install-pip-requirements.sh
 bash /python/bin/write_ajmobile_env.sh
 
 
-say "Installing the boot-time GPU check (delores-gpu-check.service)"
-install -m 0755 /python/bin/delores-gpu-check /usr/local/sbin/delores-gpu-check
-cat > /etc/systemd/system/delores-gpu-check.service <<'EOF'
+say "Installing the boot-time GPU check (void-gpu-check.service)"
+install -m 0755 /python/bin/void-gpu-check /usr/local/sbin/void-gpu-check
+cat > /etc/systemd/system/void-gpu-check.service <<'EOF'
 # Added by setup2-projectreqs.sh
 [Unit]
-Description=Delores: verify the NVIDIA driver and record GPU hardware
-Documentation=file:///python/bin/delores-gpu-check
+Description=Void: verify the NVIDIA driver and record GPU hardware
+Documentation=file:///python/bin/void-gpu-check
 After=akmods.service systemd-modules-load.service network-online.target
 Wants=akmods.service network-online.target
 Before=multi-user.target
@@ -165,7 +165,7 @@ Before=multi-user.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/delores-gpu-check
+ExecStart=/usr/local/sbin/void-gpu-check
 # Rebuilding the module after a kernel change can take several minutes
 TimeoutStartSec=20min
 
@@ -173,7 +173,7 @@ TimeoutStartSec=20min
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable delores-gpu-check.service
+systemctl enable void-gpu-check.service
 
 say "Done"
 cat <<EOF

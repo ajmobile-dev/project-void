@@ -1342,7 +1342,7 @@ class BrokerChat(QObject):
         """v6's on-screen line for a dropped file (documents/drop_lines.json); only shown, never sent."""
         try:
             if self._drop_lines is None:
-                from delores_paths import document
+                from void_paths import document
                 from drop_lines import DropLines
                 self._drop_lines = DropLines(document("drop_lines.json"))
             traits = {}

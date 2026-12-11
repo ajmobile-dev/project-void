@@ -40,7 +40,7 @@ def main() -> None:
     ap.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS)
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--limit", type=int, default=0, help="Only the first N questions (0 = all)")
-    ap.add_argument("--system", type=Path, help="Optional system prompt file, to measure a Delores-sized prompt")
+    ap.add_argument("--system", type=Path, help="Optional system prompt file, to measure a Void-sized prompt")
     ap.add_argument("--timeout", type=float, default=900)
     ap.add_argument("--show", action="store_true", help="Print each answer")
     args = ap.parse_args()

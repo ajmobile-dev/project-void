@@ -406,7 +406,8 @@ class Utterance:
             self.player = _anim.VoicePlayer(self.clip, parent)
         else:
             if self.d.get("t0") is not None:           # in step with the caller's sound, however late this starts
-                self.offset = time.monotonic() - float(self.d["t0"])
+                # A future audio start delays the timeline; a past start advances it.
+                self.offset = float(self.d["t0"]) - time.monotonic()
             self.player = WallClock(max(0.0, self.duration + self.offset))
         self.player.start()
 

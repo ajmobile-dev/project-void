@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Delores setup, part 1 of 2: system requirements. Run as root on a fresh
+# Void setup, part 1 of 2: system requirements. Run as root on a fresh
 # Fedora server (written for Fedora 45, on AWS or a local VM).
 #
 #   - SELinux disabled (the targeted policy files are kept: rpmbuild needs them
@@ -19,7 +19,7 @@
 #   REBOOT=1               reboot automatically at the end
 set -euo pipefail
 
-LOG=/var/log/delores-setup1.log
+LOG=/var/log/void-setup1.log
 exec > >(tee -a "$LOG") 2>&1
 say() { printf '\n=== %s ===\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -27,7 +27,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 source /etc/os-release
 [[ "${ID:-}" == fedora ]] || die "this script is for Fedora (found: ${ID:-unknown})"
-say "Delores setup part 1: Fedora $VERSION_ID ($(uname -m)), log: $LOG"
+say "Void setup part 1: Fedora $VERSION_ID ($(uname -m)), log: $LOG"
 
 say "SELinux: disabled (keeping the targeted policy files)"
 if command -v getenforce >/dev/null && [[ "$(getenforce)" != Disabled ]]; then

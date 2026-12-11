@@ -23,8 +23,7 @@
       "9114": "was Gideon's stable_audio service; merged into speech_out"
     },
     "env_files_checked_with_--cluster-env": [
-      "/etc/void/cluster.env",
-      "/etc/delores/cluster.env"
+      "/etc/void/cluster.env"
     ]
   },
   "nodes": {

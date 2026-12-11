@@ -38,7 +38,7 @@ def extract_pdf_text(pdf_path: str, max_chars: int = 30000) -> str:
 
 class DropAreaWidget(QFrame):
     """
-    Complete Bottom-Right Context Docs Archive Resource Target from v4_delores_ui.py:
+    Complete Bottom-Right Context Docs Archive Resource Target from the v4 UI:
     - Accepts drag-and-drop local files
     - Displays >> FILENAME rows with red 'X' delete buttons
     - Emits fileAdded(filepath) so external Pyro5/LLM handlers can process PDFs/images

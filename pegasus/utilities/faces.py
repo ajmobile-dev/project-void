@@ -3,7 +3,7 @@
 Pegasus service 10 (Cameras and vision: "who is at the camera"). Consolidates
 bin/bounding_boxes_v2 and bin/webcam_recognizer, using the same InsightFace
 "buffalo_l" models and 0.45 cosine threshold as custom_libs/_face_utils_v2.py,
-which stays in place because the Delores UI imports it.
+which stays in place because the Void UI imports it.
 
 Reference faces live in a directory of photos named after each person
 (``PEGASUS_FACE_DIR``, default ``face_ids`` under the data root; the old

@@ -63,7 +63,7 @@ and fed back into every inference. Built 2026-11-28 by Luther from Jules's agree
 ## Using it from a client
 
 The broker (`bin/gemma-server.start`) registers it as `PYRO:conversation@<broker>:<port>` next to `Gemma4Server`.
-Use `client.py`, as `bin/v6_delores_ui.py` does. It works with Pyro5's serpent and marshal serializers (v6 uses marshal).
+Use `client.py`, as `bin/v6_void_ui` does. It works with Pyro5's serpent and marshal serializers (v6 uses marshal).
 
 ```python
 from conversation.client import ConversationClient, conversation_uri
@@ -135,7 +135,7 @@ The vector index today is in memory (`InMemoryVectorIndex`). A `PgVectorIndex` o
 ## Tests
 
 - `tests/conversation/`: 86 offline tests: a fake gateway that records every prompt, real in-process Pyro5 daemons
-  (serpent and marshal), and `bin/v6_delores_ui.py` itself headless (offscreen Qt, hardware modules stubbed).
+  (serpent and marshal), and `bin/v6_void_ui` itself headless (offscreen Qt, hardware modules stubbed).
   Run: `PYTHONPATH=custom_libs .venv/bin/python -m pytest tests/conversation -q`
 - `bin/gemma4_server_harness.py --only conversation`: 9 live cases. 2026-11-29, E4B on the MacBook: full harness 42 of 42.
   Its condense case repeats one sentence, so it proves little; use the next one.

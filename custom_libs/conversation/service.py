@@ -201,7 +201,7 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
                    vision_url: Optional[str] = None, recall_scope: str = "all") -> ConversationService:
     """
     Builds the conversation stack on top of a live Gemma4Server.
-      data_dir      JSONL logs (default $VOID_DATA_DIR or $DELORES_DATA_DIR + /conversations, else /python/data/conversations)
+      data_dir      JSONL logs (default $VOID_DATA_DIR + /conversations, else /python/data/conversations)
       defaults      SessionConfig fields for every new session (assistant_name, max_new_tokens, facts, ...)
       embed_url     an OpenAI-compatible embeddings endpoint; enables memory recall (recall_k defaults to 4)
       database      a PostgreSQL DSN: conversations and long-term memory go there (memory_bank) instead of JSONL;
@@ -223,7 +223,7 @@ def create_service(gemma_server: Any, data_dir: Optional[str] = None, default_in
         store.current_model = getattr(gateway, "model_name", None)
     if store is None:
         if not data_dir:
-            root = os.environ.get("VOID_DATA_DIR") or os.environ.get("DELORES_DATA_DIR")
+            root = os.environ.get("VOID_DATA_DIR")
             data_dir = str(Path(root) / "conversations") if root else "/python/data/conversations"
         store = JsonlConversationStore(data_dir)
     instructions_for = _persona_loader(default_instruction_path, persona_dir)

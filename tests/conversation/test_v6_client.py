@@ -1,4 +1,4 @@
-"""bin/v6_delores_ui.py, headless: the real file and Qt window (offscreen), hardware modules stubbed, a real
+"""bin/v6_void_ui, headless: the real file and Qt window (offscreen), hardware modules stubbed, a real
 Pyro5 daemon with the conversation service and a fake face service."""
 
 import importlib.util
@@ -147,7 +147,7 @@ def v6(tmp_path_factory):
     sys.modules.update(stubs)
     argv = sys.argv
     sys.argv = ["v6", "-user", "Andy", "-v", "alba", "-u", gemma_uri, "-f", face_uri, "-i", str(persona), "-cid", "pytest-v6"]
-    loader = SourceFileLoader("v6_ui", str(REPO / "bin/v6_delores_ui.py"))
+    loader = SourceFileLoader("v6_ui", str(REPO / "bin/v6_void_ui"))
     m = importlib.util.module_from_spec(importlib.util.spec_from_loader("v6_ui", loader))
     loader.exec_module(m)
     sys.argv = argv
@@ -202,7 +202,7 @@ def test_voice_turn_through_the_avatar(v6):
 
 @pytest.mark.parametrize("face_args, enabled", [([], False), (["-f", ""], False), (["-f", "PYRO:face@h:1"], True)])
 def test_face_host_is_optional(v6, monkeypatch, face_args, enabled):
-    source = (REPO / "bin/v6_delores_ui.py").read_text()
+    source = (REPO / "bin/v6_void_ui").read_text()
     end = source.index("sys.exit(1)") + len("sys.exit(1)")      # only the argument block at the top
     monkeypatch.setattr(sys, "argv", ["v6", "-u", "PYRO:void@h:1", "-i", "persona.json", *face_args])
     scope = {}

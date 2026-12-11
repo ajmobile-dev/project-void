@@ -1,6 +1,6 @@
-# v6_delores_ui.py requirements
+# v6_void_ui requirements
 
-Moved from the header of `bin/v6_delores_ui.py` on 2026-11-23.
+Moved from the header of `bin/v6_void_ui` on 2026-11-23.
 
 ```text
 REQUIREMENT:
@@ -12,7 +12,7 @@ REQUIREMENT:
 DO NOT BREAK ANY CURRENT FUNCTIONALITY!!
 
 OPENGL FULL CLIENT IMPLENTATION: required feature, the rendering exists on the client side, with any audio2face additional processing happening on the server(if that's what we are doing).
-Local OpenGL (view_obj.py / deloresOS.py on your laptop or zeus)
+Local OpenGL (view_obj.py / voidOS.py on your laptop or zeus)
 Directly in local GPU VRAM inside QOpenGLWidget, drawn straight to your monitor:
 Full real-time (<16 ms): Instant mouse orbit/zoom, live wireframe/textured switching, trait slider reactions, and zero compression artifacts
 

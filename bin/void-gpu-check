@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Boot-time GPU check for Delores images (run by delores-gpu-check.service).
+# Boot-time GPU check for Void images (run by void-gpu-check.service).
 #
 # 1. Makes sure the NVIDIA driver works on this instance. If the module for the
 #    running kernel is missing or won't load (for example the image booted a
 #    newer kernel), it rebuilds it with akmods once and loads it again.
-# 2. Records this instance's hardware in /run/delores/hardware.env, so other
+# 2. Records this instance's hardware in /run/void/hardware.env, so other
 #    services can size themselves (GPU name, architecture, VRAM, GPU count).
 #
 # Never blocks boot: on a machine without an NVIDIA GPU it records GPU_COUNT=0
@@ -12,11 +12,11 @@
 # the driver can't be made to work, which shows up in `systemctl --failed`.
 set -uo pipefail
 
-OUT_DIR=/run/delores
+OUT_DIR=/run/void
 OUT="$OUT_DIR/hardware.env"
 KVER="$(uname -r)"
 mkdir -p "$OUT_DIR"
-log() { echo "delores-gpu-check: $*"; }
+log() { echo "void-gpu-check: $*"; }
 
 driver_ok() { nvidia-smi -L >/dev/null 2>&1; }
 
@@ -49,8 +49,8 @@ if [[ "$GPU_PRESENT" == 1 ]] && ! driver_ok; then
 fi
 
 {
-    echo "# Written by delores-gpu-check at boot ($(date -Is))"
-    echo "DELORES_GPU_STATUS=$([[ $GPU_PRESENT == 1 ]] && echo "$STATUS" || echo no-gpu)"
+    echo "# Written by void-gpu-check at boot ($(date -Is))"
+    echo "VOID_GPU_STATUS=$([[ $GPU_PRESENT == 1 ]] && echo "$STATUS" || echo no-gpu)"
     echo "INSTANCE_TYPE=$(instance_type)"
     echo "KERNEL=$KVER"
     echo "CPU_CORES=$(lscpu -p=CORE 2>/dev/null | grep -v '^#' | sort -u | wc -l)"

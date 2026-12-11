@@ -38,7 +38,7 @@ bin/setup2-projectreqs.sh
 bin/setup_a2f_v3.sh
 bin/setup_ditto_trt_ec2.sh
 bin/setup_ditto_trt_ec2_trt11.sh
-bin/setup_g5_delores_wizard_fixed
+bin/setup-prereqs-nvidia-ec2.sh
 bin/setup-g7e.2xlarge.sh
 bin/setup_g7x
 bin/setup_talking_head.sh

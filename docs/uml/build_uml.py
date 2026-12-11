@@ -369,7 +369,7 @@ def build() -> list:
 
     d = Diagram("02-deployment", "2  Deployment: where everything runs (2026-12-01, late)", "LR", 0.35, 1.3)
     d.group("mobile", "mobile  (ThinkPad P70, Fedora 44, CPU only)").group("zeus", "zeus  (Ubuntu 26.04): the only broker host").group("ec2", "EC2 g7e  (RTX PRO 6000, 96 GB): model only").group("mac", "r-mbp  (MacBook M1 Pro): standby").group("home", "home cameras")
-    d.add("v6", "component", "v6_delores_ui.py\nPyQt6 window", group="mobile").add("whisper", "component", "Whisper tiny.en\nspeech to text", group="mobile").add("tts", "component", "Pocket-TTS\nvoice", group="mobile").add("jabra", "cube", "Jabra SPEAK 410\nmic + speaker", group="mobile").add("camtools", "component", "camera_check, thingino_ptz\nload_home_cameras", group="mobile")
+    d.add("v6", "component", "v6_void_ui\nPyQt6 window", group="mobile").add("whisper", "component", "Whisper tiny.en\nspeech to text", group="mobile").add("tts", "component", "Pocket-TTS\nvoice", group="mobile").add("jabra", "cube", "Jabra SPEAK 410\nmic + speaker", group="mobile").add("camtools", "component", "camera_check, thingino_ptz\nload_home_cameras", group="mobile")
     d.add("broker", "component", "void-broker  :3180\nvoid + conversation\ntools in turns, void_time", group="zeus").add("pg", "db", "PostgreSQL 18\nmemory, feeds, os, void", group="zeus").add("et", "component", "void-embed-text :8090\nEmbeddingGemma", group="zeus").add("ev", "component", "void-embed-vision :8091\nSigLIP 2", group="zeus").add("tun", "component", "void-llama-tunnel\n:8080 (ssh, as root)", group="zeus")
     d.add("g", "component", "void-llama-g7e :8080\nGemma 4 12B\nvision, video, audio\n131K x 2 slots", group="ec2").add("lp", "component", "TalkingHeadService :3081\nLivePortrait / Ditto", group="ec2")
     d.add("llama", "component", "llama-server :8080\nGemma 4 E4B q4_0", group="mac")
@@ -379,7 +379,7 @@ def build() -> list:
 
     d = Diagram("03-components", "3  Components and who depends on whom", "TB", 0.4, 0.8)
     d.group("c", "Client tier: bin/").group("b", "Broker tier: custom_libs/").group("i", "Inference tier")
-    for n, t in [("v6", "v6_delores_ui"), ("sp", "speech_player"), ("bi", "barge_in"), ("dl", "drop_lines"), ("stt", "speech2textListener"), ("tts", "tts_server"), ("cam", "_webcam_utils\n_face_utils_v2"), ("cc", "conversation.client")]:
+    for n, t in [("v6", "v6_void_ui"), ("sp", "speech_player"), ("bi", "barge_in"), ("dl", "drop_lines"), ("stt", "speech2textListener"), ("tts", "tts_server"), ("cam", "_webcam_utils\n_face_utils_v2"), ("cc", "conversation.client")]:
         d.add(n, "component", t, group="c")
     for n, t in [("start", "gemma-server.start\nvoid-server.start"), ("conv", "conversation\n(sessions)"), ("gs", "gemma4_server\ngemma4_DualServer"), ("mb", "memory_bank"), ("afl", "ai_function_lib\n(frozen)"), ("cs", "claude_server"), ("vt", "void_time\n(+ void_time.sql)"), ("ptz", "thingino_ptz")]:
         d.add(n, "component", t, group="b")
@@ -410,7 +410,7 @@ def build() -> list:
     out.append(d)
 
     d = Diagram("07-class-client", "7  Classes: the v6 client", "TB", 0.4, 0.8)
-    d.cls("bin/v6_delores_ui.py", "UIModelClient", methods=22).cls("bin/v6_delores_ui.py", "WebcamWidget").cls("bin/v6_delores_ui.py", "AvatarViewportWidget").cls("bin/v6_delores_ui.py", "DropAreaWidget").cls("bin/v6_delores_ui.py", "SceneFaceIDService").cls("speech_player.py", "SpeechPlayer").cls("barge_in.py", "BargeIn").cls("barge_in.py", "BargeInDetector").cls("drop_lines.py", "DropLines").cls("tts_server.py", "TTSServer").cls("conversation/client.py", "ConversationClient").cls("speech2textListener.py", "SentenceIsolatedTranscriber").add("QMainWindow", "class", "QMainWindow", ["---", "PyQt6"])
+    d.cls("bin/v6_void_ui", "UIModelClient", methods=22).cls("bin/v6_void_ui", "WebcamWidget").cls("bin/v6_void_ui", "AvatarViewportWidget").cls("bin/v6_void_ui", "DropAreaWidget").cls("bin/v6_void_ui", "SceneFaceIDService").cls("speech_player.py", "SpeechPlayer").cls("barge_in.py", "BargeIn").cls("barge_in.py", "BargeInDetector").cls("drop_lines.py", "DropLines").cls("tts_server.py", "TTSServer").cls("conversation/client.py", "ConversationClient").cls("speech2textListener.py", "SentenceIsolatedTranscriber").add("QMainWindow", "class", "QMainWindow", ["---", "PyQt6"])
     d.link("UIModelClient", "QMainWindow", "", "inherit").link("UIModelClient", "WebcamWidget", "1", "compose").link("UIModelClient", "AvatarViewportWidget", "1", "compose").link("UIModelClient", "DropAreaWidget", "1", "compose").link("UIModelClient", "SpeechPlayer", "1", "compose").link("UIModelClient", "BargeIn", "0..1", "compose").link("UIModelClient", "DropLines", "1", "compose").link("BargeIn", "BargeInDetector", "1", "compose").link("BargeIn", "SpeechPlayer", "ducks, stops").link("SpeechPlayer", "TTSServer").link("UIModelClient", "ConversationClient", "module global").link("SentenceIsolatedTranscriber", "UIModelClient", "process(text)").link("UIModelClient", "SceneFaceIDService", "module global")
     out.append(d)
 

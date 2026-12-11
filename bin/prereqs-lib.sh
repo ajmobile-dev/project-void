@@ -222,7 +222,7 @@ write_env_file_hint() {
     cat <<EOF
 
 Environment: bin/write_ajmobile_env.sh (Linux, as root) writes /etc/profile.d/ajmobile_env.sh with
-PYTHONPATH=$REPO/custom_libs, PATH, DELORES_DOCUMENTS_DIR=$REPO/documents and LLAMA_SERVER_URL,
+PYTHONPATH=$REPO/custom_libs, PATH, VOID_DOCUMENTS_DIR=$REPO/documents and LLAMA_SERVER_URL,
 and makes interactive shells activate $VENV.
 
 Models: core_models/ is not in git. To see what is missing on this machine and fetch it from Hugging Face:

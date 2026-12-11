@@ -44,11 +44,11 @@ Out of scope: redesigning tool routing (`function_inference`, `multi_inference`,
 | State | Lives in | Reference |
 |---|---|---|
 | Chat history | client, global `chat: list[dict]` | `custom_libs/inference_utils.py:80` |
-| History persistence | client daemon thread rewriting a JSON file every 2 s | `bin/v5_delores_ui.py:149-168` |
+| History persistence | client daemon thread rewriting a JSON file every 2 s | `bin/v5_void_ui.py:149-168` |
 | Vision history | client, global `vision` list. No longer used (Andy) | `custom_libs/inference_utils.py:81-89` |
-| Persona / instructions | client, rebuilt from JSON on every call | `bin/v5_delores_ui.py:270-276` |
-| Household facts | client, hard-coded string in the camera path | `bin/v5_delores_ui.py:1503-1509` |
-| Trait changes | client, one-shot developer notice | `bin/v5_delores_ui.py:1699-1707` |
+| Persona / instructions | client, rebuilt from JSON on every call | `bin/v5_void_ui.py:270-276` |
+| Household facts | client, hard-coded string in the camera path | `bin/v5_void_ui.py:1503-1509` |
+| Trait changes | client, one-shot developer notice | `bin/v5_void_ui.py:1699-1707` |
 | Context Bank | server (unused by v5) | `custom_libs/gemma4_server.py:678-750` |
 | Token budget, trimming | server | `custom_libs/gemma4_server.py:869-981` |
 
@@ -56,7 +56,7 @@ Out of scope: redesigning tool routing (`function_inference`, `multi_inference`,
 
 ```mermaid
 flowchart LR
-    subgraph Client["Client: v5_delores_ui.py"]
+    subgraph Client["Client: v5_void_ui.py"]
         CHAT[("global chat list<br/>inference_utils.py:80")]
         PERSIST["persist_chat thread<br/>rewrites history_0.json every 2 s"]
         VOICE["process()<br/>voice and text"]
@@ -458,7 +458,7 @@ session_id        str
 seq               int    assigned by Timeline.append under the session lock; strictly increasing, no gaps
 kind              str    EntryKind name
 modality          str    Modality name
-actor             str    "Andy", "Delores", "camera", "tool:weather.get_forecast", ...
+actor             str    "Andy", "Void", "camera", "tool:weather.get_forecast", ...
 text              str    canonical text rendering; ALWAYS present (may be "" only while PENDING)
 status            str    EntryStatus name
 observed_at       float  epoch seconds when the input happened (client clock for speech, frame time for video)
@@ -487,7 +487,7 @@ The iterator MUST always end with exactly one `turn_committed` or `error` event.
 
 - `append(entry)` and `update_status(...)` MUST be durable when they return. JSONL: one line per operation, `{"op": "append", "entry": {...}}` / `{"op": "status", "entry_id", "status", "text", "committed_at"}`, flushed and `fsync`ed. A crash can lose at most the operation in progress, never earlier lines.
 - `load(session_id)` replays the log. A trailing half-written line is ignored with a WARN. PENDING entries found on load become FAILED (the broker died mid-turn).
-- JSONL location: `$DELORES_DATA_DIR/conversations/<session_id>.jsonl` (default `/python/data/conversations/`). Never in the repo. Not hard-coded in the class: passed in by the composition root.
+- JSONL location: `$VOID_DATA_DIR/conversations/<session_id>.jsonl` (default `/python/data/conversations/`). Never in the repo. Not hard-coded in the class: passed in by the composition root.
 - PostgreSQL (later): `chat_sessions(session_id pk, persona_id, client_id, config jsonb, created_at, closed_at)` and `chat_history(entry_id pk, session_id fk, seq, kind, modality, actor, text, status, observed_at, committed_at, turn_id, context_upto_seq, token_count, meta jsonb, embedding vector(1536) null, unique(session_id, seq))`, with an index on `(session_id, seq)`. This matches the 2026-11-19 design, which planned `chat_sessions` and `chat_history`.
 
 ---
@@ -719,18 +719,18 @@ sequenceDiagram
 
 | # | Rule | Element (file:line) | Severity | Finding | Fixed by |
 |---|---|---|---|---|---|
-| F1 | L8 | `custom_libs/inference_utils.py:80`, `bin/v5_delores_ui.py:1351,1366,1526,1716,1742` | ERROR | The global `chat` list is appended from camera threads, drop threads and the voice path with no lock. `persist_chat` (`v5:163`) serializes it at the same time, and `json.dumps` can raise if a dict is changed mid-dump. | §7.3, single writer |
-| F2 | L6 / L5 | `bin/v5_delores_ui.py:159-168` | ERROR | `persist_chat` rewrites the whole file non-atomically, never closes the handle, and runs with no try. The first exception kills the thread, so history stops saving for the rest of the run, silently. | §6.4 append-only store |
-| F3 | Budget bypass (custom) | `bin/v5_delores_ui.py:1690-1696, 1490-1501`, `custom_libs/gemma4_server.py:894-897, 914-951` | ERROR | History is sent as JSON **inside a developer message**. The budget manager pins every developer message and trims only user/assistant turns, so the history is never trimmed. It grows until the prompt exceeds `n_ctx` and llama-server rejects the request. The vision pruner and the role guardrail never see it either. | §5 |
-| F4 | Duplicate payload | `bin/v5_delores_ui.py:1493-1501` | ERROR | The camera path appends the `system_memory` blob **twice**. Every vision call pays for the whole history two times over. | §5 |
-| F5 | Cache invalidation | `bin/v5_delores_ui.py:270-276` (`current_time` via `setdefault`), `custom_libs/timing_utils.py:29-30` | WARN | The first (system) message carries a timestamp that changes every second. llama-server's prompt cache (`cache_prompt: True`, `gemma4_server.py:561`) only reuses a matching prefix, so every call re-processes the whole prompt. Inferred: likely a real contributor to the 18–25 s to first speech. Measure `timings.prompt_n` before and after. | §5.1 (stable prefix) |
-| F6 | C10 (schema) | `bin/v5_delores_ui.py:1351-1357, 1518-1521`, `custom_libs/inference_utils.py:97-110` | WARN | Entries do not share one schema. Camera replies have dict `content`, document entries have `role: None` and the full PDF text (up to 30,000 chars), and every entry carries extra keys (`name`, `timestamp`). | §6.2 |
-| F7 | Mislabel | `bin/v5_delores_ui.py:1364` | WARN | The PDF analysis reply is wrapped as `<VIDEO_FEED_DATA<...>>`, so the model is told a document summary came from the camera. | §5.2 |
-| F8 | L5 / L8 | `bin/v5_delores_ui.py:1661-1663, 1716` | WARN | `messagingInProgress` is a check-then-set busy loop with no lock: two voice inputs can both pass. The user entry is appended before inference, so a failure leaves user, user in history with no failure marker. | §7.1 lanes, §7.2 FAILED |
-| F9 | L8 / L6 | `bin/v5_delores_ui.py:1465, 1531-1535, 1471-1529` | WARN | A new daemon thread starts per 5 s camera batch with no in-flight guard. Overlapping calls are built from the same snapshot, and their errors are lost (no try inside `mjpeg_inference`). This is also Steve's greeting-bug hotspot. | §6.1 `submit_video` drop rule |
+| F1 | L8 | `custom_libs/inference_utils.py:80`, `bin/v5_void_ui.py:1351,1366,1526,1716,1742` | ERROR | The global `chat` list is appended from camera threads, drop threads and the voice path with no lock. `persist_chat` (`v5:163`) serializes it at the same time, and `json.dumps` can raise if a dict is changed mid-dump. | §7.3, single writer |
+| F2 | L6 / L5 | `bin/v5_void_ui.py:159-168` | ERROR | `persist_chat` rewrites the whole file non-atomically, never closes the handle, and runs with no try. The first exception kills the thread, so history stops saving for the rest of the run, silently. | §6.4 append-only store |
+| F3 | Budget bypass (custom) | `bin/v5_void_ui.py:1690-1696, 1490-1501`, `custom_libs/gemma4_server.py:894-897, 914-951` | ERROR | History is sent as JSON **inside a developer message**. The budget manager pins every developer message and trims only user/assistant turns, so the history is never trimmed. It grows until the prompt exceeds `n_ctx` and llama-server rejects the request. The vision pruner and the role guardrail never see it either. | §5 |
+| F4 | Duplicate payload | `bin/v5_void_ui.py:1493-1501` | ERROR | The camera path appends the `system_memory` blob **twice**. Every vision call pays for the whole history two times over. | §5 |
+| F5 | Cache invalidation | `bin/v5_void_ui.py:270-276` (`current_time` via `setdefault`), `custom_libs/timing_utils.py:29-30` | WARN | The first (system) message carries a timestamp that changes every second. llama-server's prompt cache (`cache_prompt: True`, `gemma4_server.py:561`) only reuses a matching prefix, so every call re-processes the whole prompt. Inferred: likely a real contributor to the 18–25 s to first speech. Measure `timings.prompt_n` before and after. | §5.1 (stable prefix) |
+| F6 | C10 (schema) | `bin/v5_void_ui.py:1351-1357, 1518-1521`, `custom_libs/inference_utils.py:97-110` | WARN | Entries do not share one schema. Camera replies have dict `content`, document entries have `role: None` and the full PDF text (up to 30,000 chars), and every entry carries extra keys (`name`, `timestamp`). | §6.2 |
+| F7 | Mislabel | `bin/v5_void_ui.py:1364` | WARN | The PDF analysis reply is wrapped as `<VIDEO_FEED_DATA<...>>`, so the model is told a document summary came from the camera. | §5.2 |
+| F8 | L5 / L8 | `bin/v5_void_ui.py:1661-1663, 1716` | WARN | `messagingInProgress` is a check-then-set busy loop with no lock: two voice inputs can both pass. The user entry is appended before inference, so a failure leaves user, user in history with no failure marker. | §7.1 lanes, §7.2 FAILED |
+| F9 | L8 / L6 | `bin/v5_void_ui.py:1465, 1531-1535, 1471-1529` | WARN | A new daemon thread starts per 5 s camera batch with no in-flight guard. Overlapping calls are built from the same snapshot, and their errors are lost (no try inside `mjpeg_inference`). This is also Steve's greeting-bug hotspot. | §6.1 `submit_video` drop rule |
 | F10 | L3 | `custom_libs/gemma4_server.py:364-1804` | WARN | `Gemma4Server` is a god class: 30+ public methods spanning HTTP transport, token budgeting, Context Bank, multimodal, tool routing and lifecycle. The conversation must not be added to it. | §4.4 rule 2 |
-| F11 | L4 / L9 | `bin/v5_delores_ui.py:149, 1503-1509` | WARN | Domain data lives in the UI: a hard-coded history path and hard-coded household facts in the camera worker. | `SessionConfig` |
-| F12 | Design gap | `bin/v5_delores_ui.py:1335-1366`, `custom_libs/gemma4_server.py:678-750` | INFO | v5 never uses the server's Context Bank. It pastes PDF text into chat history instead. | §7.8 |
+| F11 | L4 / L9 | `bin/v5_void_ui.py:149, 1503-1509` | WARN | Domain data lives in the UI: a hard-coded history path and hard-coded household facts in the camera worker. | `SessionConfig` |
+| F12 | Design gap | `bin/v5_void_ui.py:1335-1366`, `custom_libs/gemma4_server.py:678-750` | INFO | v5 never uses the server's Context Bank. It pastes PDF text into chat history instead. | §7.8 |
 | F13 | Design gap | `custom_libs/gemma4_server.py:1218-1259` | INFO | `image_inference` is stateless. Dropped images never reach the conversation (`vision` list now unused, per Andy). | §6.1 `submit_image` |
 | F14 | Open question | `custom_libs/gemma4_server.py:1861-1894` | INFO | This file's `__main__` runs warm-up prompts and exits. It doesn't register a Pyro5 daemon. Which launcher registers `Gemma4Server` on the broker? `ConversationService` must be registered in that same daemon. **Resolved 2026-11-25:** `bin/gemma-server.start` (`fb808a6`). Sam is fixing it to build the server with `_config.make_server()`. | Q2 |
 
@@ -751,7 +751,7 @@ Each item is a separate commit. Items 1–6 don't touch any client or frozen met
 | 5 | Modality adapters, reusing the existing helpers by import or by moving the static helpers into `custom_libs/conversation/media.py` | `custom_libs/conversation/adapters.py` | T13 | No |
 | 6 | `IInferenceGateway` methods on `Gemma4Server` (`complete`, `stream`, `budget`) as one-liners | `custom_libs/gemma4_server.py` | Frozen-signature check T14; existing smoke run unchanged. | Adds methods only |
 | 7 | `SessionRegistry` + `ConversationService`, registered as `conversation` in the broker daemon | `custom_libs/conversation/service.py` + `bin/gemma-server.start` (register `conversation` on the same daemon, after `Gemma4Server`) | T1 over a real Pyro5 daemon in-process. | No |
-| 8 | Client: voice/text path uses `resume_session` / `submit_text`. Delete the `chat` global use there and the `persist_chat` thread. | `bin/v6_delores_ui.py` (or v5, Q1) | Manual: 10 turns, restart the UI, history continues; T15. | No |
+| 8 | Client: voice/text path uses `resume_session` / `submit_text`. Delete the `chat` global use there and the `persist_chat` thread. | `bin/v6_void_ui` (or v5, Q1) | Manual: 10 turns, restart the UI, history continues; T15. | No |
 | 9 | Client: camera path uses `submit_video` with `scene` from face ID | same | Steve's greeting acceptance (one greeting per arrival) once PresenceTracker lands. | No |
 | 10 | Client: drops use `submit_document` / `submit_image` | same | A PDF question answered from the Context Bank; F7 gone. | No |
 | 11 | Import tool: existing `history_0.json` → a new session | `bin/import_chat_history.py` | Entry count matches; dict contents flattened to text. | No |

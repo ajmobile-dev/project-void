@@ -11,7 +11,7 @@ After=void-llama-12b.service network-online.target
 User=python
 Group=python
 WorkingDirectory=/python
-Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs DELORES_DOCUMENTS_DIR=/python/documents
+Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs VOID_DOCUMENTS_DIR=/python/documents
 NoNewPrivileges=yes
 ExecStart=/python/.venv/bin/python /python/bin/void-server.start -c /python/configs/init.gemma-4-12b-service.json
 TimeoutStartSec=20min

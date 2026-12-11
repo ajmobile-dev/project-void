@@ -127,7 +127,7 @@ MISSING=()
 # compare without quotes: source /Users/python/.venv/bin/activate counts as the same line
 SHELL_TEXT="$( (cat "${SHELL_FILES[@]}" 2>/dev/null || true) | tr -d "\"'")"
 for line in "export PYTHONPATH=\"$REPO/custom_libs\"" "export PATH=\"$REPO/bin:\$PATH\"" \
-            "export DELORES_DOCUMENTS_DIR=\"$REPO/documents\"" "export DYLD_FALLBACK_LIBRARY_PATH=\"/opt/homebrew/lib\"" \
+            "export VOID_DOCUMENTS_DIR=\"$REPO/documents\"" "export DYLD_FALLBACK_LIBRARY_PATH=\"/opt/homebrew/lib\"" \
             "source \"$VENV/bin/activate\""; do
     [[ "$SHELL_TEXT" == *"${line//\"/}"* ]] || MISSING+=("$line")
 done

@@ -4,7 +4,7 @@
 # One script for all of them: the same CUDA 13 wheels and one llama.cpp build cover sm_75 to sm_120.
 #
 # Where it fits (Sam's image design: install everything CUDA needs, and let the boot-time
-# delores-gpu-check service load and verify the right driver on whatever instance boots):
+# void-gpu-check service load and verify the right driver on whatever instance boots):
 #
 #   1. bin/setup1-sysreqs.sh       (root) Fedora update, base packages, repo in /python   -> reboot
 #   2. bin/setup2-projectreqs.sh   (root) NVIDIA driver (RPM Fusion), CUDA toolkit, GPU check service -> reboot

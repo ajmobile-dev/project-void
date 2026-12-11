@@ -83,7 +83,7 @@ def test_shell_allowlist_and_action_phrases(monkeypatch, tmp_path):
     docs = tmp_path / "documents"
     docs.mkdir()
     (docs / "action-commands.list").write_text("turn on the\ndim the\nturn off\n")
-    monkeypatch.setenv("DELORES_DOCUMENTS_DIR", str(docs))  # the documents directory lives outside git
+    monkeypatch.setenv("VOID_DOCUMENTS_DIR", str(docs))  # the documents directory lives outside git
     hit = svc.is_action_command("Dim the living room lights")
     assert hit["action"] and hit["phrase"] == "dim the" and hit["target"] == "living room lights"
     assert not svc.is_action_command("what is the capital of France")["action"]

@@ -6,7 +6,7 @@ _recorder.py and the bin scripts @record, _first@listen, _realtimestt_pipeline.p
 rtstt_stream_audio.py, run_new_stt_module, start.recording and voice_utils,
 plus the device/volume parts of becks_gold_standard's AudioService.
 
-The live microphone listener the Delores UI uses (speech2textListener.py,
+The live microphone listener the Void UI uses (speech2textListener.py,
 realtimestt_params.py, microphone.py) stays in place. This service works on
 WAV bytes that a client sends, because a Pyro5 service on another machine
 cannot open the caller's microphone.

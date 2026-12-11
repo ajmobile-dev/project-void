@@ -56,11 +56,11 @@ sudo /python/bin/install-apple_gemma-service
 
 1. `bin/setup1-sysreqs.sh` (Sam's, root): Fedora update, base packages, repo in `/python`. Reboot.
 2. `bin/setup2-projectreqs.sh` (Sam's, root): NVIDIA driver from RPM Fusion, CUDA toolkit, the boot-time
-   `delores-gpu-check` service. Reboot. (`setup-prereqs-nvidia-ec2.sh` runs this for you if the driver is missing.)
+   `void-gpu-check` service. Reboot. (`setup-prereqs-nvidia-ec2.sh` runs this for you if the driver is missing.)
 3. `bin/setup-prereqs.sh`: everything else.
 
 For an image built on a machine without a GPU, use `ALLOW_NO_GPU=1`. The image then carries the CUDA builds,
-and `delores-gpu-check` loads and verifies the driver on whichever instance boots it (Sam's design).
+and `void-gpu-check` loads and verifies the driver on whichever instance boots it (Sam's design).
 
 ## Files
 

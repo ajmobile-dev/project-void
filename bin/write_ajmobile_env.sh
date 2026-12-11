@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Write /etc/profile.d/ajmobile_env.sh, the Delores shell environment, and
+# Write /etc/profile.d/ajmobile_env.sh, the Void shell environment, and
 # make interactive shells activate the /python/.venv venv.
 #
 # Run as root. Safe to run again: the file is rewritten, nothing is duplicated.
@@ -11,13 +11,13 @@ set -euo pipefail
 
 ENV_FILE=/etc/profile.d/ajmobile_env.sh
 cat > "$ENV_FILE" <<'EOF'
-# Delores environment. Written by /python/bin/write_ajmobile_env.sh; edit that
+# Void environment. Written by /python/bin/write_ajmobile_env.sh; edit that
 # script rather than this file, or your changes are lost on the next run.
 export PYTHONPATH="/python/custom_libs"
 export PYTHON_BIN="/python/bin"
 export PATH="/python/bin:${PATH}"
 # Instruction templates, word lists and persona docs (kept outside git)
-export DELORES_DOCUMENTS_DIR="/python/documents"
+export VOID_DOCUMENTS_DIR="/python/documents"
 # The local llama-server that custom_libs/gemma4_server.py talks to
 export LLAMA_SERVER_URL="http://127.0.0.1:8080"
 # Faster Hugging Face downloads (bin/hf_download_to_core_models)

@@ -1,6 +1,6 @@
 #!/python/.venv/bin/python
 """
-Live check of what bin/v6_delores_ui.py does: a real broker (bin/gemma-server.start on --port, stopped at the end)
+Live check of what bin/v6_void_ui does: a real broker (bin/gemma-server.start on --port, stopped at the end)
 against a real llama-server, marshal serializer, a copy of the persona file that gets edited mid-run.
 
     bin/conversation_live_check.py --llama-url http://127.0.0.1:8080 [--condense]

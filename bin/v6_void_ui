@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
+#!/python/.venv/bin/python
 
-from delores_paths import document
+from void_paths import document
 import json
 import argparse, sys
 from typing import Generator
@@ -655,7 +655,7 @@ class UIModelClient(QMainWindow):
 
         # Fixed Window Metrics
         self.setFixedSize(1385, 946)
-        self.setWindowTitle("PROJECT DELORES // MASTER NEURAL WORKSPACE")
+        self.setWindowTitle("PROJECT VOID // MASTER NEURAL WORKSPACE")
         self.setStyleSheet(DARK_STYLESHEET)
         self.motion_jpeg_buffer: list[bytes] = []
 

@@ -1,56 +1,23 @@
 #!/python/.venv/bin/python
+"""
+Modern google-genai (v3.6+) AI Studio Service for Project Void.
+
+Supports:
+  - Stateful Interactions API (`client.interactions.create`) with thinking_level,
+    built-in tools (`google_search`), remote HTTPS `mcp_server`, local loopback
+    MCP chat connectors (`mq-conversation-hub` / `void-chat`), optional local
+    shell tools (`aiStudio_shell_service`), and `/python/ai_function_lib` tools.
+  - Native Models API (`client.models.generate_content` / `generate_content_stream`)
+    for multimodal image, MJPEG video, audio, and structured JSON/emotion calls.
+  - Backward-compatible Pyro5 `AIStudioGemmaServer` contract and `aistudio_runner`
+    exports without import-time CLI crashes.
+"""
+
+from __future__ import annotations
 
 import argparse
-import sys
-
-# ---------------------------------------------------------------------------
-# CLI ARGUMENT PARSING (Supports -m/--model, -k/--api_key, and legacy flags)
-# ---------------------------------------------------------------------------
-
-parser = argparse.ArgumentParser(
-    description="Google Cloud AI Service Wrapper (Gemma / Gemini / Argon)"
-)
-
-
-
-parser.add_argument(
-    "-m",
-    "--model",
-    type=str,
-    required=True,
-    help="Google Cloud model_id/name (e.g. gemini-2.5-flash, gemini-2.5-pro, gemma-3-27b-it)",
-)
-parser.add_argument(
-    "-q",
-    "--question",
-    type=str,
-    required=True,
-    help="init question",
-)
-parser.add_argument(
-    "-i",
-    "--instruction_path",
-    type=str,
-    required=False,
-    help="instruction path",
-)
-# Backward-compatible arguments referenced by dependent scripts/services
-parser.add_argument("--override_ctx", type=int, default=0)
-parser.add_argument("--max_new_tokens", type=int, default=512)
-parser.add_argument("--verbose", action="store_true", default=False)
-parser.add_argument("--ai_function_lib", type=str, default="/python/ai_function_lib")
-
-try:
-    args = parser.parse_args()
-except Exception as e:
-    print(f"error parsing arguments: {e}", file=sys.stderr)
-    sys.exit(1)
-
-
-
 import atexit
 import base64
-import contextlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -64,49 +31,82 @@ import os
 from pathlib import Path
 import random
 import re
-import signal
 import struct
 import sys
 import threading
 import time
-import traceback
-from typing import Any, Callable, Generator, Iterable, Optional, get_type_hints
-import urllib.error
-import urllib.parse
+from typing import Any, Callable, Generator, Optional, get_type_hints
 import urllib.request
 
 try:
     from _shell import mkdir
 except ImportError:
-    def mkdir(path: str):
+    def mkdir(path: str) -> None:
         Path(path).mkdir(parents=True, exist_ok=True)
 
+if __package__:
+    from .local_mcp_client import LocalMCPClient
+else:
+    from local_mcp_client import LocalMCPClient
 
-# ---------------------------------------------------------------------------
-# ENVIRONMENT VARIABLE LOADER (/etc/profile.d/ajmobile_env.sh)
-# ---------------------------------------------------------------------------
-ENV_PROFILE_PATH = "/etc/profile.d/ajmobile_env.sh"
+import colorama
+from google import genai
+from google.genai import types as genai_types
+import numpy
+from PIL import Image
+import Pyro5.api
+import soundfile
+
+Pyro5.config.DETAILED_TRACEBACK = True
+faulthandler.enable()
+
+LOGICAL_CORES_INT: int = os.cpu_count() or 4
+PHYSICAL_CORES_INT: int = LOGICAL_CORES_INT
+PHYSICAL_CORES_STR: str = str(PHYSICAL_CORES_INT)
+MAX_N_CTX_SIZE: int = 128_000
+DEFAULT_MODEL: str = "gemini-4-neon"
+ENV_PROFILE_PATH: str = "/etc/profile.d/ajmobile_env.sh"
+
+DEFAULT_MCP_CHAT_HOST: str = "127.0.0.1"
+DEFAULT_MCP_CHAT_PORT: int = 18766
+DEFAULT_MCP_CHAT_PATH: str = "/mcp"
+
+_init_time = time.time()
+_ACTIVE_SERVER_INSTANCE: Optional["AIStudioGemmaServer"] = None
 
 
+def build_loopback_mcp_url(
+    host: str = DEFAULT_MCP_CHAT_HOST,
+    port: int = DEFAULT_MCP_CHAT_PORT,
+    path: str = DEFAULT_MCP_CHAT_PATH,
+) -> str:
+    clean_path = path if path.startswith("/") else f"/{path}"
+    return f"http://{host}:{port}{clean_path}"
+
+
+# =============================================================================
+# ENVIRONMENT & API KEY RESOLUTION
+# =============================================================================
 def _load_host_env_profile(profile_path: str = ENV_PROFILE_PATH) -> None:
-    """Ensures keys defined in /etc/profile.d/ajmobile_env.sh are loaded even in non-interactive shells."""
+    """Loads exported variables from /etc/profile.d/ajmobile_env.sh if unset."""
     try:
         p = Path(profile_path)
         if not p.is_file():
             return
-        export_re = re.compile(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$')
+        export_re = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$")
         for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line_stripped = line.strip()
-            if not line_stripped or line_stripped.startswith("#"):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
                 continue
-            m = export_re.match(line_stripped)
-            if m:
-                key, val = m.group(1), m.group(2).strip()
-                if (val.startswith('"') and val.endswith('"')) or (
-                    val.startswith("'") and val.endswith("'")
-                ):
-                    val = val[1:-1]
-                os.environ.setdefault(key, val)
+            m = export_re.match(stripped)
+            if not m:
+                continue
+            key, val = m.group(1), m.group(2).strip()
+            if (val.startswith('"') and val.endswith('"')) or (
+                val.startswith("'") and val.endswith("'")
+            ):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
     except Exception:
         pass
 
@@ -114,23 +114,23 @@ def _load_host_env_profile(profile_path: str = ENV_PROFILE_PATH) -> None:
 _load_host_env_profile()
 
 
-def _resolve_default_api_key(explicit_key: Optional[str] = None) -> str:
+def resolve_api_key(explicit_key: Optional[str] = None) -> str:
     """
-    Resolves an API key from:
-    1. An explicit key string or environment variable name (e.g. -k AI_STUDIO_API_KEY)
-    2. Host environment variables in priority order (AI_STUDIO_API_KEY is default).
+    Resolve a Google AI Studio / Gemini API key in priority order:
+      1. Explicit key string or env var name passed to constructor / -k
+      2. AI_STUDIO_KEY -> GEMINI_API_KEY -> GEMINI_KEY -> AI_STUDIO_API_KEY -> GOOGLE_API_KEY
     """
     if explicit_key:
-        explicit_key = explicit_key.strip()
-        if explicit_key in os.environ and os.environ[explicit_key].strip():
-            return os.environ[explicit_key].strip()
-        return explicit_key
+        cleaned = explicit_key.strip()
+        if cleaned in os.environ and os.environ[cleaned].strip():
+            return os.environ[cleaned].strip()
+        return cleaned
 
     for env_name in (
-        "AI_STUDIO_API_KEY",
-        "GOOGLE_SERVICES_SPI_KEY",
+        "AI_STUDIO_KEY",
         "GEMINI_API_KEY",
-        "GEMINI_PRO_API_KEY",
+        "GEMINI_KEY",
+        "AI_STUDIO_API_KEY",
         "GOOGLE_API_KEY",
     ):
         val = os.environ.get(env_name, "").strip()
@@ -139,67 +139,54 @@ def _resolve_default_api_key(explicit_key: Optional[str] = None) -> str:
     return ""
 
 
-def _get_all_candidate_api_keys(primary_key: Optional[str] = None) -> list[str]:
-    """Returns a deduplicated list of available API keys for automatic auth failover."""
-    keys: list[str] = []
-    resolved_primary = _resolve_default_api_key(primary_key)
-    if resolved_primary:
-        keys.append(resolved_primary)
-
-    for env_name in (
-        "AI_STUDIO_API_KEY",
-        "GOOGLE_SERVICES_SPI_KEY",
-        "GEMINI_API_KEY",
-        "GEMINI_PRO_API_KEY",
-        "GOOGLE_API_KEY",
-    ):
-        val = os.environ.get(env_name, "").strip()
-        if val and val not in keys:
-            keys.append(val)
-    return keys
-
-
-
-
-import colorama
-import numpy
-from PIL import Image
-import Pyro5.api
-import soundfile
-
-# Optional Google SDK imports (gracefully supports google-genai, google-generativeai, or direct REST)
-_HAS_GOOGLE_GENAI = False
-_HAS_LEGACY_GENAI = False
-
-try:
-    from google import genai as google_genai
-    from google.genai import types as genai_types
-    _HAS_GOOGLE_GENAI = True
-except ImportError:
-    google_genai = None
-    genai_types = None
-
-if not _HAS_GOOGLE_GENAI:
-    try:
-        import google.generativeai as legacy_genai
-        _HAS_LEGACY_GENAI = True
-    except ImportError:
-        legacy_genai = None
-
-Pyro5.config.DETAILED_TRACEBACK = True
-faulthandler.enable()
-
-# Hardware-agnostic constants kept for module-level backward compatibility
-LOGICAL_CORES_INT: int = os.cpu_count() or 4
-PHYSICAL_CORES_INT: int = LOGICAL_CORES_INT
-PHYSICAL_CORES_STR: str = str(PHYSICAL_CORES_INT)
-MAX_N_CTX_SIZE: int = 128_000
-
-_init_time = time.time()
-_ACTIVE_SERVER_INSTANCE: Optional["AIStudioGemmaServer"] = None
+# =============================================================================
+# IMPORT-SAFE CLI PARSER (Preserves `from aiStudio_service import *` + `args`)
+# =============================================================================
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Google GenAI Service (Gemini 4 Neon / Hydrogen / Gemma + MCP)"
+    )
+    p.add_argument(
+        "-m", "--model", type=str, default=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
+        help="Gemini/Gemma model ID (default: gemini-4-neon)",
+    )
+    p.add_argument("-q", "--question", type=str, default="", help="One-shot prompt")
+    p.add_argument("-i", "--instruction_path", type=str, default=None, help="System instruction file path")
+    p.add_argument("-k", "--key", "--api_key", dest="key", type=str, default=None, help="API key or env var name")
+    p.add_argument("--thinking", type=str, default="high", choices=("minimal", "low", "medium", "high", "xhigh"))
+    p.add_argument("--override_ctx", type=int, default=0)
+    p.add_argument("--max_new_tokens", type=int, default=4096)
+    p.add_argument("--verbose", action="store_true", default=False)
+    p.add_argument("--ai_function_lib", type=str, default="/python/ai_function_lib")
+    p.add_argument("--load_tools", action="store_true", default=False, help="Load /python/ai_function_lib tools")
+    p.add_argument("--shell_tools", action="store_true", default=False, help="Mount local shell tools from aiStudio_shell_service")
+    p.add_argument("--shell_root", type=str, default="/python", help="Workspace jail root when --shell_tools is enabled")
+    p.add_argument("--mcp_chat_url", type=str, default="", help="Loopback MCP chat endpoint URL")
+    p.add_argument("--mcp_chat_port", type=int, default=0, help="Shorthand loopback MCP chat port (e.g. 18766 or 8010)")
+    p.add_argument("--mcp_chat_path", type=str, default="/mcp", help="Path on loopback MCP chat server (e.g. /mcp or /mcp/gideon)")
+    p.add_argument("--mcp_participant", type=str, default=os.environ.get("MQ_HUB_PARTICIPANT", "gideon"))
+    p.add_argument("--remote_mcp_url", type=str, default=os.environ.get("VOID_REMOTE_MCP_URL", ""))
+    p.add_argument("--google_search", action="store_true", default=False, help="Enable built-in google_search tool")
+    p.add_argument("--interactive", action="store_true", default=False, help="Run interactive multi-turn CLI loop")
+    return p
 
 
-def _cleanup_active_server():
+def _parse_import_safe_args() -> argparse.Namespace:
+    """Parse known flags without exiting when imported by other scripts/services."""
+    parser = build_arg_parser()
+    if __name__ == "__main__":
+        return parser.parse_args()
+    known, _ = parser.parse_known_args()
+    return known
+
+
+args = _parse_import_safe_args()
+
+
+# =============================================================================
+# LIFECYCLE & RUNTIME HELPERS
+# =============================================================================
+def _cleanup_active_server() -> None:
     global _ACTIVE_SERVER_INSTANCE
     if _ACTIVE_SERVER_INSTANCE is not None:
         try:
@@ -211,45 +198,22 @@ def _cleanup_active_server():
 atexit.register(_cleanup_active_server)
 
 
-def force_terminate_hook(exctype, value, tb):
-    print("--- CRITICAL EXCEPTION: FORCING TERMINATION ---", file=sys.stderr)
-    traceback.print_exception(exctype, value, tb)
-    _cleanup_active_server()
-    os._exit(1)
-
-
-sys.excepthook = force_terminate_hook
-
-
-def handle_exit(sig, frame):
-    print(f"signal {sig} received. Terminating.")
-    _cleanup_active_server()
-    os._exit(0)
-
-
-signal.signal(signal.SIGINT, handle_exit)
-signal.signal(signal.SIGTERM, handle_exit)
-if hasattr(signal, "SIGQUIT"):
-    signal.signal(signal.SIGQUIT, handle_exit)
-
-
-def getruntime_min_sec(start) -> tuple[int, int]:
+def getruntime_min_sec(start: float) -> tuple[float, float]:
     return divmod((time.time() - start), 60)
 
 
-def getTotalRuntime(start, _message=None) -> str:
-    end = time.time()
-    minutes, seconds = divmod((end - start), 60)
+def getTotalRuntime(start: float, _message: Optional[str] = None) -> str:
+    minutes, seconds = divmod((time.time() - start), 60)
     if _message:
         return f"{_message} completed in {int(minutes)} minutes, {seconds:.2f} seconds"
     return f"{int(minutes)} minutes and {seconds:.2f} seconds"
 
 
-def printTotalRuntime(start, _message=None):
+def printTotalRuntime(start: float, _message: Optional[str] = None) -> None:
     print(getTotalRuntime(start, _message))
 
 
-def print_runtime(start, _message):
+def print_runtime(start: float, _message: str) -> None:
     runtime_str = (
         colorama.Style.BRIGHT
         + colorama.Fore.LIGHTGREEN_EX
@@ -272,7 +236,7 @@ def silence_annoying_logging():
         os.close(old_stderr)
 
 
-def clear_console():
+def clear_console() -> None:
     os.system("clear")
 
 
@@ -281,61 +245,40 @@ def llm_timestamp(text: str) -> str:
 
 
 def unwrap_pyro_bytes(payload: Any) -> bytes:
-    """Fast helper to unwrap Pyro5/Serpent base64 dictionaries into raw bytes in-memory."""
+    """Unwrap Pyro5/Serpent base64 dictionaries into raw bytes in-memory."""
     if isinstance(payload, (bytes, bytearray)):
         return bytes(payload)
-    if isinstance(payload, dict):
-        if "data" in payload:
-            data = payload["data"]
-            return base64.b64decode(data) if isinstance(data, str) else bytes(data)
-        import serpent
-
-        return serpent.tobytes(payload)
+    if isinstance(payload, dict) and "data" in payload:
+        data = payload["data"]
+        return base64.b64decode(data) if isinstance(data, str) else bytes(data)
     import serpent
-
     return serpent.tobytes(payload)
 
 
 def pcm16_wav_bytes_in_memory(audio_array: numpy.ndarray, sample_rate: int) -> bytes:
-    """Zero-dependency, ultra-fast in-memory PCM_16 WAV encoder using Python struct."""
+    """Zero-dependency in-memory PCM_16 WAV encoder."""
     arr = numpy.asarray(audio_array)
     if arr.ndim > 1 and arr.shape[0] < arr.shape[1]:
         arr = arr.T
     channels = 1 if arr.ndim == 1 else arr.shape[1]
-
     if numpy.issubdtype(arr.dtype, numpy.floating):
-        arr = numpy.clip(arr, -1.0, 1.0)
-        pcm16 = (arr * 32767.0).astype(numpy.int16)
+        pcm16 = (numpy.clip(arr, -1.0, 1.0) * 32767.0).astype(numpy.int16)
     else:
         pcm16 = arr.astype(numpy.int16, copy=False)
 
     raw_pcm = pcm16.tobytes()
     data_size = len(raw_pcm)
-    byte_rate = sample_rate * channels * 2
-    block_align = channels * 2
-
     header = struct.pack(
         "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        36 + data_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        16,
-        b"data",
-        data_size,
+        b"RIFF", 36 + data_size, b"WAVE", b"fmt ", 16, 1,
+        channels, sample_rate, sample_rate * channels * 2, channels * 2, 16,
+        b"data", data_size,
     )
     return header + raw_pcm
 
 
 @dataclass
 class TokenBudgetConfig:
-    """Dedicated token budgets per pane."""
     max_n_ctx: int = 128_000
     system_budget: int = 1_500
     context_bank_budget: int = 40_000
@@ -349,7 +292,6 @@ class TokenBudgetConfig:
 
 @dataclass
 class ContextBankItem:
-    """Represents a file or code snippet uploaded into the Context Bank ('M' key)."""
     filename: str
     content: str
     token_count: int
@@ -360,109 +302,292 @@ class MediaServer:
     _tmp_media_dir = "/tmp/_tmp_media_dir"
 
     @staticmethod
-    def process_incomming_wav(audio_payload, sample_rate) -> str:
+    def process_incomming_wav(audio_payload: dict[str, Any], sample_rate: int) -> str:
         raw_bytes = unwrap_pyro_bytes(audio_payload["bytes"])
-        dtype = audio_payload["dtype"]
-        shape = audio_payload["shape"]
-        audio_array = numpy.frombuffer(raw_bytes, dtype=dtype).reshape(shape)
+        audio_array = numpy.frombuffer(raw_bytes, dtype=audio_payload["dtype"]).reshape(
+            audio_payload["shape"]
+        )
         return MediaServer.save_wav(audio_array, sample_rate)
 
     @staticmethod
-    def save_wav(audio_array: numpy.ndarray, sample_rate) -> str:
+    def save_wav(audio_array: numpy.ndarray, sample_rate: int) -> str:
         if audio_array.ndim > 1:
             audio_array = audio_array.T
         Path(MediaServer._tmp_media_dir).mkdir(parents=True, exist_ok=True)
-        seed_string: str = str((time.time() * random.randint(1, 10))).replace(".", "-")
-        output_filename = f"{MediaServer._tmp_media_dir}/user_input-{seed_string}.wav"
-        soundfile.write(output_filename, audio_array, sample_rate)
-        return output_filename
+        seed = str(time.time() * random.randint(1, 10)).replace(".", "-")
+        out_path = f"{MediaServer._tmp_media_dir}/user_input-{seed}.wav"
+        soundfile.write(out_path, audio_array, sample_rate)
+        return out_path
 
     @staticmethod
     def get_num_channels(audio_array: numpy.ndarray) -> int:
         if audio_array.ndim == 1:
             return 1
-        elif audio_array.ndim == 2:
+        if audio_array.ndim == 2:
             return min(audio_array.shape)
         raise ValueError(f"Unexpected audio array dimensions: {audio_array.ndim}")
 
 
-# ===========================================================================
-# HARDWARE-AGNOSTIC GOOGLE CLOUD API ADAPTER
-# ===========================================================================
-class GoogleCloudModelAdapter:
+# =============================================================================
+# LOCAL LOOPBACK MCP CLIENT & NATIVE TOOL REGISTRY
+# =============================================================================
+class ToolRegistry:
     """
-    Drop-in cloud replacement for llama_cpp.Llama.
-    Emulates .create_chat_completion(), .tokenize(), .n_ctx(), and .close()
-    against Google's Cloud API (Gemini / Gemma / Argon / AI Studio / Vertex Express).
+    Unified Interactions API tool registry combining:
+      - Built-in Gemini tools (`google_search`, `code_execution`)
+      - Remote HTTPS MCP servers (`type: "mcp_server"`)
+      - Local loopback MCP connectors bridged into `type: "function"`
+      - In-process shell tools (`aiStudio_shell_service`)
+      - Dynamic Python functions from `/python/ai_function_lib`
+    """
+
+    _PY_TO_JSON_TYPE: dict[str, str] = {
+        "str": "string",
+        "int": "integer",
+        "float": "number",
+        "bool": "boolean",
+        "list": "array",
+        "dict": "object",
+    }
+
+    def __init__(self) -> None:
+        self._declarations: dict[str, dict[str, Any]] = {}
+        self._builtins: list[dict[str, Any]] = []
+        self._remote_mcps: dict[str, dict[str, Any]] = {}
+        self._handlers: dict[str, Callable[[dict[str, Any]], str]] = {}
+
+    @property
+    def declarations(self) -> list[dict[str, Any]]:
+        return (
+            list(self._builtins)
+            + list(self._remote_mcps.values())
+            + list(self._declarations.values())
+        )
+
+    @property
+    def tool_names(self) -> list[str]:
+        return list(self._declarations.keys())
+
+    def add_builtin(self, tool_type: str) -> None:
+        entry = {"type": tool_type}
+        if entry not in self._builtins:
+            self._builtins.append(entry)
+
+    def add_remote_mcp(
+        self,
+        name: str,
+        url: str,
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
+        decl: dict[str, Any] = {"type": "mcp_server", "name": name, "url": url}
+        if headers:
+            decl["headers"] = headers
+        self._remote_mcps[name] = decl
+
+    def add_function(
+        self,
+        name: str,
+        description: str,
+        parameters: dict[str, Any],
+        handler: Callable[[dict[str, Any]], Any],
+    ) -> None:
+        self._declarations[name] = {
+            "type": "function",
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        }
+
+        def _wrapped(arguments: dict[str, Any]) -> str:
+            res = handler(arguments)
+            return res if isinstance(res, str) else json.dumps(res, default=str)
+
+        self._handlers[name] = _wrapped
+
+    def mount_local_mcp(
+        self,
+        mcp_client: LocalMCPClient,
+        prefix: Optional[str] = None,
+    ) -> list[str]:
+        mounted: list[str] = []
+        pfx = f"{prefix or mcp_client.name}__"
+        for tool in mcp_client.list_tools():
+            raw_name = tool["name"]
+            exposed_name = f"{pfx}{raw_name}"
+            schema = tool.get("inputSchema") or {"type": "object", "properties": {}}
+            self.add_function(
+                name=exposed_name,
+                description=f"[{mcp_client.name}] {tool.get('description', raw_name)}",
+                parameters=schema,
+                handler=lambda a, _c=mcp_client, _n=raw_name: _c.call_tool(_n, a),
+            )
+            mounted.append(exposed_name)
+        return mounted
+
+    def load_ai_function_lib(
+        self,
+        lib_dir: str = "/python/ai_function_lib",
+    ) -> list[str]:
+        """Discover Python functions in lib_dir and register them as native Gemini tools."""
+        loaded: list[str] = []
+        lib_path = Path(lib_dir)
+        if not lib_path.is_dir():
+            return loaded
+
+        for extra in (str(lib_path), "/python/custom_libs"):
+            if extra not in sys.path:
+                sys.path.insert(0, extra)
+
+        ignored = {"is_included"}
+        for py_file in sorted(lib_path.glob("*.py")):
+            if py_file.name.startswith("_"):
+                continue
+            module_name = py_file.stem
+            try:
+                spec = importlib.util.spec_from_file_location(module_name, py_file)
+                if not spec or not spec.loader:
+                    continue
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            except Exception as exc:
+                print(f"[ToolRegistry WARNING] Failed loading {py_file}: {exc}", file=sys.stderr)
+                continue
+
+            for func_name, func in inspect.getmembers(module, inspect.isfunction):
+                if func.__module__ != module_name or func_name.startswith("_") or func_name in ignored:
+                    continue
+
+                tool_name = f"{module_name}__{func_name}"
+                sig = inspect.signature(func)
+                doc = inspect.getdoc(func) or f"Executes {module_name}.{func_name}"
+                try:
+                    hints = get_type_hints(func)
+                except Exception:
+                    hints = {}
+
+                props: dict[str, Any] = {}
+                required: list[str] = []
+                for p_name, param in sig.parameters.items():
+                    if p_name in ("self", "cls"):
+                        continue
+                    hint = hints.get(p_name, str)
+                    origin = getattr(hint, "__origin__", hint)
+                    origin_name = getattr(origin, "__name__", str(origin)).lower()
+                    props[p_name] = {"type": self._PY_TO_JSON_TYPE.get(origin_name, "string")}
+                    if param.default is inspect.Parameter.empty:
+                        required.append(p_name)
+
+                schema: dict[str, Any] = {"type": "object", "properties": props}
+                if required:
+                    schema["required"] = required
+
+                def _make_caller(_fn=func, _sig=sig):
+                    def _call(arguments: dict[str, Any]) -> Any:
+                        bound = {k: v for k, v in (arguments or {}).items() if k in _sig.parameters}
+                        return _fn(**bound)
+                    return _call
+
+                self.add_function(
+                    name=tool_name,
+                    description=doc,
+                    parameters=schema,
+                    handler=_make_caller(),
+                )
+                loaded.append(tool_name)
+        return loaded
+
+    def execute(self, name: str, arguments: Optional[dict[str, Any]] = None) -> tuple[str, bool]:
+        fn = self._handlers.get(name)
+        if not fn:
+            return f"Unknown local tool: {name}", True
+        try:
+            return fn(arguments or {}), False
+        except Exception as exc:
+            return f"{type(exc).__name__}: {exc}", True
+
+
+# =============================================================================
+# NATIVE GOOGLE-GENAI ADAPTER (Models API + Interactions API)
+# =============================================================================
+class GenAICloudAdapter:
+    """
+    Pure `google-genai` SDK adapter supporting both:
+      - `client.models.generate_content` / `generate_content_stream`
+      - `client.interactions.create` (stateful turns, thinking, native tools & MCP)
     """
 
     _TOKEN_SPLIT_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 
     def __init__(
         self,
-        model_name: str,
+        model_name: str = DEFAULT_MODEL,
         api_key: Optional[str] = None,
         n_ctx: int = MAX_N_CTX_SIZE,
+        vertexai: bool = False,
         verbose: bool = False,
     ):
         self.model_name = self._normalize_model_id(model_name)
-        self.candidate_keys = _get_all_candidate_api_keys(api_key)
-        if not self.candidate_keys:
+        self.api_key = resolve_api_key(api_key)
+        if not self.api_key:
             raise ValueError(
-                "No Google API key provided. Pass -k/--api_key or set GEMINI_PRO_API_KEY, "
-                "GEMINI_API_KEY, AI_STUDIO_API_KEY, or GOOGLE_SERVICES_SPI_KEY."
+                "No Google API key found. Set AI_STUDIO_KEY or GEMINI_API_KEY, or pass -k."
             )
-        self.api_key = self.candidate_keys[0]
         self._n_ctx = int(n_ctx) if n_ctx and n_ctx > 0 else MAX_N_CTX_SIZE
+        self.vertexai = vertexai
         self.verbose = verbose
         self._closed = False
 
+        client_kwargs: dict[str, Any] = {"api_key": self.api_key}
+        if vertexai:
+            client_kwargs["vertexai"] = True
+        self.client = genai.Client(**client_kwargs)
+
     @staticmethod
     def _normalize_model_id(raw_model: Optional[str]) -> str:
-        """Maps legacy local GGUF paths or model aliases to valid Google Cloud model IDs."""
         if not raw_model:
-            return os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-
+            return DEFAULT_MODEL
         cleaned = raw_model.strip()
-        if cleaned.endswith(".gguf") or "/" in cleaned:
+        if cleaned.endswith(".gguf"):
             stem = Path(cleaned).stem.lower()
             if "gemma" in stem:
-                if "27b" in stem or "31b" in stem or "26b" in stem:
-                    return os.environ.get("GEMINI_MODEL", "gemma-3-27b-it")
-                if "12b" in stem or "9b" in stem:
-                    return os.environ.get("GEMINI_MODEL", "gemma-3-12b-it")
-                if "4b" in stem or "2b" in stem:
-                    return os.environ.get("GEMINI_MODEL", "gemma-3-4b-it")
-            return os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-
+                return "gemma-4-31b-it"
+            return "gemini-4-hydrogen"
         if cleaned.startswith("models/"):
             cleaned = cleaned[len("models/"):]
         return cleaned
+
+    @property
+    def is_gemma(self) -> bool:
+        return "gemma" in self.model_name.lower()
 
     def n_ctx(self) -> int:
         return self._n_ctx
 
     def tokenize(self, text_bytes: bytes, add_bos: bool = False) -> list[int]:
-        """Fast, zero-latency local token estimator compatible with count_text_tokens()."""
-        if isinstance(text_bytes, (bytes, bytearray)):
-            text = text_bytes.decode("utf-8", errors="ignore")
-        else:
-            text = str(text_bytes)
+        text = text_bytes.decode("utf-8", errors="ignore") if isinstance(text_bytes, (bytes, bytearray)) else str(text_bytes)
         if not text:
             return [1] if add_bos else []
-
         pieces = self._TOKEN_SPLIT_RE.findall(text)
-        approx_count = max(len(pieces), int(len(text) / 3.8))
-        if add_bos:
-            approx_count += 1
-        return [1] * max(1, approx_count)
+        approx = max(len(pieces), int(len(text) / 3.8)) + (1 if add_bos else 0)
+        return [1] * max(1, approx)
 
     def close(self) -> None:
         self._closed = True
+        try:
+            self.client.close()
+        except Exception:
+            pass
 
     @staticmethod
-    def _strip_markdown_json_fences(text: str) -> str:
-        """Ensures structured JSON responses are clean even if the model wraps them in ```json fences."""
+    def _parse_data_uri(data_uri: str) -> tuple[str, bytes]:
+        if not data_uri.startswith("data:") or "," not in data_uri:
+            raise ValueError(f"Unsupported media URI: {data_uri[:48]}...")
+        header, b64_payload = data_uri.split(",", 1)
+        mime_type = header[5:].split(";")[0].strip() or "application/octet-stream"
+        return mime_type, base64.b64decode(b64_payload)
+
+    @staticmethod
+    def _strip_json_fences(text: str) -> str:
         cleaned = text.strip()
         if cleaned.startswith("```"):
             lines = cleaned.splitlines()
@@ -474,430 +599,170 @@ class GoogleCloudModelAdapter:
         return cleaned
 
     @classmethod
-    def _sanitize_json_schema_for_google(cls, schema: Any) -> Any:
-        """
-        Recursively sanitizes JSON schemas for Google's API:
-        - Ensures OBJECT types never have empty `properties: {}` (which triggers HTTP 400).
-        - Strips unsupported keywords like `default` if present inside nested properties.
-        """
+    def _sanitize_schema(cls, schema: Any) -> Any:
         if not isinstance(schema, dict):
             return schema
-
         cleaned: dict[str, Any] = {}
         for k, v in schema.items():
             if k == "default":
                 continue
             if k == "properties" and isinstance(v, dict):
-                props = {pk: cls._sanitize_json_schema_for_google(pv) for pk, pv in v.items()}
-                if not props:
-                    props = {"_placeholder": {"type": "string"}}
-                cleaned[k] = props
+                props = {pk: cls._sanitize_schema(pv) for pk, pv in v.items()}
+                cleaned[k] = props or {"_placeholder": {"type": "string"}}
             elif k == "items" and isinstance(v, dict):
-                cleaned[k] = cls._sanitize_json_schema_for_google(v)
+                cleaned[k] = cls._sanitize_schema(v)
             else:
                 cleaned[k] = v
-
         if cleaned.get("type") == "object" and not cleaned.get("properties"):
             cleaned["properties"] = {"_placeholder": {"type": "string"}}
         return cleaned
 
     @staticmethod
-    def _parse_data_uri(data_uri: str) -> tuple[str, bytes]:
-        """Extracts (mime_type, raw_bytes) from a `data:<mime>;base64,<payload>` URL."""
-        if not data_uri.startswith("data:") or "," not in data_uri:
-            raise ValueError(f"Unsupported media URI format: {data_uri[:48]}...")
-        header, b64_payload = data_uri.split(",", 1)
-        mime_type = header[5:].split(";")[0].strip() or "application/octet-stream"
-        return mime_type, base64.b64decode(b64_payload)
+    def _filter_stops(stops: Optional[list[str]]) -> list[str]:
+        if not stops:
+            return []
+        legacy = {"<start_of_turn>", "<end_of_turn>", "<end_of_turn|>", "<|turn|>"}
+        return [s for s in stops if s and s not in legacy][:5]
 
-    def _convert_messages(
+    def _to_genai_contents(
         self,
         messages: list[dict[str, Any]],
         response_format: Optional[dict[str, Any]] = None,
-        fold_system_into_user: bool = False,
-        fold_schema_into_prompt: bool = False,
-    ) -> tuple[Optional[str], list[dict[str, Any]]]:
-        """
-        Converts OpenAI/Llama-cpp style messages (including multimodal image/video/audio data URIs)
-        into normalized Google API system_instruction + alternating user/model turns.
-        """
+        fold_system: bool = False,
+        fold_schema: bool = False,
+    ) -> tuple[Optional[str], list[genai_types.Content]]:
+        """Convert OpenAI/Project-Void message lists into native `genai_types.Content`."""
         system_chunks: list[str] = []
-        raw_turns: list[dict[str, Any]] = []
+        raw_turns: list[tuple[str, list[genai_types.Part]]] = []
 
         for msg in messages:
             role = str(msg.get("role", "user")).strip().lower()
             content = msg.get("content", "")
-
             if role in ("developer", "system"):
-                if isinstance(content, str):
-                    if content.strip():
-                        system_chunks.append(content.strip())
-                else:
-                    system_chunks.append(json.dumps(content))
+                txt = content.strip() if isinstance(content, str) else json.dumps(content)
+                if txt:
+                    system_chunks.append(txt)
                 continue
 
-            google_role = "model" if role in ("assistant", "model") else "user"
-            parts: list[dict[str, Any]] = []
+            g_role = "model" if role in ("assistant", "model") else "user"
+            parts: list[genai_types.Part] = []
 
             if isinstance(content, str):
-                parts.append({"type": "text", "text": content})
+                parts.append(genai_types.Part.from_text(text=content))
             elif isinstance(content, list):
                 for item in content:
                     if not isinstance(item, dict):
-                        parts.append({"type": "text", "text": str(item)})
+                        parts.append(genai_types.Part.from_text(text=str(item)))
                         continue
-                    p_type = item.get("type")
-                    if p_type == "text":
-                        txt = item.get("text", "")
-                        if txt:
-                            parts.append({"type": "text", "text": txt})
-                    elif p_type == "image_url":
+                    ptype = item.get("type")
+                    if ptype == "text" and item.get("text"):
+                        parts.append(genai_types.Part.from_text(text=item["text"]))
+                    elif ptype == "image_url":
                         url = item.get("image_url", {}).get("url", "")
                         if url.startswith("data:"):
-                            mime_type, raw_bytes = self._parse_data_uri(url)
-                            parts.append(
-                                {
-                                    "type": "inline_data",
-                                    "mime_type": mime_type,
-                                    "data": raw_bytes,
-                                }
-                            )
+                            mime, raw = self._parse_data_uri(url)
+                            parts.append(genai_types.Part.from_bytes(data=raw, mime_type=mime))
                         elif url:
-                            parts.append({"type": "text", "text": f"[Media URL: {url}]"})
+                            parts.append(genai_types.Part.from_text(text=f"[Media URL: {url}]"))
             else:
-                parts.append({"type": "text", "text": json.dumps(content, default=str)})
+                parts.append(genai_types.Part.from_text(text=json.dumps(content, default=str)))
 
             if not parts:
-                parts.append({"type": "text", "text": ""})
+                parts.append(genai_types.Part.from_text(text=""))
 
-            # Merge consecutive turns of the same role to satisfy strict Google turn alternation
-            if raw_turns and raw_turns[-1]["role"] == google_role:
-                raw_turns[-1]["parts"].extend(parts)
+            if raw_turns and raw_turns[-1][0] == g_role:
+                raw_turns[-1][1].extend(parts)
             else:
-                raw_turns.append({"role": google_role, "parts": parts})
+                raw_turns.append((g_role, parts))
 
         if not raw_turns:
-            raw_turns.append({"role": "user", "parts": [{"type": "text", "text": "Hello."}]})
+            raw_turns.append(("user", [genai_types.Part.from_text(text="Hello.")]))
+        if raw_turns[0][0] != "user":
+            raw_turns.insert(0, ("user", [genai_types.Part.from_text(text="Context:")]))
 
-        # Ensure first turn is 'user'
-        if raw_turns[0]["role"] != "user":
-            raw_turns.insert(0, {"role": "user", "parts": [{"type": "text", "text": "Context:"}]})
-
-        if response_format and response_format.get("type") == "json_object" and fold_schema_into_prompt:
+        if fold_schema and response_format and response_format.get("type") == "json_object":
             schema = response_format.get("schema")
-            schema_instruction = (
-                "IMPORTANT: Respond ONLY with a valid JSON object matching this exact JSON schema "
-                "(do not include markdown code fences or extra commentary):\n"
-                f"{json.dumps(schema)}"
+            system_chunks.append(
+                "Respond ONLY with a valid JSON object matching this schema:\n"
+                + json.dumps(schema)
                 if schema
-                else "IMPORTANT: Respond ONLY with a valid JSON object."
+                else "Respond ONLY with a valid JSON object."
             )
-            system_chunks.append(schema_instruction)
 
         system_instruction = "\n\n".join(system_chunks).strip() if system_chunks else None
-
-        if fold_system_into_user and system_instruction:
-            prefix_part = {
-                "type": "text",
-                "text": f"[SYSTEM INSTRUCTIONS]\n{system_instruction}\n[END SYSTEM INSTRUCTIONS]\n\n",
-            }
-            raw_turns[0]["parts"].insert(0, prefix_part)
+        if fold_system and system_instruction:
+            prefix = genai_types.Part.from_text(
+                text=f"[SYSTEM INSTRUCTIONS]\n{system_instruction}\n[END SYSTEM INSTRUCTIONS]\n\n"
+            )
+            raw_turns[0][1].insert(0, prefix)
             system_instruction = None
 
-        return system_instruction, raw_turns
+        contents = [genai_types.Content(role=r, parts=p) for r, p in raw_turns]
+        return system_instruction, contents
 
-    @staticmethod
-    def _filter_stop_sequences(stops: Optional[list[str]]) -> list[str]:
-        """Google Gemini API allows at most 5 stop_sequences and handles turn tokens natively."""
-        if not stops:
-            return []
-        filtered = [
-            s for s in stops
-            if s and s not in ("<start_of_turn>", "<end_of_turn>", "<end_of_turn|>", "<|turn|>")
-        ]
-        return filtered[:5]
-
-    @staticmethod
-    def _wrap_completion_response(text: str, model_name: str) -> dict[str, Any]:
-        return {
-            "id": f"chatcmpl-{int(time.time() * 1000)}",
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": model_name,
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": text,
-                    },
-                    "finish_reason": "stop",
-                }
-            ],
-        }
-
-    @staticmethod
-    def _wrap_stream_chunk(delta_text: str, model_name: str) -> dict[str, Any]:
-        return {
-            "id": f"chatcmpl-stream-{int(time.time() * 1000)}",
-            "object": "chat.completion.chunk",
-            "created": int(time.time()),
-            "model": model_name,
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {
-                        "content": delta_text,
-                    },
-                    "finish_reason": None,
-                }
-            ],
-        }
-
-    # -----------------------------------------------------------------------
-    # BACKEND 1: google-genai SDK (`from google import genai`)
-    # -----------------------------------------------------------------------
-    def _call_google_genai_sdk(
+    # -------------------------------------------------------------------------
+    # NATIVE MODELS API (`client.models.generate_content*`)
+    # -------------------------------------------------------------------------
+    def generate(
         self,
-        api_key: str,
-        use_vertex: bool,
         messages: list[dict[str, Any]],
-        max_tokens: int,
-        temperature: float,
-        top_p: float,
-        stop: Optional[list[str]],
-        stream: bool,
-        response_format: Optional[dict[str, Any]],
-        compat_mode: bool = False,
+        *,
+        max_tokens: int = 4096,
+        temperature: float = 0.2,
+        top_p: float = 0.9,
+        stop: Optional[list[str]] = None,
+        stream: bool = False,
+        response_format: Optional[dict[str, Any]] = None,
     ):
-        is_gemma = "gemma" in self.model_name.lower()
-        fold_sys = compat_mode or is_gemma
-        fold_schema = compat_mode or is_gemma
-
-        system_instruction, turns = self._convert_messages(
+        """Native `google-genai` Models API call returning text or a text-delta generator."""
+        fold = self.is_gemma
+        system_instruction, contents = self._to_genai_contents(
             messages=messages,
             response_format=response_format,
-            fold_system_into_user=fold_sys,
-            fold_schema_into_prompt=fold_schema,
+            fold_system=fold,
+            fold_schema=fold,
         )
-
-        client_kwargs: dict[str, Any] = {"api_key": api_key}
-        if use_vertex:
-            client_kwargs["vertexai"] = True
-        client = google_genai.Client(**client_kwargs)
-
-        sdk_contents: list[Any] = []
-        for turn in turns:
-            sdk_parts: list[Any] = []
-            for p in turn["parts"]:
-                if p["type"] == "text":
-                    sdk_parts.append(genai_types.Part.from_text(text=p["text"]))
-                elif p["type"] == "inline_data":
-                    sdk_parts.append(
-                        genai_types.Part.from_bytes(
-                            data=p["data"],
-                            mime_type=p["mime_type"],
-                        )
-                    )
-            sdk_contents.append(
-                genai_types.Content(role=turn["role"], parts=sdk_parts)
-            )
 
         cfg_kwargs: dict[str, Any] = {
             "max_output_tokens": int(max_tokens),
             "temperature": float(temperature),
             "top_p": float(top_p),
         }
-
-        stops = self._filter_stop_sequences(stop)
-        if stops and not compat_mode:
+        stops = self._filter_stops(stop)
+        if stops:
             cfg_kwargs["stop_sequences"] = stops
-
-        if system_instruction and not fold_sys:
+        if system_instruction and not fold:
             cfg_kwargs["system_instruction"] = system_instruction
 
-        is_json_mode = bool(response_format and response_format.get("type") == "json_object")
-        if is_json_mode and not fold_schema:
+        is_json = bool(response_format and response_format.get("type") == "json_object")
+        if is_json and not fold:
             cfg_kwargs["response_mime_type"] = "application/json"
-            raw_schema = response_format.get("schema")
-            if raw_schema:
-                cfg_kwargs["response_schema"] = self._sanitize_json_schema_for_google(raw_schema)
+            if response_format.get("schema"):
+                cfg_kwargs["response_schema"] = self._sanitize_schema(response_format["schema"])
 
         config = genai_types.GenerateContentConfig(**cfg_kwargs)
 
         if not stream:
-            resp = client.models.generate_content(
+            resp = self.client.models.generate_content(
                 model=self.model_name,
-                contents=sdk_contents,
+                contents=contents,
                 config=config,
             )
             text = getattr(resp, "text", None) or ""
-            if is_json_mode:
-                text = self._strip_markdown_json_fences(text)
-            return self._wrap_completion_response(text, self.model_name)
+            return self._strip_json_fences(text) if is_json else text
 
-        def _stream_generator():
-            resp_stream = client.models.generate_content_stream(
+        def _gen() -> Generator[str, None, None]:
+            for chunk in self.client.models.generate_content_stream(
                 model=self.model_name,
-                contents=sdk_contents,
+                contents=contents,
                 config=config,
-            )
-            for chunk in resp_stream:
-                chunk_text = getattr(chunk, "text", None)
-                if chunk_text:
-                    yield self._wrap_stream_chunk(chunk_text, self.model_name)
+            ):
+                txt = getattr(chunk, "text", None)
+                if txt:
+                    yield txt
 
-        return _stream_generator()
+        return _gen()
 
-    # -----------------------------------------------------------------------
-    # BACKEND 2: Direct REST / SSE Fallback (Zero external SDK dependency)
-    # -----------------------------------------------------------------------
-    def _build_rest_url(self, api_key: str, stream: bool, use_vertex: bool) -> str:
-        action = "streamGenerateContent" if stream else "generateContent"
-        encoded_key = urllib.parse.quote(api_key, safe="")
-        if use_vertex:
-            base = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{self.model_name}:{action}"
-        else:
-            base = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:{action}"
-        if stream:
-            return f"{base}?alt=sse&key={encoded_key}"
-        return f"{base}?key={encoded_key}"
-
-    def _build_rest_payload(
-        self,
-        messages: list[dict[str, Any]],
-        max_tokens: int,
-        temperature: float,
-        top_p: float,
-        stop: Optional[list[str]],
-        response_format: Optional[dict[str, Any]],
-        compat_mode: bool = False,
-    ) -> dict[str, Any]:
-        is_gemma = "gemma" in self.model_name.lower()
-        fold_sys = compat_mode or is_gemma
-        fold_schema = compat_mode or is_gemma
-
-        system_instruction, turns = self._convert_messages(
-            messages=messages,
-            response_format=response_format,
-            fold_system_into_user=fold_sys,
-            fold_schema_into_prompt=fold_schema,
-        )
-
-        contents: list[dict[str, Any]] = []
-        for turn in turns:
-            rest_parts: list[dict[str, Any]] = []
-            for p in turn["parts"]:
-                if p["type"] == "text":
-                    rest_parts.append({"text": p["text"]})
-                elif p["type"] == "inline_data":
-                    rest_parts.append(
-                        {
-                            "inlineData": {
-                                "mimeType": p["mime_type"],
-                                "data": base64.b64encode(p["data"]).decode("ascii"),
-                            }
-                        }
-                    )
-            contents.append({"role": turn["role"], "parts": rest_parts})
-
-        gen_config: dict[str, Any] = {
-            "maxOutputTokens": int(max_tokens),
-            "temperature": float(temperature),
-            "topP": float(top_p),
-        }
-        stops = self._filter_stop_sequences(stop)
-        if stops and not compat_mode:
-            gen_config["stopSequences"] = stops
-
-        is_json_mode = bool(response_format and response_format.get("type") == "json_object")
-        if is_json_mode and not fold_schema:
-            gen_config["responseMimeType"] = "application/json"
-            raw_schema = response_format.get("schema")
-            if raw_schema:
-                gen_config["responseSchema"] = self._sanitize_json_schema_for_google(raw_schema)
-
-        body: dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": gen_config,
-        }
-        if system_instruction and not fold_sys:
-            body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-        return body
-
-    @staticmethod
-    def _extract_text_from_rest_json(data: dict[str, Any]) -> str:
-        candidates = data.get("candidates") or []
-        if not candidates:
-            return ""
-        content = candidates[0].get("content") or {}
-        parts = content.get("parts") or []
-        return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-
-    def _call_rest_api(
-        self,
-        api_key: str,
-        use_vertex: bool,
-        messages: list[dict[str, Any]],
-        max_tokens: int,
-        temperature: float,
-        top_p: float,
-        stop: Optional[list[str]],
-        stream: bool,
-        response_format: Optional[dict[str, Any]],
-        compat_mode: bool = False,
-    ):
-        url = self._build_rest_url(api_key=api_key, stream=stream, use_vertex=use_vertex)
-        payload = self._build_rest_payload(
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            stop=stop,
-            response_format=response_format,
-            compat_mode=compat_mode,
-        )
-        req_bytes = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=req_bytes,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-
-        is_json_mode = bool(response_format and response_format.get("type") == "json_object")
-
-        if not stream:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                raw_body = resp.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw_body)
-                text = self._extract_text_from_rest_json(parsed)
-                if is_json_mode:
-                    text = self._strip_markdown_json_fences(text)
-                return self._wrap_completion_response(text, self.model_name)
-
-        def _sse_generator():
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        chunk_obj = json.loads(data_str)
-                        delta_text = self._extract_text_from_rest_json(chunk_obj)
-                        if delta_text:
-                            yield self._wrap_stream_chunk(delta_text, self.model_name)
-                    except Exception:
-                        continue
-
-        return _sse_generator()
-
-    # -----------------------------------------------------------------------
-    # UNIFIED DISPATCHER WITH AUTOMATIC ENDPOINT & COMPATIBILITY FAILOVER
-    # -----------------------------------------------------------------------
     def create_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -906,244 +771,406 @@ class GoogleCloudModelAdapter:
         top_p: float = 0.9,
         stop: Optional[list[str]] = None,
         stream: bool = False,
-        repeat_penalty: float = 1.0,
-        frequency_penalty: float = 0.0,
-        presence_penalty: float = 0.0,
         response_format: Optional[dict[str, Any]] = None,
-        **kwargs,
+        **_unused,
+    ):
+        """Legacy llama.cpp/OpenAI-shaped wrapper around native `generate()` for Pyro5 callers."""
+        if not stream:
+            text = self.generate(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                stop=stop,
+                stream=False,
+                response_format=response_format,
+            )
+            return {
+                "id": f"genai-{int(time.time() * 1000)}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": self.model_name,
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
+                ],
+            }
+
+        def _chunk_gen():
+            for delta in self.generate(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                stop=stop,
+                stream=True,
+                response_format=response_format,
+            ):
+                yield {
+                    "id": f"genai-stream-{int(time.time() * 1000)}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": self.model_name,
+                    "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": None}],
+                }
+
+        return _chunk_gen()
+
+    # -------------------------------------------------------------------------
+    # NATIVE INTERACTIONS API (`client.interactions.create`) + TOOL/MCP LOOP
+    # -------------------------------------------------------------------------
+    def interact(
+        self,
+        user_input: Any,
+        *,
+        registry: Optional[ToolRegistry] = None,
+        system_instruction: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        max_output_tokens: int = 8192,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = "high",
+        store: bool = True,
+        max_tool_rounds: int = 12,
+        on_tool_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
     ):
         """
-        Executes chat completion against Google Cloud API with automatic failover across:
-        - Standard Developer API (AI Studio) and Vertex Express Mode (for `AQ.` keys)
-        - Compatibility mode (for Gemma/custom models that reject system_instruction or response_schema)
+        Run one stateful turn using `client.interactions.create`, automatically
+        executing any local Python, shell, or loopback MCP `function_call` steps.
         """
-        last_error: Optional[Exception] = None
+        gen_config: dict[str, Any] = {"max_output_tokens": int(max_output_tokens)}
+        if temperature is not None:
+            gen_config["temperature"] = float(temperature)
+        if thinking_level and not self.is_gemma:
+            gen_config["thinking_level"] = thinking_level
 
-        # Build attempts across available keys and endpoint modes
-        attempts: list[tuple[str, bool, bool]] = []
-        for key in self.candidate_keys:
-            is_aq_key = key.startswith("AQ.")
-            if is_aq_key:
-                attempts.append((key, False, False))
-                attempts.append((key, True, False))
-                attempts.append((key, False, True))
-                attempts.append((key, True, True))
-            else:
-                attempts.append((key, False, False))
-                attempts.append((key, False, True))
+        tools = registry.declarations if registry else []
+        # Multi-round tool calls require server-side state so `previous_interaction_id` can chain
+        effective_store = True if tools else store
+        current_input: Any = user_input
+        prev_id = previous_interaction_id
 
-        for api_key, use_vertex, compat_mode in attempts:
-            try:
-                if _HAS_GOOGLE_GENAI:
-                    return self._call_google_genai_sdk(
-                        api_key=api_key,
-                        use_vertex=use_vertex,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        top_p=top_p,
-                        stop=stop,
-                        stream=stream,
-                        response_format=response_format,
-                        compat_mode=compat_mode,
-                    )
-                else:
-                    return self._call_rest_api(
-                        api_key=api_key,
-                        use_vertex=use_vertex,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        top_p=top_p,
-                        stop=stop,
-                        stream=stream,
-                        response_format=response_format,
-                        compat_mode=compat_mode,
-                    )
-            except Exception as err:
-                last_error = err
-                if self.verbose:
-                    print(
-                        f"[CLOUD ADAPTER RETRY] model={self.model_name} vertex={use_vertex} "
-                        f"compat={compat_mode} -> {type(err).__name__}: {err}",
-                        file=sys.stderr,
-                    )
-                continue
+        for _ in range(max_tool_rounds):
+            kwargs: dict[str, Any] = {
+                "model": self.model_name,
+                "input": current_input,
+                "generation_config": gen_config,
+                "store": effective_store,
+            }
+            if tools:
+                kwargs["tools"] = tools
+            if prev_id:
+                kwargs["previous_interaction_id"] = prev_id
+            if system_instruction and not prev_id:
+                kwargs["system_instruction"] = system_instruction
 
-        raise RuntimeError(
-            f"Google Cloud API call failed for model '{self.model_name}': {last_error}"
-        ) from last_error
+            interaction = self.client.interactions.create(**kwargs)
+            prev_id = interaction.id
+
+            pending_calls = [
+                step for step in (interaction.steps or [])
+                if getattr(step, "type", None) == "function_call"
+            ]
+            if not pending_calls or interaction.status != "requires_action" or registry is None:
+                return interaction
+
+            result_steps: list[dict[str, Any]] = []
+            for call in pending_calls:
+                call_args = call.arguments or {}
+                if on_tool_call:
+                    on_tool_call(call.name, call_args)
+                elif self.verbose:
+                    print(f"  [tool -> {call.name}] args={call_args}", file=sys.stderr)
+                out_text, is_err = registry.execute(call.name, call_args)
+                result_steps.append(
+                    {
+                        "type": "function_result",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "result": out_text,
+                        "is_error": is_err,
+                    }
+                )
+            current_input = result_steps
+
+        raise RuntimeError(f"Exceeded {max_tool_rounds} tool-calling rounds.")
+
+    def stream_interact(
+        self,
+        user_input: Any,
+        *,
+        registry: Optional[ToolRegistry] = None,
+        system_instruction: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        max_output_tokens: int = 8192,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = "high",
+        store: bool = True,
+        on_interaction_id: Optional[Callable[[str], None]] = None,
+    ) -> Generator[str, None, None]:
+        """Stream text deltas directly from `client.interactions.create(stream=True)`."""
+        gen_config: dict[str, Any] = {"max_output_tokens": int(max_output_tokens)}
+        if temperature is not None:
+            gen_config["temperature"] = float(temperature)
+        if thinking_level and not self.is_gemma:
+            gen_config["thinking_level"] = thinking_level
+
+        kwargs: dict[str, Any] = {
+            "model": self.model_name,
+            "input": user_input,
+            "generation_config": gen_config,
+            "store": store,
+            "stream": True,
+        }
+        if registry and registry.declarations:
+            kwargs["tools"] = registry.declarations
+        if previous_interaction_id:
+            kwargs["previous_interaction_id"] = previous_interaction_id
+        if system_instruction and not previous_interaction_id:
+            kwargs["system_instruction"] = system_instruction
+
+        stream_resp = self.client.interactions.create(**kwargs)
+        for event in stream_resp:
+            etype = getattr(event, "event_type", None)
+            if etype == "step.delta":
+                delta = getattr(event, "delta", None)
+                if getattr(delta, "type", None) == "text" and getattr(delta, "text", None):
+                    yield delta.text
+            elif etype in ("interaction.created", "interaction.completed"):
+                inter = getattr(event, "interaction", None)
+                iid = getattr(inter, "id", None)
+                if iid and on_interaction_id:
+                    on_interaction_id(iid)
 
 
-# ===========================================================================
-# PYRO5 SERVER IMPLEMENTATION (100% SIGNATURE-COMPATIBLE)
-# ===========================================================================
+# Backward-compatible class alias
+GoogleCloudModelAdapter = GenAICloudAdapter
+
+
+# =============================================================================
+# PYRO5 & LOCAL SERVICE CLASS (`AIStudioGemmaServer`)
+# =============================================================================
 @Pyro5.api.expose
 class AIStudioGemmaServer:
-    TARGET_STOPS = [
-        "User:",
-        "<turn>",
-        "</turn>",
-        "<|turn|>",
-        "<start_of_turn>",
-        "<end_of_turn|>",
-        "<end_of_turn>",
-    ]
+    TARGET_STOPS = ["User:", "<turn>", "</turn>"]
 
     _ABBREVIATIONS = {
         "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.",
         "etc.", "e.g.", "i.e.", "fig.", "inc.", "ltd.", "co.", "corp.",
         "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.",
-        "sept.", "oct.", "nov.", "dec.", "py.", "v."
+        "sept.", "oct.", "nov.", "dec.", "py.", "v.",
     }
-
     _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
     @staticmethod
-    def system_instruction(instructions) -> list[dict]:
-        instructions = (
-            json.dumps(instructions, indent=2)
-            if isinstance(instructions, dict)
-            else instructions
-        )
-        return [{"role": "developer", "content": instructions}]
+    def system_instruction(instructions: Any) -> list[dict[str, str]]:
+        text = json.dumps(instructions, indent=2) if isinstance(instructions, dict) else str(instructions)
+        return [{"role": "developer", "content": text}]
 
     @staticmethod
-    def user_message(prompt) -> dict:
+    def user_message(prompt: str) -> dict[str, str]:
         return {"role": "user", "content": prompt}
 
     @staticmethod
-    def basic_message(instructions, prompt) -> list[dict]:
+    def basic_message(instructions: str, prompt: str) -> list[dict[str, str]]:
         return [
             {"role": "developer", "content": instructions},
             {"role": "user", "content": prompt},
         ]
 
     @staticmethod
-    def get_text_content(response):
+    def get_text_content(response: Any) -> str:
+        if isinstance(response, str):
+            return response.strip()
+        if hasattr(response, "output_text"):
+            return (response.output_text or "").strip()
         return str(response["choices"][0]["message"]["content"]).strip()
 
     def __init__(
         self,
         verbose: bool = False,
-        override_ctx: int = args.override_ctx
+        override_ctx: int = 0,
+        model_name: Optional[str] = None,
+        api_key: Optional[str] = None,
+        thinking_level: Optional[str] = None,
+        ai_function_lib: Optional[str] = None,
+        enable_google_search: bool = False,
     ):
         global _ACTIVE_SERVER_INSTANCE
-        self.is_ready: bool = False
+        self.is_ready = False
         self.media = MediaServer()
         self.verbose = verbose
         self.inference_lock = threading.RLock()
         self._model_closed = False
 
+        chosen_model = model_name or getattr(args, "model", DEFAULT_MODEL)
+        chosen_key = api_key if api_key is not None else getattr(args, "key", None)
+        chosen_ctx = override_ctx or getattr(args, "override_ctx", 0)
+        self.thinking_level = thinking_level or getattr(args, "thinking", "high")
+        self.ai_function_lib = ai_function_lib or getattr(args, "ai_function_lib", "/python/ai_function_lib")
 
-
-        self.model_name = GoogleCloudModelAdapter._normalize_model_id(args.model)
-        self.api_key = os.getenv("AI_STUDIO_KEY")
-
+        self.model_name = GenAICloudAdapter._normalize_model_id(chosen_model)
         self.device = "google_cloud"
         self.batch_threads = LOGICAL_CORES_INT
         self.chat_handler = None
+        self.target_n_ctx = min(int(chosen_ctx), MAX_N_CTX_SIZE) if chosen_ctx > 0 else MAX_N_CTX_SIZE
 
-        target_n_ctx = MAX_N_CTX_SIZE
-        if override_ctx and override_ctx > 0:
-            target_n_ctx = min(int(override_ctx), MAX_N_CTX_SIZE)
-        self.target_n_ctx = target_n_ctx
-
-        print(
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            f"[GOOGLE CLOUD AI SERVICE] Model: {self.model_name} | "
-            f"Context Window: {self.target_n_ctx:,} | "
-            f"SDK: {'google-genai' if _HAS_GOOGLE_GENAI else 'REST-HTTPS'}"
-        )
-
-        self.model = GoogleCloudModelAdapter(
+        self.model = GenAICloudAdapter(
             model_name=self.model_name,
-            api_key=self.api_key,
+            api_key=chosen_key,
             n_ctx=self.target_n_ctx,
             verbose=self.verbose,
         )
-        # Share the same multimodal cloud adapter for projector_model references
+        self.api_key = self.model.api_key
         self.projector_model = self.model
 
-        effective_budget_ctx = (
-            min(target_n_ctx, 91_000) if override_ctx == 0 else target_n_ctx
-        )
-        scaled_bank_budget = min(40_000, max(4_096, int(effective_budget_ctx * 0.45)))
-        self.budget = TokenBudgetConfig(
-            max_n_ctx=effective_budget_ctx,
-            context_bank_budget=scaled_bank_budget,
-        )
+        # Native tool & MCP registry + Interactions session state
+        self.tools = ToolRegistry()
+        if enable_google_search:
+            self.tools.add_builtin("google_search")
+        self._last_interaction_id: Optional[str] = None
+        self._default_system_instruction: Optional[str] = None
+
+        # Token budget & context bank
+        effective_ctx = min(self.target_n_ctx, 91_000) if chosen_ctx == 0 else self.target_n_ctx
+        scaled_bank = min(40_000, max(4_096, int(effective_ctx * 0.45)))
+        self.budget = TokenBudgetConfig(max_n_ctx=effective_ctx, context_bank_budget=scaled_bank)
         self._token_cache: dict[str, int] = {}
         self._context_bank: dict[str, ContextBankItem] = {}
+
+        if self.verbose:
+            print(
+                f"[GOOGLE GENAI SERVICE] Model: {self.model_name} | "
+                f"Context: {self.target_n_ctx:,} | SDK: google-genai {getattr(genai, '__version__', '')}"
+            )
+
         _ACTIVE_SERVER_INSTANCE = self
-        self.is_ready: bool = True
+        self.is_ready = True
 
-    # =========================================================================
-    # TOKEN MANAGEMENT, EPHEMERAL VISION PRUNER, & CONTEXT BANK ('M' & 'V' KEYS)
-    # =========================================================================
+    # -------------------------------------------------------------------------
+    # STATEFUL INTERACTIONS, SHELL TOOLS & MCP CONNECTORS
+    # -------------------------------------------------------------------------
+    def connect_mcp_chat(
+        self,
+        url: Optional[str] = None,
+        participant: str = "gideon",
+        prefix: str = "chat",
+        port: int = DEFAULT_MCP_CHAT_PORT,
+        path: str = DEFAULT_MCP_CHAT_PATH,
+    ) -> list[str]:
+        """Mount a local loopback MCP chat connector (mq-conversation-hub or void-chat)."""
+        target_url = url or build_loopback_mcp_url(DEFAULT_MCP_CHAT_HOST, port, path)
+        headers = {"X-MX-Participant": participant} if participant else {}
+        client = LocalMCPClient(name=prefix, url=target_url, headers=headers)
+        return self.tools.mount_local_mcp(client, prefix=prefix)
 
+    def connect_local_shell(
+        self,
+        root_dir: Optional[str] = "/python",
+        unrestricted: bool = False,
+        prefix: str = "shell",
+    ) -> list[str]:
+        """Mount local bash & file tools directly from `aiStudio_shell_service`."""
+        custom_libs_dir = str(Path(__file__).resolve().parent)
+        if custom_libs_dir not in sys.path:
+            sys.path.insert(0, custom_libs_dir)
+        import aiStudio_shell_service
+        return aiStudio_shell_service.register_shell_tools(
+            self.tools,
+            root_dir=None if unrestricted else root_dir,
+            prefix=prefix,
+        )
+
+    def add_remote_mcp(
+        self,
+        name: str,
+        url: str,
+        bearer_token: Optional[str] = None,
+    ) -> None:
+        """Attach a publicly reachable HTTPS MCP server directly to Interactions API."""
+        headers = {"Authorization": f"Bearer {bearer_token}"} if bearer_token else None
+        self.tools.add_remote_mcp(name=name, url=url, headers=headers)
+
+    def load_local_tools(self, lib_dir: Optional[str] = None) -> list[str]:
+        """Register `/python/ai_function_lib/*.py` functions as native Gemini tools."""
+        return self.tools.load_ai_function_lib(lib_dir or self.ai_function_lib)
+
+    def reset_session(self) -> None:
+        self._last_interaction_id = None
+
+    def set_system_instruction(self, text: str) -> None:
+        self._default_system_instruction = text
+
+    def chat(
+        self,
+        prompt: str,
+        *,
+        system_instruction: Optional[str] = None,
+        max_new_tokens: int = 8192,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
+        stateless: bool = False,
+        on_tool_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
+    ) -> str:
+        """
+        Stateful multi-turn chat using `client.interactions.create` with automatic
+        native tool, shell, and MCP execution.
+        """
+        sys_inst = system_instruction or self._default_system_instruction
+        bank_text, _ = self._get_context_bank_block()
+        if bank_text:
+            sys_inst = f"{sys_inst}\n\n{bank_text}" if sys_inst else bank_text
+
+        with self.inference_lock:
+            interaction = self.model.interact(
+                prompt,
+                registry=self.tools,
+                system_instruction=sys_inst,
+                previous_interaction_id=None if stateless else self._last_interaction_id,
+                max_output_tokens=max_new_tokens,
+                temperature=temperature,
+                thinking_level=thinking_level or self.thinking_level,
+                store=not stateless,
+                on_tool_call=on_tool_call,
+            )
+            if not stateless:
+                self._last_interaction_id = interaction.id
+            return (interaction.output_text or "").strip()
+
+    def stream_chat(
+        self,
+        prompt: str,
+        *,
+        system_instruction: Optional[str] = None,
+        max_new_tokens: int = 8192,
+        temperature: Optional[float] = None,
+        thinking_level: Optional[str] = None,
+        stateless: bool = False,
+    ) -> Generator[str, None, None]:
+        """Stream text deltas from `client.interactions.create(stream=True)`."""
+        sys_inst = system_instruction or self._default_system_instruction
+        bank_text, _ = self._get_context_bank_block()
+        if bank_text:
+            sys_inst = f"{sys_inst}\n\n{bank_text}" if sys_inst else bank_text
+
+        def _capture_id(iid: str) -> None:
+            if not stateless:
+                self._last_interaction_id = iid
+
+        with self.inference_lock:
+            yield from self.model.stream_interact(
+                prompt,
+                registry=self.tools,
+                system_instruction=sys_inst,
+                previous_interaction_id=None if stateless else self._last_interaction_id,
+                max_output_tokens=max_new_tokens,
+                temperature=temperature,
+                thinking_level=thinking_level or self.thinking_level,
+                store=not stateless,
+                on_interaction_id=_capture_id,
+            )
+
+    # -------------------------------------------------------------------------
+    # TOKEN BUDGET & CONTEXT BANK (Preserved Pyro5 Contract)
+    # -------------------------------------------------------------------------
     def configure_token_budget(
         self,
         max_n_ctx: Optional[int] = None,
@@ -1153,18 +1180,11 @@ class AIStudioGemmaServer:
         vision_ttl_seconds: Optional[float] = None,
         safety_margin: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Pyro5 endpoint to dynamically tune token budgets at runtime."""
         if max_n_ctx is not None and max_n_ctx > 0:
             self.budget.max_n_ctx = min(int(max_n_ctx), self.target_n_ctx)
         if context_bank_budget is not None and context_bank_budget >= 0:
-            max_safe_bank = max(
-                0,
-                self.get_effective_n_ctx()
-                - self.budget.system_budget
-                - self.budget.safety_margin
-                - 1024,
-            )
-            self.budget.context_bank_budget = min(int(context_bank_budget), max_safe_bank)
+            max_safe = max(0, self.get_effective_n_ctx() - self.budget.system_budget - self.budget.safety_margin - 1024)
+            self.budget.context_bank_budget = min(int(context_bank_budget), max_safe)
         if vision_frame_budget is not None and vision_frame_budget >= 0:
             self.budget.vision_frame_budget = int(vision_frame_budget)
         if max_active_vision_frames is not None and max_active_vision_frames >= 0:
@@ -1173,7 +1193,6 @@ class AIStudioGemmaServer:
             self.budget.vision_ttl_seconds = float(vision_ttl_seconds)
         if safety_margin is not None and safety_margin >= 64:
             self.budget.safety_margin = int(safety_margin)
-
         return {
             "effective_n_ctx": self.get_effective_n_ctx(),
             "context_bank_budget": self.budget.context_bank_budget,
@@ -1184,108 +1203,65 @@ class AIStudioGemmaServer:
         }
 
     def get_effective_n_ctx(self) -> int:
-        model_ctx = getattr(self, "target_n_ctx", MAX_N_CTX_SIZE)
-        if hasattr(self, "model") and self.model is not None and hasattr(self.model, "n_ctx"):
-            try:
-                raw_ctx = int(self.model.n_ctx())
-                if raw_ctx > 0:
-                    model_ctx = raw_ctx
-            except Exception:
-                pass
-        return min(model_ctx, self.budget.max_n_ctx)
+        return min(self.model.n_ctx(), self.budget.max_n_ctx)
 
     def count_text_tokens(self, text: str, add_bos: bool = False) -> int:
         if not text:
             return 0
-
-        cache_key = hashlib.sha256(f"{int(add_bos)}:{text}".encode("utf-8")).hexdigest()
-        cached = self._token_cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-        if hasattr(self, "model") and self.model is not None:
-            tokens = self.model.tokenize(text.encode("utf-8"), add_bos=add_bos)
-            count = len(tokens)
-        else:
-            count = max(1, len(text) // 4)
-
+        key = hashlib.sha256(f"{int(add_bos)}:{text}".encode("utf-8")).hexdigest()
+        if key in self._token_cache:
+            return self._token_cache[key]
+        count = len(self.model.tokenize(text.encode("utf-8"), add_bos=add_bos))
         if len(self._token_cache) > 4096:
             self._token_cache.clear()
-        self._token_cache[cache_key] = count
+        self._token_cache[key] = count
         return count
 
     @staticmethod
     def _message_has_image(message: dict[str, Any]) -> bool:
         content = message.get("content")
-        if not isinstance(content, list):
-            return False
-        return any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
+        return isinstance(content, list) and any(
+            isinstance(p, dict) and p.get("type") == "image_url" for p in content
+        )
 
     def count_message_tokens(self, message: dict[str, Any]) -> int:
         if "_cached_tokens" in message and not self._message_has_image(message):
             return int(message["_cached_tokens"])
-
         total = self.budget.jinja_turn_overhead
         content = message.get("content", "")
-
         if isinstance(content, str):
-            total += self.count_text_tokens(content, add_bos=False)
+            total += self.count_text_tokens(content)
         elif isinstance(content, list):
             for part in content:
                 if not isinstance(part, dict):
                     continue
-                p_type = part.get("type")
-                if p_type == "text":
-                    total += self.count_text_tokens(part.get("text", ""), add_bos=False)
-                elif p_type == "image_url":
+                if part.get("type") == "text":
+                    total += self.count_text_tokens(part.get("text", ""))
+                elif part.get("type") == "image_url":
                     total += self.budget.estimated_tokens_per_image
         else:
-            total += self.count_text_tokens(json.dumps(content, default=str), add_bos=False)
-
+            total += self.count_text_tokens(json.dumps(content, default=str))
         if not self._message_has_image(message):
             message["_cached_tokens"] = total
         return total
 
-    # --- Context Bank ('M' key) Pyro5 Endpoints ---
-
     def add_to_context_bank(self, filename: str, content: str) -> dict[str, Any]:
         formatted = f"--- FILE: {filename} ---\n{content}\n--- END FILE: {filename} ---\n"
-        file_tokens = self.count_text_tokens(formatted, add_bos=False)
-
-        current_bank_tokens = sum(
-            item.token_count for k, item in self._context_bank.items() if k != filename
-        )
-
-        if current_bank_tokens + file_tokens > self.budget.context_bank_budget:
-            remaining = max(0, self.budget.context_bank_budget - current_bank_tokens)
+        file_tokens = self.count_text_tokens(formatted)
+        current = sum(item.token_count for k, item in self._context_bank.items() if k != filename)
+        if current + file_tokens > self.budget.context_bank_budget:
+            rem = max(0, self.budget.context_bank_budget - current)
             return {
-                "accepted": False,
-                "filename": filename,
-                "file_tokens": file_tokens,
-                "total_bank_tokens": current_bank_tokens,
-                "budget": self.budget.context_bank_budget,
-                "message": (
-                    f"Rejected '{filename}' ({file_tokens:,} tokens): exceeds remaining "
-                    f"Context Bank budget ({remaining:,} / {self.budget.context_bank_budget:,} tokens)."
-                ),
+                "accepted": False, "filename": filename, "file_tokens": file_tokens,
+                "total_bank_tokens": current, "budget": self.budget.context_bank_budget,
+                "message": f"Rejected '{filename}' ({file_tokens:,} tokens): exceeds remaining budget ({rem:,}).",
             }
-
-        self._context_bank[filename] = ContextBankItem(
-            filename=filename,
-            content=formatted,
-            token_count=file_tokens,
-        )
-        new_total = current_bank_tokens + file_tokens
+        self._context_bank[filename] = ContextBankItem(filename, formatted, file_tokens)
+        new_total = current + file_tokens
         return {
-            "accepted": True,
-            "filename": filename,
-            "file_tokens": file_tokens,
-            "total_bank_tokens": new_total,
-            "budget": self.budget.context_bank_budget,
-            "message": (
-                f"Loaded '{filename}' ({file_tokens:,} tokens). "
-                f"Context Bank: {new_total:,} / {self.budget.context_bank_budget:,} tokens."
-            ),
+            "accepted": True, "filename": filename, "file_tokens": file_tokens,
+            "total_bank_tokens": new_total, "budget": self.budget.context_bank_budget,
+            "message": f"Loaded '{filename}' ({file_tokens:,} tokens). Bank: {new_total:,} / {self.budget.context_bank_budget:,}.",
         }
 
     def remove_from_context_bank(self, filename: str) -> bool:
@@ -1310,14 +1286,8 @@ class AIStudioGemmaServer:
         header = "[CONTEXT BANK - ACTIVE UPLOADED FILES]\n"
         body = "\n".join(item.content for item in self._context_bank.values())
         footer = "\n[END CONTEXT BANK]"
-        full_text = f"{header}{body}{footer}"
-        total_tokens = (
-            sum(item.token_count for item in self._context_bank.values())
-            + self.count_text_tokens(header + footer, add_bos=False)
-        )
-        return full_text, total_tokens
-
-    # --- Ephemeral Vision Frame Pruner ('V' Key) ---
+        total_tokens = sum(i.token_count for i in self._context_bank.values()) + self.count_text_tokens(header + footer)
+        return f"{header}{body}{footer}", total_tokens
 
     def prune_ephemeral_vision_frames(
         self,
@@ -1326,67 +1296,43 @@ class AIStudioGemmaServer:
     ) -> list[dict[str, Any]]:
         if not messages:
             return []
-
         now = now or time.time()
-        kept_historical_frames = 0
-        used_vision_tokens = 0
+        kept_frames = 0
+        used_tokens = 0
         last_idx = len(messages) - 1
-        pruned_messages: list[dict[str, Any]] = [None] * len(messages)  # type: ignore
+        out: list[dict[str, Any]] = [{}] * len(messages)
 
         for idx in range(last_idx, -1, -1):
             msg = messages[idx]
             content = msg.get("content")
-
             if idx == last_idx or not isinstance(content, list) or not self._message_has_image(msg):
-                pruned_messages[idx] = dict(msg)
+                out[idx] = dict(msg)
                 continue
-
-            msg_ts = msg.get("_timestamp")
-            is_expired = (
-                self.budget.vision_ttl_seconds > 0
-                and msg_ts is not None
-                and (now - float(msg_ts)) > self.budget.vision_ttl_seconds
-            )
-
+            ts = msg.get("_timestamp")
+            expired = self.budget.vision_ttl_seconds > 0 and ts is not None and (now - float(ts)) > self.budget.vision_ttl_seconds
             new_parts: list[dict[str, Any]] = []
             for part in reversed(content):
                 if isinstance(part, dict) and part.get("type") == "image_url":
-                    can_keep = (
-                        not is_expired
-                        and kept_historical_frames < self.budget.max_active_vision_frames
-                        and (used_vision_tokens + self.budget.estimated_tokens_per_image)
-                        <= self.budget.vision_frame_budget
-                    )
-                    if can_keep:
+                    if (
+                        not expired
+                        and kept_frames < self.budget.max_active_vision_frames
+                        and (used_tokens + self.budget.estimated_tokens_per_image) <= self.budget.vision_frame_budget
+                    ):
                         new_parts.append(part)
-                        kept_historical_frames += 1
-                        used_vision_tokens += self.budget.estimated_tokens_per_image
+                        kept_frames += 1
+                        used_tokens += self.budget.estimated_tokens_per_image
                 else:
                     new_parts.append(part)
-
             new_parts.reverse()
-            msg_copy = dict(msg)
-
-            has_remaining_images = any(
-                isinstance(p, dict) and p.get("type") == "image_url" for p in new_parts
-            )
-            if not has_remaining_images:
-                text_fragments = [
-                    p.get("text", "")
-                    for p in new_parts
-                    if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
-                ]
-                collapsed_text = "\n".join(text_fragments).strip()
-                msg_copy["content"] = collapsed_text or "[ephemeral camera frame pruned]"
-                msg_copy.pop("_cached_tokens", None)
+            copy_msg = dict(msg)
+            if not any(isinstance(p, dict) and p.get("type") == "image_url" for p in new_parts):
+                texts = [p.get("text", "") for p in new_parts if isinstance(p, dict) and p.get("type") == "text" and p.get("text")]
+                copy_msg["content"] = "\n".join(texts).strip() or "[ephemeral camera frame pruned]"
+                copy_msg.pop("_cached_tokens", None)
             else:
-                msg_copy["content"] = new_parts
-
-            pruned_messages[idx] = msg_copy
-
-        return pruned_messages
-
-    # --- Message Normalization & Turn-Safe Sliding Window Pruner ---
+                copy_msg["content"] = new_parts
+            out[idx] = copy_msg
+        return out
 
     def _normalize_messages_list(self, messages: Any) -> list[dict[str, Any]]:
         if isinstance(messages, str):
@@ -1394,15 +1340,13 @@ class AIStudioGemmaServer:
                 messages = json.loads(messages)
             except Exception:
                 return [{"role": "user", "content": messages}]
-
         if isinstance(messages, dict):
-            if "messages" in messages and isinstance(messages["messages"], list):
+            if isinstance(messages.get("messages"), list):
                 messages = messages["messages"]
             elif "role" in messages:
                 messages = [messages]
             else:
                 return [{"role": "user", "content": json.dumps(messages)}]
-
         flat: list[dict[str, Any]] = []
         if isinstance(messages, list):
             for item in messages:
@@ -1415,16 +1359,13 @@ class AIStudioGemmaServer:
                 elif isinstance(item, dict):
                     if "role" in item:
                         flat.append(dict(item))
-                    elif "messages" in item and isinstance(item["messages"], list):
-                        for sub in item["messages"]:
-                            if isinstance(sub, dict) and "role" in sub:
-                                flat.append(dict(sub))
+                    elif isinstance(item.get("messages"), list):
+                        flat.extend(dict(s) for s in item["messages"] if isinstance(s, dict) and "role" in s)
                     else:
                         flat.append({"role": "user", "content": json.dumps(item)})
                 elif isinstance(item, str):
                     flat.append({"role": "user", "content": item})
-
-        return flat if flat else [{"role": "user", "content": str(messages)}]
+        return flat or [{"role": "user", "content": str(messages)}]
 
     def prepare_budgeted_payload(
         self,
@@ -1434,1152 +1375,492 @@ class AIStudioGemmaServer:
     ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
         effective_n_ctx = self.get_effective_n_ctx()
         normalized = self._normalize_messages_list(messages)
+        working = self.prune_ephemeral_vision_frames(normalized) if apply_vision_pruning else normalized
 
-        working_msgs = (
-            self.prune_ephemeral_vision_frames(normalized)
-            if apply_vision_pruning
-            else normalized
-        )
-
-        pinned_msgs: list[dict[str, Any]] = []
-        chat_turns: list[dict[str, Any]] = []
-
-        for m in working_msgs:
-            if m.get("role") in ("developer", "system"):
-                pinned_msgs.append(dict(m))
-            else:
-                chat_turns.append(dict(m))
+        pinned = [dict(m) for m in working if m.get("role") in ("developer", "system")]
+        turns = [dict(m) for m in working if m.get("role") not in ("developer", "system")]
 
         bank_text, bank_tokens = self._get_context_bank_block()
         if bank_text:
-            if pinned_msgs and isinstance(pinned_msgs[0].get("content"), str):
-                combined_sys = f"{pinned_msgs[0]['content']}\n\n{bank_text}"
-                pinned_msgs[0] = {"role": pinned_msgs[0]["role"], "content": combined_sys}
+            if pinned and isinstance(pinned[0].get("content"), str):
+                pinned[0] = {"role": pinned[0]["role"], "content": f"{pinned[0]['content']}\n\n{bank_text}"}
             else:
-                pinned_msgs.append({"role": "developer", "content": bank_text})
+                pinned.append({"role": "developer", "content": bank_text})
 
-        pinned_tokens = sum(self.count_message_tokens(m) for m in pinned_msgs)
+        pinned_tokens = sum(self.count_message_tokens(m) for m in pinned)
+        desired_gen = max(32, int(requested_max_new_tokens))
+        avail_hist = max(512, effective_n_ctx - desired_gen - self.budget.safety_margin - pinned_tokens)
 
-        desired_gen_tokens = max(32, int(requested_max_new_tokens))
-        max_prompt_budget = (
-            effective_n_ctx - desired_gen_tokens - self.budget.safety_margin
-        )
-        available_history_budget = max(512, max_prompt_budget - pinned_tokens)
-
-        kept_turns_reversed: list[dict[str, Any]] = []
-        used_history_tokens = 0
-
-        idx = len(chat_turns) - 1
+        kept_rev: list[dict[str, Any]] = []
+        used_hist = 0
+        idx = len(turns) - 1
         if idx >= 0:
-            latest_msg = chat_turns[idx]
-            used_history_tokens += self.count_message_tokens(latest_msg)
-            kept_turns_reversed.append(latest_msg)
+            used_hist += self.count_message_tokens(turns[idx])
+            kept_rev.append(turns[idx])
             idx -= 1
 
         while idx >= 0:
-            curr_msg = chat_turns[idx]
-            role = curr_msg.get("role")
-
-            if (
-                role in ("assistant", "model")
-                and idx - 1 >= 0
-                and chat_turns[idx - 1].get("role") == "user"
-            ):
-                user_msg = chat_turns[idx - 1]
-                pair_tokens = (
-                    self.count_message_tokens(curr_msg)
-                    + self.count_message_tokens(user_msg)
-                )
-                if used_history_tokens + pair_tokens <= available_history_budget:
-                    kept_turns_reversed.append(curr_msg)
-                    kept_turns_reversed.append(user_msg)
-                    used_history_tokens += pair_tokens
+            curr = turns[idx]
+            if curr.get("role") in ("assistant", "model") and idx - 1 >= 0 and turns[idx - 1].get("role") == "user":
+                pair = self.count_message_tokens(curr) + self.count_message_tokens(turns[idx - 1])
+                if used_hist + pair <= avail_hist:
+                    kept_rev.extend([curr, turns[idx - 1]])
+                    used_hist += pair
                     idx -= 2
-                else:
-                    break
+                    continue
+                break
+            tok = self.count_message_tokens(curr)
+            if used_hist + tok <= avail_hist:
+                kept_rev.append(curr)
+                used_hist += tok
+                idx -= 1
             else:
-                msg_tokens = self.count_message_tokens(curr_msg)
-                if used_history_tokens + msg_tokens <= available_history_budget:
-                    kept_turns_reversed.append(curr_msg)
-                    used_history_tokens += msg_tokens
-                    idx -= 1
-                else:
-                    break
+                break
 
-        kept_turns = list(reversed(kept_turns_reversed))
+        kept = list(reversed(kept_rev))
+        while len(kept) > 1 and kept[0].get("role") in ("assistant", "model"):
+            used_hist -= self.count_message_tokens(kept.pop(0))
 
-        while len(kept_turns) > 1 and kept_turns[0].get("role") in ("assistant", "model"):
-            dropped = kept_turns.pop(0)
-            used_history_tokens -= self.count_message_tokens(dropped)
-
-        clean_messages: list[dict[str, Any]] = []
-        for m in pinned_msgs + kept_turns:
-            clean_messages.append({k: v for k, v in m.items() if not k.startswith("_")})
-
-        total_prompt_tokens = pinned_tokens + used_history_tokens + 2
-        safe_max_new_tokens = max(
-            16,
-            min(
-                int(requested_max_new_tokens),
-                effective_n_ctx - total_prompt_tokens - self.budget.safety_margin,
-            ),
-        )
-
+        clean = [{k: v for k, v in m.items() if not k.startswith("_")} for m in pinned + kept]
+        total_prompt = pinned_tokens + used_hist + 2
+        safe_max = max(16, min(int(requested_max_new_tokens), effective_n_ctx - total_prompt - self.budget.safety_margin))
         telemetry = {
-            "n_ctx": effective_n_ctx,
-            "pinned_tokens": pinned_tokens,
-            "context_bank_tokens": bank_tokens,
-            "history_tokens": used_history_tokens,
-            "total_prompt_tokens": total_prompt_tokens,
-            "safe_max_new_tokens": safe_max_new_tokens,
-            "messages_kept": len(clean_messages),
-            "messages_dropped": max(0, len(working_msgs) - len(clean_messages)),
+            "n_ctx": effective_n_ctx, "pinned_tokens": pinned_tokens,
+            "context_bank_tokens": bank_tokens, "history_tokens": used_hist,
+            "total_prompt_tokens": total_prompt, "safe_max_new_tokens": safe_max,
+            "messages_kept": len(clean), "messages_dropped": max(0, len(working) - len(clean)),
         }
-        return clean_messages, safe_max_new_tokens, telemetry
+        return clean, safe_max, telemetry
 
-    def get_token_telemetry(
-        self, messages: Any, requested_max_new_tokens: int = 512
-    ) -> dict[str, int]:
-        _, _, telemetry = self.prepare_budgeted_payload(
-            messages=messages,
-            requested_max_new_tokens=requested_max_new_tokens,
-        )
-        return telemetry
+    def get_token_telemetry(self, messages: Any, requested_max_new_tokens: int = 512) -> dict[str, int]:
+        _, _, tel = self.prepare_budgeted_payload(messages, requested_max_new_tokens)
+        return tel
 
-    # =========================================================================
+    # -------------------------------------------------------------------------
     # CORE INFERENCE & STREAMING ENDPOINTS
-    # =========================================================================
-
-    def inference(self, messages, max_new_tokens: int, debug: bool = False) -> str:
+    # -------------------------------------------------------------------------
+    def inference(self, messages: Any, max_new_tokens: int = 1024, debug: bool = False) -> str:
         resp = self.inference_and_get_response_object(messages, max_new_tokens, debug=debug)
-        return str(resp["choices"][0]["message"]["content"]).strip()
+        return self.get_text_content(resp)
 
     def emote_inference(
         self,
-        messages,
-        max_new_tokens: int,
+        messages: Any,
+        max_new_tokens: int = 512,
         temperature: float = 0.085,
         top_p: float = 0.9,
         stream: bool = False,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ):
-        try:
-            structured_emotion_output_schema: dict = {
-                "type": "object",
-                "properties": {
-                    "emotion": {
-                        "type": "string",
-                        "enum": ["angry", "disgust", "fear", "happy", "neutral", "sad"],
-                    },
-                    "statement": {"type": "string"},
-                },
-                "required": ["emotion", "statement"],
-            }
-
-            _i = time.time()
-            with self.inference_lock:
-                budgeted_messages, safe_max_tokens, telemetry = self.prepare_budgeted_payload(
-                    messages=messages,
-                    requested_max_new_tokens=max_new_tokens,
-                )
-
-                payload: dict = {
-                    "messages": budgeted_messages,
-                    "max_tokens": int(safe_max_tokens),
-                    "temperature": float(temperature),
-                    "top_p": float(top_p),
-                    "stop": self.TARGET_STOPS,
-                    "stream": bool(stream),
-                    "repeat_penalty": 1.15,
-                    "frequency_penalty": 0.3,
-                    "presence_penalty": 0.3,
-                    "response_format": {
-                        "type": "json_object",
-                        "schema": structured_emotion_output_schema,
-                    },
-                }
-
-                _response = self.model.create_chat_completion(**payload)
-
-            if debug:
-                printTotalRuntime(_i, "emote_inference")
-            return _response
-
-        except Exception as e:
-            print(f"\n[SERVER ERROR in emote_inference]: {type(e).__name__}: {e}", flush=True)
-            traceback.print_exc()
-            raise e
+        schema = {
+            "type": "object",
+            "properties": {
+                "emotion": {"type": "string", "enum": ["angry", "disgust", "fear", "happy", "neutral", "sad"]},
+                "statement": {"type": "string"},
+            },
+            "required": ["emotion", "statement"],
+        }
+        t0 = time.time()
+        with self.inference_lock:
+            budgeted, safe_max, _ = self.prepare_budgeted_payload(messages, max_new_tokens)
+            resp = self.model.create_chat_completion(
+                messages=budgeted,
+                max_tokens=safe_max,
+                temperature=temperature,
+                top_p=top_p,
+                stop=self.TARGET_STOPS,
+                stream=stream,
+                response_format={"type": "json_object", "schema": schema},
+            )
+        if debug:
+            printTotalRuntime(t0, "emote_inference")
+        return resp
 
     def inference_and_get_response_object(
         self,
-        messages,
-        max_new_tokens: int,
+        messages: Any,
+        max_new_tokens: int = 1024,
         temperature: float = 0.085,
         top_p: float = 0.9,
         stream: bool = False,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ):
-        try:
-            _i = time.time()
-            with self.inference_lock:
-                budgeted_messages, safe_max_tokens, telemetry = self.prepare_budgeted_payload(
-                    messages=messages,
-                    requested_max_new_tokens=max_new_tokens,
-                )
-
-                payload: dict = {
-                    "messages": budgeted_messages,
-                    "max_tokens": int(safe_max_tokens),
-                    "temperature": float(temperature),
-                    "top_p": float(top_p),
-                    "stop": self.TARGET_STOPS,
-                    "stream": bool(stream),
-                    "repeat_penalty": 1.15,
-                    "frequency_penalty": 0.3,
-                    "presence_penalty": 0.3,
-                }
-
-                _response = self.model.create_chat_completion(**payload)
-
-            if debug and not stream:
-                printTotalRuntime(_i, "inference_and_get_response_object")
-            return _response
-
-        except Exception as e:
-            traceback.print_exc()
-            raise e
+        t0 = time.time()
+        with self.inference_lock:
+            budgeted, safe_max, _ = self.prepare_budgeted_payload(messages, max_new_tokens)
+            resp = self.model.create_chat_completion(
+                messages=budgeted,
+                max_tokens=safe_max,
+                temperature=temperature,
+                top_p=top_p,
+                stop=self.TARGET_STOPS,
+                stream=stream,
+            )
+        if debug and not stream:
+            printTotalRuntime(t0, "inference_and_get_response_object")
+        return resp
 
     def stream_inference(
         self,
-        messages,
-        max_new_tokens: int,
+        messages: Any,
+        max_new_tokens: int = 2048,
         temperature: float = 0.085,
         top_p: float = 0.9,
-        stream: bool = True,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ) -> Generator[str, None, None]:
         with self.inference_lock:
-            budgeted_messages, safe_max_tokens, telemetry = self.prepare_budgeted_payload(
-                messages=messages,
-                requested_max_new_tokens=max_new_tokens,
-            )
-
+            budgeted, safe_max, tel = self.prepare_budgeted_payload(messages, max_new_tokens)
             if debug:
-                print(
-                    f"[TOKEN MANAGER] Prompt: {telemetry['total_prompt_tokens']:,} / "
-                    f"{telemetry['n_ctx']:,} | Context Bank: {telemetry['context_bank_tokens']:,} | "
-                    f"Max New: {safe_max_tokens:,} | Dropped Msgs: {telemetry['messages_dropped']}"
-                )
-
-            payload: dict = {
-                "messages": budgeted_messages,
-                "max_tokens": int(safe_max_tokens),
-                "temperature": float(temperature),
-                "top_p": float(top_p),
-                "stop": self.TARGET_STOPS,
-                "stream": True,
-                "repeat_penalty": 1.15,
-                "frequency_penalty": 0.3,
-                "presence_penalty": 0.3,
-            }
-
-            stream_gen = self.model.create_chat_completion(**payload)
-
-            for chunk in stream_gen:
-                delta = chunk["choices"][0]["delta"]
-                if "content" in delta and delta["content"] is not None:
-                    yield delta["content"]
+                print(f"[TOKEN MANAGER] Prompt: {tel['total_prompt_tokens']:,}/{tel['n_ctx']:,} | MaxNew: {safe_max:,}")
+            yield from self.model.generate(
+                budgeted,
+                max_tokens=safe_max,
+                temperature=temperature,
+                top_p=top_p,
+                stop=self.TARGET_STOPS,
+                stream=True,
+            )
 
     def stream_sentence_inference(
         self,
-        messages,
-        max_new_tokens: int,
+        messages: Any,
+        max_new_tokens: int = 2048,
         temperature: float = 0.085,
         top_p: float = 0.9,
         min_sentence_chars: int = 18,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ) -> Generator[str, None, None]:
-        buffer = ""
-        token_gen = self.stream_inference(
-            messages=messages,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            stream=True,
-            debug=debug,
-        )
-
-        for token_delta in token_gen:
-            buffer += token_delta
-            parts = self._SENTENCE_SPLIT_RE.split(buffer)
+        buf = ""
+        for delta in self.stream_inference(messages, max_new_tokens, temperature, top_p, debug):
+            buf += delta
+            parts = self._SENTENCE_SPLIT_RE.split(buf)
             if len(parts) <= 1:
                 continue
-
             assembled = ""
-            for segment in parts[:-1]:
-                candidate = f"{assembled} {segment}".strip() if assembled else segment.strip()
-                last_word = candidate.rsplit(" ", 1)[-1].lower() if candidate else ""
-
-                if len(candidate) < min_sentence_chars or last_word in self._ABBREVIATIONS:
-                    assembled = candidate
+            for seg in parts[:-1]:
+                cand = f"{assembled} {seg}".strip() if assembled else seg.strip()
+                last_word = cand.rsplit(" ", 1)[-1].lower() if cand else ""
+                if len(cand) < min_sentence_chars or last_word in self._ABBREVIATIONS:
+                    assembled = cand
                 else:
-                    yield candidate
+                    yield cand
                     assembled = ""
-
             tail = parts[-1]
-            buffer = f"{assembled} {tail}".lstrip() if assembled else tail
-
-        final_tail = buffer.strip()
-        if final_tail:
-            yield final_tail
+            buf = f"{assembled} {tail}".lstrip() if assembled else tail
+        if buf.strip():
+            yield buf.strip()
 
     def stream_dual_inference(
         self,
-        messages,
-        max_new_tokens: int,
+        messages: Any,
+        max_new_tokens: int = 2048,
         temperature: float = 0.085,
         top_p: float = 0.9,
         min_sentence_chars: int = 18,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ) -> Generator[dict[str, str], None, None]:
-        buffer = ""
-        token_gen = self.stream_inference(
-            messages=messages,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            stream=True,
-            debug=debug,
-        )
-
-        for token_delta in token_gen:
-            yield {"type": "token", "text": token_delta}
-            buffer += token_delta
-
-            parts = self._SENTENCE_SPLIT_RE.split(buffer)
+        buf = ""
+        for delta in self.stream_inference(messages, max_new_tokens, temperature, top_p, debug):
+            yield {"type": "token", "text": delta}
+            buf += delta
+            parts = self._SENTENCE_SPLIT_RE.split(buf)
             if len(parts) <= 1:
                 continue
-
             assembled = ""
-            for segment in parts[:-1]:
-                candidate = f"{assembled} {segment}".strip() if assembled else segment.strip()
-                last_word = candidate.rsplit(" ", 1)[-1].lower() if candidate else ""
-
-                if len(candidate) < min_sentence_chars or last_word in self._ABBREVIATIONS:
-                    assembled = candidate
+            for seg in parts[:-1]:
+                cand = f"{assembled} {seg}".strip() if assembled else seg.strip()
+                last_word = cand.rsplit(" ", 1)[-1].lower() if cand else ""
+                if len(cand) < min_sentence_chars or last_word in self._ABBREVIATIONS:
+                    assembled = cand
                 else:
-                    yield {"type": "sentence", "text": candidate}
+                    yield {"type": "sentence", "text": cand}
                     assembled = ""
-
             tail = parts[-1]
-            buffer = f"{assembled} {tail}".lstrip() if assembled else tail
+            buf = f"{assembled} {tail}".lstrip() if assembled else tail
+        if buf.strip():
+            yield {"type": "sentence", "text": buf.strip()}
 
-        final_tail = buffer.strip()
-        if final_tail:
-            yield {"type": "sentence", "text": final_tail}
-
-    # =========================================================================
-    # MULTIMODAL ENDPOINTS (IMAGE, VIDEO MJPEG, & AUDIO)
-    # =========================================================================
-
-    def image_inference(self, prompt: str, image_bytes: bytes):
-        try:
-            actual_bytes = unwrap_pyro_bytes(image_bytes)
-
-            if actual_bytes.startswith(b"\xff\xd8\xff"):
-                detected_format = "jpeg"
-            elif actual_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                detected_format = "png"
-            elif actual_bytes.startswith(b"RIFF") and actual_bytes[8:12] == b"WEBP":
-                detected_format = "webp"
-            else:
-                with Image.open(BytesIO(actual_bytes)) as img:
-                    detected_format = img.format.lower() if img.format else "jpeg"
-
-            base64_image = base64.b64encode(actual_bytes).decode("ascii")
-            image_data_url = f"data:image/{detected_format};base64,{base64_image}"
-            sync_prompt = f"Context: The user provided this image file.\nInstruction: {prompt}"
-
-            with self.inference_lock:
-                return self.model.create_chat_completion(
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": sync_prompt},
-                                {"type": "image_url", "image_url": {"url": image_data_url}},
-                            ],
-                        }
-                    ],
-                    max_tokens=512,
-                    temperature=0.25,
-                )
-
-        except Exception as e:
-            print(f'PROMPT:"{prompt}" [!!! SERVER CRASH DETECTED IN IMAGE INFERENCE !!!]')
-            traceback.print_exc()
-            raise e
-
-    def video_inference_payload(
-        self, payload: list, motion_jpeg: bytes = None, max_frames: int = 8
-    ) -> dict:
-        t_start = time.time()
-        motion_jpeg = unwrap_pyro_bytes(motion_jpeg)
-
-        if not motion_jpeg:
-            raise ValueError("motion_jpeg payload is empty.")
-
-        try:
-            if isinstance(payload, str):
-                payload = json.loads(payload)
-
-            raw_splits = motion_jpeg.split(b"\xff\xd8")
-            frames: list[bytes] = [
-                b"\xff\xd8" + part for part in raw_splits[1:] if part
-            ]
-
-            total_frames = len(frames)
-            if total_frames == 0:
-                raise ValueError("No valid JPEG SOI markers (0xFFD8) found in motion_jpeg payload.")
-
-            if total_frames > max_frames:
-                step = total_frames / max_frames
-                sampled_frames = [frames[int(i * step)] for i in range(max_frames)]
-            else:
-                sampled_frames = frames
-
-            content_payload: list[dict] = [
-                {
-                    "type": "text",
-                    "text": "Context: Video stream feed from within the operating framework.",
-                }
-            ]
-
-            for frame_bytes in sampled_frames:
-                b64_str = base64.b64encode(frame_bytes).decode("ascii")
-                content_payload.append(
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_str}"}}
-                )
-
-            max_tokens = getattr(self, "max_output_tokens", 150)
-
-            messages_payload = list(payload)
-            messages_payload.append(
-                {
+    # -------------------------------------------------------------------------
+    # MULTIMODAL ENDPOINTS (IMAGE, MJPEG VIDEO, AUDIO)
+    # -------------------------------------------------------------------------
+    def image_inference(self, prompt: str, image_bytes: bytes) -> dict[str, Any]:
+        actual = unwrap_pyro_bytes(image_bytes)
+        if actual.startswith(b"\xff\xd8\xff"):
+            fmt = "jpeg"
+        elif actual.startswith(b"\x89PNG\r\n\x1a\n"):
+            fmt = "png"
+        elif actual.startswith(b"RIFF") and actual[8:12] == b"WEBP":
+            fmt = "webp"
+        else:
+            with Image.open(BytesIO(actual)) as img:
+                fmt = (img.format or "jpeg").lower()
+        uri = f"data:image/{fmt};base64,{base64.b64encode(actual).decode('ascii')}"
+        with self.inference_lock:
+            return self.model.create_chat_completion(
+                messages=[{
                     "role": "user",
-                    "content": content_payload,
-                    "_timestamp": t_start,
-                }
+                    "content": [
+                        {"type": "text", "text": f"Context: The user provided this image.\nInstruction: {prompt}"},
+                        {"type": "image_url", "image_url": {"url": uri}},
+                    ],
+                }],
+                max_tokens=512,
+                temperature=0.25,
             )
 
-            with self.inference_lock:
-                budgeted_messages, safe_max_tokens, telemetry = self.prepare_budgeted_payload(
-                    messages=messages_payload,
-                    requested_max_new_tokens=max_tokens,
-                    apply_vision_pruning=True,
-                )
+    @staticmethod
+    def _sample_mjpeg_frames(motion_jpeg: bytes, max_frames: int) -> list[bytes]:
+        splits = motion_jpeg.split(b"\xff\xd8")
+        frames = [b"\xff\xd8" + part for part in splits[1:] if part]
+        if not frames:
+            raise ValueError("No JPEG SOI markers (0xFFD8) found in motion_jpeg payload.")
+        if len(frames) <= max_frames:
+            return frames
+        step = len(frames) / max_frames
+        return [frames[int(i * step)] for i in range(max_frames)]
 
-                response = self.model.create_chat_completion(
-                    messages=budgeted_messages,
-                    max_tokens=safe_max_tokens,
-                    temperature=0.2,
-                )
-
-            if args.verbose:
-                print(
-                    f">>> [VIDEO_INFERENCE] Completed ({len(sampled_frames)} frames | "
-                    f"Prompt: {telemetry['total_prompt_tokens']:,} tokens) "
-                    f"in {time.time() - t_start:.2f}s"
-                )
-            return response
-
-        except Exception as ex:
-            tb = traceback.format_exc()
-            if args.verbose:
-                print(f"[VIDEO_INFERENCE ERROR]: {ex}\n{tb}", file=sys.stderr, flush=True)
-            raise RuntimeError(f"Pyro5 video_inference failed: {ex}") from ex
+    def video_inference_payload(
+        self, payload: Any, motion_jpeg: Optional[bytes] = None, max_frames: int = 8
+    ) -> dict[str, Any]:
+        raw = unwrap_pyro_bytes(motion_jpeg)
+        if not raw:
+            raise ValueError("motion_jpeg payload is empty.")
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        sampled = self._sample_mjpeg_frames(raw, max_frames)
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": "Context: Video stream feed from within the operating framework."}
+        ]
+        for fb in sampled:
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(fb).decode('ascii')}"}})
+        msgs = list(payload) + [{"role": "user", "content": content, "_timestamp": time.time()}]
+        with self.inference_lock:
+            budgeted, safe_max, _ = self.prepare_budgeted_payload(msgs, getattr(self, "max_output_tokens", 150), True)
+            return self.model.create_chat_completion(messages=budgeted, max_tokens=safe_max, temperature=0.2)
 
     def video_inference(
-        self, prompt: str, motion_jpeg: bytes = None, max_frames: int = 8
-    ) -> dict:
-        t_start = time.time()
-
-        if (
-            isinstance(prompt, (bytes, bytearray, dict))
-            and motion_jpeg is None
-            or isinstance(prompt, (bytes, bytearray, dict))
-            and isinstance(motion_jpeg, str)
-        ):
-            prompt, motion_jpeg = str(motion_jpeg), prompt
-
-        motion_jpeg = unwrap_pyro_bytes(motion_jpeg)
-
-        if not motion_jpeg:
+        self, prompt: Any, motion_jpeg: Optional[bytes] = None, max_frames: int = 8
+    ) -> dict[str, Any]:
+        if isinstance(prompt, (bytes, bytearray, dict)) and (motion_jpeg is None or isinstance(motion_jpeg, str)):
+            prompt, motion_jpeg = str(motion_jpeg or ""), prompt
+        raw = unwrap_pyro_bytes(motion_jpeg)
+        if not raw:
             raise ValueError("motion_jpeg payload is empty.")
-
-        try:
-            raw_splits = motion_jpeg.split(b"\xff\xd8")
-            frames: list[bytes] = [
-                b"\xff\xd8" + part for part in raw_splits[1:] if part
-            ]
-
-            total_frames = len(frames)
-            if total_frames == 0:
-                raise ValueError("No valid JPEG SOI markers (0xFFD8) found in motion_jpeg payload.")
-
-            if total_frames > max_frames:
-                step = total_frames / max_frames
-                sampled_frames = [frames[int(i * step)] for i in range(max_frames)]
-            else:
-                sampled_frames = frames
-
-            content_payload: list[dict] = [
-                {
-                    "type": "text",
-                    "text": f"Context: Video stream feed from within the operating framework.\nInstruction: {prompt}",
-                }
-            ]
-
-            for frame_bytes in sampled_frames:
-                b64_str = base64.b64encode(frame_bytes).decode("ascii")
-                content_payload.append(
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_str}"}}
-                )
-
-            max_tokens = getattr(self, "max_output_tokens", 128)
-
-            with self.inference_lock:
-                response = self.model.create_chat_completion(
-                    messages=[{"role": "user", "content": content_payload}],
-                    max_tokens=max_tokens,
-                    temperature=0.2,
-                )
-
-            if args.verbose:
-                print(
-                    f">>> [VIDEO_INFERENCE] Completed ({len(sampled_frames)} frames) "
-                    f"in {time.time() - t_start:.2f}s"
-                )
-            return response
-
-        except Exception as ex:
-            tb = traceback.format_exc()
-            if args.verbose:
-                print(f"[VIDEO_INFERENCE ERROR]: {ex}\n{tb}", file=sys.stderr, flush=True)
-            raise RuntimeError(f"Pyro5 video_inference failed: {ex}") from ex
+        sampled = self._sample_mjpeg_frames(raw, max_frames)
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": f"Context: Video stream feed.\nInstruction: {prompt}"}
+        ]
+        for fb in sampled:
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(fb).decode('ascii')}"}})
+        with self.inference_lock:
+            return self.model.create_chat_completion(
+                messages=[{"role": "user", "content": content}],
+                max_tokens=getattr(self, "max_output_tokens", 128),
+                temperature=0.2,
+            )
 
     video_inference_v2 = video_inference
 
     def audio_inference(
         self,
         prompt: str,
-        source_numpy_ndarray_to_bytes,
+        source_numpy_ndarray_to_bytes: Any,
         sample_rate: int,
         source_numpy_ndarray_dtype: str,
         source_numpy_ndarray_shape: tuple,
         temperature: float = 0.085,
         max_new_tokens: int = 512,
-    ):
-        try:
-            raw_bytes = unwrap_pyro_bytes(source_numpy_ndarray_to_bytes)
-            raw_array = numpy.frombuffer(raw_bytes, dtype=source_numpy_ndarray_dtype).reshape(
-                source_numpy_ndarray_shape
+    ) -> dict[str, Any]:
+        raw = unwrap_pyro_bytes(source_numpy_ndarray_to_bytes)
+        arr = numpy.frombuffer(raw, dtype=source_numpy_ndarray_dtype).reshape(source_numpy_ndarray_shape)
+        wav = pcm16_wav_bytes_in_memory(arr, int(sample_rate))
+        uri = f"data:audio/wav;base64,{base64.b64encode(wav).decode('ascii')}"
+        with self.inference_lock:
+            return self.model.create_chat_completion(
+                messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": uri}}, {"type": "text", "text": prompt}]}],
+                max_tokens=max_new_tokens,
+                temperature=temperature,
             )
-
-            wav_bytes = pcm16_wav_bytes_in_memory(raw_array, int(sample_rate))
-            base64_audio = base64.b64encode(wav_bytes).decode("ascii")
-            audio_uri = f"data:audio/wav;base64,{base64_audio}"
-
-            instruction_messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": audio_uri}},
-                        {"type": "text", "text": prompt},
-                    ],
-                }
-            ]
-
-            with self.inference_lock:
-                return self.model.create_chat_completion(
-                    messages=instruction_messages,
-                    max_tokens=max_new_tokens,
-                    temperature=temperature,
-                )
-
-        except Exception as e:
-            print("!!! SERVER CRASH DETECTED IN AUDIO INFERENCE !!!")
-            traceback.print_exc()
-            raise e
 
     def audio_input_inference(
         self,
-        messages: list,
-        source_numpy_ndarray_to_bytes,
+        messages: list[dict[str, Any]],
+        source_numpy_ndarray_to_bytes: Any,
         sample_rate: int,
         source_numpy_ndarray_dtype: str,
         source_numpy_ndarray_shape: tuple,
         return_full_response: bool = False,
         max_new_tokens: int = 512,
-    ):
-        try:
-            raw_bytes = unwrap_pyro_bytes(source_numpy_ndarray_to_bytes)
-            raw_array = numpy.frombuffer(raw_bytes, dtype=source_numpy_ndarray_dtype).reshape(
-                source_numpy_ndarray_shape
-            )
+    ) -> Any:
+        raw = unwrap_pyro_bytes(source_numpy_ndarray_to_bytes)
+        arr = numpy.frombuffer(raw, dtype=source_numpy_ndarray_dtype).reshape(source_numpy_ndarray_shape)
+        wav = pcm16_wav_bytes_in_memory(arr, int(sample_rate))
+        uri = f"data:audio/wav;base64,{base64.b64encode(wav).decode('ascii')}"
+        local_msgs = list(messages) + [{
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": uri}}, {"type": "text", "text": "Respond to the user's spoken audio input."}],
+            "_timestamp": time.time(),
+        }]
+        with self.inference_lock:
+            budgeted, safe_max, _ = self.prepare_budgeted_payload(local_msgs, max_new_tokens, True)
+            resp = self.model.create_chat_completion(messages=budgeted, max_tokens=safe_max, temperature=0.1)
+        return resp if return_full_response else self.get_text_content(resp)
 
-            wav_bytes = pcm16_wav_bytes_in_memory(raw_array, int(sample_rate))
-            base64_audio = base64.b64encode(wav_bytes).decode("ascii")
-            audio_uri = f"data:audio/wav;base64,{base64_audio}"
-
-            local_messages = list(messages)
-            local_messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": audio_uri}},
-                        {"type": "text", "text": "Respond to the user's spoken audio input."},
-                    ],
-                    "_timestamp": time.time(),
-                }
-            )
-
-            with self.inference_lock:
-                budgeted_messages, safe_max_tokens, _ = self.prepare_budgeted_payload(
-                    messages=local_messages,
-                    requested_max_new_tokens=max_new_tokens,
-                    apply_vision_pruning=True,
-                )
-                response = self.model.create_chat_completion(
-                    messages=budgeted_messages,
-                    max_tokens=safe_max_tokens,
-                    temperature=0.1,
-                )
-
-            if return_full_response:
-                return response
-            if isinstance(response, dict) and "choices" in response:
-                return response["choices"][0]["message"]["content"].strip()
-            return str(response).strip()
-
-        except Exception as e:
-            print("!!! SERVER CRASH DETECTED IN AUDIO INPUT INFERENCE !!!")
-            traceback.print_exc()
-            raise e
-
-    # =========================================================================
-    # DEDICATED DYNAMIC TOOLING / FUNCTION CALLING ENGINE
-    # =========================================================================
-
-    def _load_ai_function_lib(
-        self, lib_dir: str = "/python/ai_function_lib", force_reload: bool = False
-    ) -> dict[str, Any]:
-        cache_attr = "_cached_tool_registries"
-        if not hasattr(self, cache_attr) or getattr(self, cache_attr) is None:
-            setattr(self, cache_attr, {})
-
-        registries: dict[str, dict[str, Any]] = getattr(self, cache_attr)
-        if not force_reload and lib_dir in registries:
-            return registries[lib_dir]
-
-        type_map: dict[str, str] = {
-            "str": "string",
-            "int": "integer",
-            "float": "number",
-            "bool": "boolean",
-            "list": "array",
-            "dict": "object",
-        }
-
-        callables: dict[str, Any] = {}
-        manifest: list[dict[str, Any]] = []
-        canonical_names: list[str] = []
-        all_arg_properties: dict[str, Any] = {}
-
-        ignored_helpers = {"is_included"}
-
-        lib_path = Path(lib_dir)
-        if lib_path.is_dir():
-            for py_file in sorted(lib_path.glob("*.py")):
-                if py_file.name.startswith("_"):
-                    continue
-
-                module_name = py_file.stem
-                try:
-                    spec = importlib.util.spec_from_file_location(module_name, py_file)
-                    if not spec or not spec.loader:
-                        continue
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
-                except Exception as e:
-                    print(f"[FUNCTION_INFERENCE WARNING] Failed loading {py_file}: {e}")
-                    continue
-
-                for func_name, func in inspect.getmembers(module, inspect.isfunction):
-                    if (
-                        func.__module__ != module_name
-                        or func_name.startswith("_")
-                        or func_name in ignored_helpers
-                    ):
-                        continue
-
-                    dot_name = f"{module_name}.{func_name}"
-                    safe_name = f"{module_name}__{func_name}"
-
-                    callables[dot_name] = func
-                    callables[safe_name] = func
-                    callables[func_name] = func
-                    canonical_names.append(dot_name)
-
-                    sig = inspect.signature(func)
-                    doc = inspect.getdoc(func) or f"Executes {dot_name}"
-
-                    try:
-                        hints = get_type_hints(func)
-                    except Exception:
-                        hints = {}
-
-                    params_info: dict[str, Any] = {}
-                    required_params: list[str] = []
-
-                    for p_name, param in sig.parameters.items():
-                        if p_name in ("self", "cls"):
-                            continue
-                        hint = hints.get(p_name, str)
-                        origin = getattr(hint, "__origin__", hint)
-                        origin_name = getattr(origin, "__name__", str(origin)).lower()
-                        json_type = type_map.get(origin_name, "string")
-
-                        p_meta: dict[str, Any] = {"type": json_type}
-                        if param.default is not inspect.Parameter.empty:
-                            if param.default is not None:
-                                p_meta["default"] = param.default
-                        else:
-                            required_params.append(p_name)
-
-                        params_info[p_name] = p_meta
-                        all_arg_properties[p_name] = {"type": json_type}
-
-                    manifest.append(
-                        {
-                            "function": dot_name,
-                            "description": doc,
-                            "parameters": params_info,
-                            "required": required_params,
-                        }
-                    )
-
-        registry_entry = {
-            "callables": callables,
-            "manifest": manifest,
-            "canonical_names": canonical_names,
-            "all_arg_properties": all_arg_properties,
-        }
-        registries[lib_dir] = registry_entry
-        if self.verbose or force_reload:
-            print(
-                f"[FUNCTION_INFERENCE] Loaded {len(canonical_names)} tools from {lib_dir}: {canonical_names}"
-            )
-        return registry_entry
-
+    # -------------------------------------------------------------------------
+    # NATIVE GENAI TOOL CALLING (`function_inference` & `multi_inference`)
+    # -------------------------------------------------------------------------
     def function_inference(
         self,
-        messages,
-        max_new_tokens: int = 512,
-        temperature: float = 0.05,
-        lib_dir: str = args.ai_function_lib,
+        messages: Any,
+        max_new_tokens: int = 2048,
+        temperature: float = 0.1,
+        lib_dir: Optional[str] = None,
         reload_tools: bool = False,
-        synthesize_response: bool = True,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ) -> dict[str, Any]:
-        try:
-            registry = self._load_ai_function_lib(lib_dir=lib_dir, force_reload=reload_tools)
-            callables = registry["callables"]
-            manifest = registry["manifest"]
-            canonical_names = registry["canonical_names"]
-            all_arg_properties = registry["all_arg_properties"]
+        """Native Interactions API tool calling over `/python/ai_function_lib` + mounted MCP/shell tools."""
+        if reload_tools or not self.tools._handlers:
+            self.load_local_tools(lib_dir or self.ai_function_lib)
 
-            normalized_messages = self._normalize_messages_list(messages)
+        normalized = self._normalize_messages_list(messages)
+        sys_parts = [str(m["content"]) for m in normalized if m.get("role") in ("developer", "system")]
+        user_parts = [str(m["content"]) for m in normalized if m.get("role") not in ("developer", "system")]
+        prompt = "\n\n".join(user_parts) or "Hello."
+        sys_inst = "\n\n".join(sys_parts) or self._default_system_instruction
 
-            routing_prompt = (
-                "You are a function-calling router with access to the following Python functions:\n"
-                f"{json.dumps(manifest, indent=2)}\n\n"
-                "Analyze the user's request:\n"
-                "1. If a function in the list can fulfill the request, set 'call_function' to true, "
-                "set 'function_name' to the exact 'filename.function' name, and populate 'arguments' with the required key-value pairs.\n"
-                "2. If no function applies, set 'call_function' to false, set 'function_name' to 'none', "
-                "and provide your response in 'direct_reply'."
+        called_log: list[dict[str, Any]] = []
+
+        def _record(name: str, call_args: dict[str, Any]) -> None:
+            called_log.append({"name": name, "arguments": call_args})
+            if debug or self.verbose:
+                print(f"[TOOL CALL] {name}({call_args})", file=sys.stderr)
+
+        with self.inference_lock:
+            interaction = self.model.interact(
+                prompt,
+                registry=self.tools,
+                system_instruction=sys_inst,
+                max_output_tokens=max_new_tokens,
+                temperature=temperature,
+                thinking_level=self.thinking_level,
+                store=True,
+                on_tool_call=_record,
             )
 
-            router_messages = [
-                {"role": "developer", "content": routing_prompt}
-            ] + normalized_messages
-
-            router_schema: dict = {
-                "type": "object",
-                "properties": {
-                    "call_function": {"type": "boolean"},
-                    "function_name": {
-                        "type": "string",
-                        "enum": canonical_names + ["none"],
-                    },
-                    "arguments": {
-                        "type": "object",
-                        "properties": all_arg_properties,
-                    },
-                    "direct_reply": {"type": "string"},
-                },
-                "required": ["call_function", "function_name", "arguments"],
-            }
-
-            _i = time.time()
-            with self.inference_lock:
-                budgeted_router_msgs, safe_router_max_tokens, _ = self.prepare_budgeted_payload(
-                    messages=router_messages,
-                    requested_max_new_tokens=max_new_tokens,
-                )
-
-                router_payload: dict = {
-                    "messages": budgeted_router_msgs,
-                    "max_tokens": int(safe_router_max_tokens),
-                    "temperature": float(temperature),
-                    "top_p": 0.95,
-                    "stop": self.TARGET_STOPS,
-                    "stream": False,
-                    "response_format": {
-                        "type": "json_object",
-                        "schema": router_schema,
-                    },
-                }
-
-                router_resp = self.model.create_chat_completion(**router_payload)
-
-            raw_decision = self.get_text_content(router_resp)
-            decision = json.loads(raw_decision)
-
-            if debug:
-                printTotalRuntime(_i, "function_inference [router pass]")
-                print(f"[FUNCTION_INFERENCE DECISION]: {json.dumps(decision, indent=2)}")
-
-            if not decision.get("call_function") or decision.get("function_name") == "none":
-                return {
-                    "called": False,
-                    "status": "no_tool_needed",
-                    "function_name": None,
-                    "arguments": {},
-                    "result": None,
-                    "response": decision.get("direct_reply", raw_decision),
-                }
-
-            target_fn_name = decision["function_name"]
-            raw_args = decision.get("arguments") or {}
-            target_fn = callables.get(target_fn_name)
-
-            if not target_fn:
-                raise KeyError(f"Function '{target_fn_name}' is not registered in {lib_dir}.")
-
-            sig = inspect.signature(target_fn)
-            bound_kwargs = {k: v for k, v in raw_args.items() if k in sig.parameters}
-
-            try:
-                fn_result = target_fn(**bound_kwargs)
-                exec_status = "success"
-            except Exception as fn_err:
-                fn_result = f"{type(fn_err).__name__}: {fn_err}"
-                exec_status = "error"
-
-            if not synthesize_response:
-                return {
-                    "called": True,
-                    "status": exec_status,
-                    "function_name": target_fn_name,
-                    "arguments": bound_kwargs,
-                    "result": fn_result,
-                    "response": None,
-                }
-
-            synthesis_messages = normalized_messages + [
-                {
-                    "role": "assistant",
-                    "content": f"Executed `{target_fn_name}({json.dumps(bound_kwargs)})`.",
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Execution result ({exec_status}):\n"
-                        f"{json.dumps(fn_result, default=str)}\n\n"
-                        "Summarize or answer the user's request based on this output."
-                    ),
-                },
-            ]
-
-            model_response = self.inference_and_get_response_object(
-                synthesis_messages, max_new_tokens=max_new_tokens, debug=debug
-            )
-
-            clear_console()
-
-            final_text = str(model_response["choices"][0]["message"]["content"]).strip()
-            return {
-                "called": True,
-                "status": exec_status,
-                "function_name": target_fn_name,
-                "arguments": bound_kwargs,
-                "result": fn_result,
-                "response": final_text,
-            }
-
-        except Exception as e:
-            print(f"\n[SERVER ERROR in function_inference]: {type(e).__name__}: {e}", flush=True)
-            traceback.print_exc()
-            raise e
+        return {
+            "called": bool(called_log),
+            "status": "success" if interaction.status == "completed" else str(interaction.status),
+            "tools_called": called_log,
+            "interaction_id": interaction.id,
+            "response": (interaction.output_text or "").strip(),
+        }
 
     def multi_inference(
         self,
-        messages,
-        max_new_tokens: int = 512,
-        temperature: float = 0.05,
-        lib_dir: str = args.ai_function_lib,
+        messages: Any,
+        max_new_tokens: int = 2048,
+        temperature: float = 0.1,
+        lib_dir: Optional[str] = None,
         reload_tools: bool = False,
-        debug: bool = args.verbose,
+        debug: bool = False,
     ) -> dict[str, Any]:
-        """
-        Dedicated Pyro5 endpoint for tool/function calling against /python/ai_function_lib.
-        Accepts str, JSON str, single message dict, envelope dict {"messages": [...]},
-        or list[dict] (including multi-developer payloads).
-        """
-        try:
-            registry = self._load_ai_function_lib(lib_dir=lib_dir, force_reload=reload_tools)
-            callables = registry["callables"]
-            manifest = registry["manifest"]
-            canonical_names = registry["canonical_names"]
-            all_arg_properties = registry["all_arg_properties"]
+        res = self.function_inference(
+            messages=messages,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            lib_dir=lib_dir,
+            reload_tools=reload_tools,
+            debug=debug,
+        )
+        return {"role": "assistant", "content": res["response"]}
 
-            raw_messages = self._normalize_messages_list(messages)
-
-            # Sanitize content values and deduplicate identical consecutive blocks
-            cleaned_messages: list[dict] = []
-            for msg in raw_messages:
-                role = str(msg.get("role", "user")).strip().lower()
-                content = msg.get("content", "")
-                if isinstance(content, dict):
-                    content = json.dumps(content)
-                elif isinstance(content, list):
-                    if not all(isinstance(part, dict) and "type" in part for part in content):
-                        content = json.dumps(content)
-                elif not isinstance(content, str):
-                    content = str(content)
-
-                normalized_item = {"role": role, "content": content}
-                if cleaned_messages and cleaned_messages[-1] == normalized_item:
-                    continue
-                cleaned_messages.append(normalized_item)
-
-            # Separate system/developer context from conversation turns
-            dev_blocks: list[str] = []
-            conv_turns: list[dict] = []
-
-            for msg in cleaned_messages:
-                if msg["role"] in ("developer", "system"):
-                    text_val = (
-                        msg["content"]
-                        if isinstance(msg["content"], str)
-                        else json.dumps(msg["content"])
-                    )
-                    dev_blocks.append(text_val)
-                else:
-                    conv_turns.append(msg)
-
-            if not conv_turns and dev_blocks:
-                active_user_prompt = dev_blocks.pop()
-                conv_turns.append({"role": "user", "content": active_user_prompt})
-            elif conv_turns and conv_turns[-1]["role"] != "user":
-                conv_turns.append(
-                    {"role": "user", "content": "Please proceed with the above context."}
-                )
-
-            normalized_messages: list[dict] = []
-            if dev_blocks:
-                normalized_messages.append(
-                    {"role": "developer", "content": "\n\n".join(dev_blocks)}
-                )
-            normalized_messages.extend(conv_turns)
-
-            # Build router_messages with a single combined developer prompt
-            routing_prompt = (
-                "You are a function-calling router with access to the following Python functions:\n"
-                f"{json.dumps(manifest, indent=2)}\n\n"
-                "Analyze the user's request:\n"
-                "1. If a function in the list can fulfill the request, set 'call_function' to true, "
-                "set 'function_name' to the exact 'filename.function' name, and populate 'arguments' with the required key-value pairs.\n"
-                "2. If no function applies, set 'call_function' to false, set 'function_name' to 'none', "
-                "and provide your response in 'direct_reply'."
-            )
-
-            combined_dev_prompt = (
-                routing_prompt
-                + (
-                    "\n\n--- SESSION CONTEXT ---\n" + "\n\n".join(dev_blocks)
-                    if dev_blocks
-                    else ""
-                )
-            )
-
-            router_conv_turns: list[dict] = []
-            for turn in conv_turns:
-                c = turn["content"]
-                if isinstance(c, list):
-                    text_parts = [
-                        p.get("text", "")
-                        for p in c
-                        if isinstance(p, dict) and p.get("type") == "text"
-                    ]
-                    c = "\n".join(text_parts) if text_parts else json.dumps(c)
-                router_conv_turns.append({"role": turn["role"], "content": str(c)})
-
-            router_messages = [
-                {"role": "developer", "content": combined_dev_prompt}
-            ] + router_conv_turns
-
-            router_schema: dict = {
-                "type": "object",
-                "properties": {
-                    "call_function": {"type": "boolean"},
-                    "function_name": {
-                        "type": "string",
-                        "enum": canonical_names + ["none"],
-                    },
-                    "arguments": {
-                        "type": "object",
-                        "properties": all_arg_properties,
-                    },
-                    "direct_reply": {"type": "string"},
-                },
-                "required": ["call_function", "function_name", "arguments"],
-            }
-
-            _i = time.time()
-            with self.inference_lock:
-                budgeted_router_msgs, safe_router_max_tokens, _ = self.prepare_budgeted_payload(
-                    messages=router_messages,
-                    requested_max_new_tokens=max_new_tokens,
-                    apply_vision_pruning=False,
-                )
-
-                router_payload: dict = {
-                    "messages": budgeted_router_msgs,
-                    "max_tokens": int(safe_router_max_tokens),
-                    "temperature": float(temperature),
-                    "top_p": 0.95,
-                    "stop": self.TARGET_STOPS,
-                    "stream": False,
-                    "response_format": {
-                        "type": "json_object",
-                        "schema": router_schema,
-                    },
-                }
-
-                router_resp = self.model.create_chat_completion(**router_payload)
-
-            raw_decision = self.get_text_content(router_resp)
-            decision = json.loads(raw_decision)
-
-            printTotalRuntime(_i, "function_inference [router pass]")
-
-            if not decision.get("call_function") or decision.get("function_name") == "none":
-                return {
-                    "choices": [
-                        {
-                            "message": {
-                                "role": "assistant",
-                                "content": decision.get("direct_reply", raw_decision),
-                            }
-                        }
-                    ]
-                }
-
-            target_fn_name = decision["function_name"]
-            raw_args = decision.get("arguments") or {}
-            target_fn = callables.get(target_fn_name)
-
-            if not target_fn:
-                raise KeyError(f"Function '{target_fn_name}' is not registered in {lib_dir}.")
-
-            sig = inspect.signature(target_fn)
-            bound_kwargs = {k: v for k, v in raw_args.items() if k in sig.parameters}
-
-            try:
-                fn_result = target_fn(**bound_kwargs)
-                exec_status = "success"
-            except Exception as fn_err:
-                fn_result = f"{type(fn_err).__name__}: {fn_err}"
-                exec_status = "error"
-
-            synthesis_messages = normalized_messages + [
-                {
-                    "role": "assistant",
-                    "content": f"Executed `{target_fn_name}({json.dumps(bound_kwargs)})`.",
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Execution result ({exec_status}):\n"
-                        f"{json.dumps(fn_result, default=str)}\n\n"
-                        "Summarize or answer the user's request based on this output."
-                    ),
-                },
-            ]
-            response = self.inference_and_get_response_object(
-                synthesis_messages, max_new_tokens=max_new_tokens, debug=debug
-            )
-            return response["choices"][0]["message"]
-
-        except Exception as e:
-            print(f"\n[SERVER ERROR in function_inference]: {type(e).__name__}: {e}", flush=True)
-            traceback.print_exc()
-            raise e
-
-    def close(self):
-        if not getattr(self, "_model_closed", False):
+    def close(self) -> None:
+        if not self._model_closed:
             self._model_closed = True
-            if hasattr(self, "model") and self.model is not None:
-                self.model.close()
+            self.model.close()
 
+
+# =============================================================================
+# CLI ENTRYPOINT
+# =============================================================================
+def main() -> None:
+    cli = build_arg_parser().parse_args()
+    server = AIStudioGemmaServer(
+        verbose=cli.verbose,
+        override_ctx=cli.override_ctx,
+        model_name=cli.model,
+        api_key=cli.key,
+        thinking_level=cli.thinking,
+        ai_function_lib=cli.ai_function_lib,
+        enable_google_search=cli.google_search,
+    )
+
+    if cli.instruction_path and Path(cli.instruction_path).is_file():
+        sys_text = (
+            Path(cli.instruction_path)
+            .read_text(encoding="utf-8")
+            .strip()
+            .replace("@_max_new_tokens", str(cli.max_new_tokens))
+        )
+        server.set_system_instruction(sys_text)
+    else:
+        gemini_md = Path.home() / ".gemini/GEMINI.md"
+        if gemini_md.is_file():
+            server.set_system_instruction(gemini_md.read_text(encoding="utf-8"))
+
+    if cli.load_tools:
+        loaded = server.load_local_tools(cli.ai_function_lib)
+        if cli.verbose:
+            print(f"[TOOLS] Loaded {len(loaded)} local functions: {loaded}", file=sys.stderr)
+
+    if cli.shell_tools:
+        mounted_shell = server.connect_local_shell(root_dir=cli.shell_root)
+        if cli.verbose:
+            print(f"[SHELL] Mounted {len(mounted_shell)} tools: {mounted_shell}", file=sys.stderr)
+
+    chat_url = cli.mcp_chat_url
+    if not chat_url and cli.mcp_chat_port > 0:
+        chat_url = build_loopback_mcp_url(DEFAULT_MCP_CHAT_HOST, cli.mcp_chat_port, cli.mcp_chat_path)
+    if chat_url:
+        try:
+            mounted = server.connect_mcp_chat(url=chat_url, participant=cli.mcp_participant)
+            if cli.verbose:
+                print(f"[MCP] Mounted {len(mounted)} tools from {chat_url}: {mounted}", file=sys.stderr)
+        except Exception as exc:
+            print(f"[MCP WARNING] Failed connecting to {chat_url}: {exc}", file=sys.stderr)
+
+    if cli.remote_mcp_url:
+        server.add_remote_mcp(
+            name="void-workspace",
+            url=cli.remote_mcp_url,
+            bearer_token=os.environ.get("VOID_API_TOKEN"),
+        )
+
+    try:
+        if cli.interactive or not cli.question:
+            print(f"Connected to {server.model_name} (thinking={server.thinking_level}). Type 'exit' to quit.\n")
+            while True:
+                try:
+                    prompt = input("you> ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if not prompt or prompt.lower() in {"exit", "quit"}:
+                    break
+                t0 = time.time()
+                reply = server.chat(prompt, max_new_tokens=cli.max_new_tokens)
+                print(f"\ngideon> {reply}")
+                if cli.verbose:
+                    print(f"[{getTotalRuntime(t0)}]")
+                print()
+        else:
+            t0 = time.time()
+            reply = server.chat(cli.question, max_new_tokens=cli.max_new_tokens, stateless=True)
+            print(reply)
+            if cli.verbose:
+                print(f"\n[{getTotalRuntime(t0)}]", file=sys.stderr)
+    finally:
+        server.close()
 
 
 if __name__ == "__main__":
-    _init_time = time.time()
-    clear_console()
-    if args.override_ctx > 0:
-        print(f"context_window_size = {args.override_ctx}")
-
-
-    model = AIStudioGemmaServer(
-        verbose=args.verbose
-    )
-    print("[SUCCESS] Core Cloud LLM Engine Context loaded and stabilized.")
-
-    if args.instruction_path:
-        with open(args.instruction_path, "r") as f:
-            system_instructions: str = (
-                f.read()
-                .strip()
-                .replace("@_max_new_tokens", str(args.max_new_tokens))
-        )
-    else: system_instructions = "Answer the user's question."
-
-    init_prompt = args.question
-    payload = AIStudioGemmaServer.basic_message(system_instructions, init_prompt)
-    print("user:", f'"{init_prompt.strip()}"')
-
-    _inference_time = time.time()
-    for sentence in model.stream_sentence_inference(payload, args.max_new_tokens):
-        print(sentence, end=" ", flush=True)
-    print()
-    print("inference completed in", getTotalRuntime(_inference_time))
-
-    print(f"startup complete [{getTotalRuntime(_init_time)}]")
-    print(f"kill -9 {os.getpid()}")
-
-    model.close()
-    os._exit(0)
+    main()

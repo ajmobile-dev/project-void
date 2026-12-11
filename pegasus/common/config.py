@@ -22,7 +22,7 @@ import pathlib
 import socket
 
 PREFIXES = ("PEGASUS_", "BECK_")
-CLUSTER_ENV_FILES = ("/etc/void/cluster.env", "/etc/delores/cluster.env")
+CLUSTER_ENV_FILES = ("/etc/void/cluster.env",)
 
 
 def env(name: str, default: str | None = None) -> str | None:
@@ -93,5 +93,5 @@ def load_cluster_env(paths: tuple[str, ...] | None = None) -> dict[str, str]:
 
 def node_name() -> str:
     """This host's role name in the cluster manifest (void-0, void-media, kiosk...)."""
-    return (env("NODE_NAME") or os.environ.get("VOID_NODE_NAME") or os.environ.get("DELORES_NODE_NAME")
+    return (env("NODE_NAME") or os.environ.get("VOID_NODE_NAME")
             or socket.gethostname())

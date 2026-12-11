@@ -218,7 +218,7 @@ class TraitSlidersModule(QFrame):
         self.systemEventGenerated.emit(notice, dict(self.personality_data))
 
     def consume_system_notice_payload(self) -> dict | None:
-        """Returns the exact developer payload from v4_delores_ui.py if sliders were modified."""
+        """Returns the exact developer payload from the v4 UI if sliders were modified."""
         if self.traits_modified:
             self.traits_modified = False
             return {

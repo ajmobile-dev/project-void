@@ -9,7 +9,7 @@ After=void-llama-12b.service network-online.target
 User=python
 Group=python
 WorkingDirectory=/python
-Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs DELORES_DOCUMENTS_DIR=/python/documents HF_HOME=/python/hf_repo
+Environment=HOME=/python TERM=dumb PYTHONUNBUFFERED=1 PYTHONPATH=/python/custom_libs VOID_DOCUMENTS_DIR=/python/documents HF_HOME=/python/hf_repo
 EnvironmentFile=/python/.config/void/secrets.env
 UnsetEnvironment=GEMINI_API_KEY GEMINI_PRO_API_KEY HF_TOKEN
 NoNewPrivileges=yes

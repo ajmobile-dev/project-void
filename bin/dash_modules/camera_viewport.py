@@ -70,7 +70,7 @@ def _fallback_stream_generator(device_index: int):
 
 
 class WebcamCanvas(QFrame):
-    """Inner 2D QPainter canvas matching v4_delores_ui.py's exact diagonal hatch & frame scaling."""
+    """Inner 2D QPainter canvas matching the v4 UI's exact diagonal hatch & frame scaling."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -98,7 +98,7 @@ class WebcamCanvas(QFrame):
 
 class WebcamWidget(QFrame):
     """
-    Complete Bottom-Left Webcam Panel from v4_delores_ui.py:
+    Complete Bottom-Left Webcam Panel from the v4 UI:
     - Diagonal hatch standby canvas
     - LIVE WEBCAM FEED // VIEWPORT: OFF header + PAUSE/RESUME button
     - SELECT CAM: OFF QComboBox populated via get_webcams()
@@ -138,7 +138,7 @@ class WebcamWidget(QFrame):
         self.motion_jpeg_buffer: list[bytes] = []
         self._mjpeg_batch_start: float | None = None
 
-        # Layout matching v4_delores_ui.py lines 522-569
+        # Layout matching the v4 UI lines 522-569
         w_layout = QVBoxLayout(self)
         w_layout.setContentsMargins(10, 8, 10, 10)
 

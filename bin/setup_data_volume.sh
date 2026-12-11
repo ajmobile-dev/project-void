@@ -5,7 +5,7 @@
 #
 # 1. Checks the device is a blank, unmounted EBS volume (refuses anything with a
 #    partition table, filesystem or data, and the local NVMe instance store).
-# 2. Formats it XFS (label delores-data) and copies the current /python onto it.
+# 2. Formats it XFS (label void-data) and copies the current /python onto it.
 # 3. Verifies the copy, moves the old /python aside to /python.old-on-root, and
 #    mounts the volume at /python via /etc/fstab (by UUID, with nofail so the
 #    machine still boots without it).
@@ -20,9 +20,9 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 DEV="${1:-}"
 MOUNT=/python
-STAGE=/mnt/delores-data
+STAGE=/mnt/void-data
 OLD=/python.old-on-root
-LABEL=delores-data
+LABEL=void-data
 
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ -n "$DEV" ]] || die "usage: $0 /dev/nvmeXn1   (the new blank EBS volume; see lsblk)"
@@ -76,13 +76,13 @@ umount "$STAGE"
 say "Switching $MOUNT to the new volume"
 FSTAB_LINE="UUID=$UUID $MOUNT xfs defaults,noatime,nofail,x-systemd.device-timeout=30s 0 2"
 grep -q "[[:space:]]$MOUNT[[:space:]]" /etc/fstab && die "/etc/fstab already has an entry for $MOUNT"
-cp /etc/fstab /etc/fstab.bak-delores
+cp /etc/fstab /etc/fstab.bak-void
 echo "$FSTAB_LINE" >> /etc/fstab
 mv "$MOUNT" "$OLD"
 mkdir "$MOUNT"
 systemctl daemon-reload
 mount "$MOUNT"
-mountpoint -q "$MOUNT" || die "mount failed; fstab backup at /etc/fstab.bak-delores, old data at $OLD"
+mountpoint -q "$MOUNT" || die "mount failed; fstab backup at /etc/fstab.bak-void, old data at $OLD"
 rmdir "$STAGE" 2>/dev/null || true
 
 say "Done"

@@ -24,7 +24,7 @@ class StatusBarModule(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 0, 16, 0)
 
-        self.lbl_title = QLabel(f"DELORES OS // {node_name} [{version}]")
+        self.lbl_title = QLabel(f"VOID OS // {node_name} [{version}]")
         self.lbl_state = QLabel("STATE: ONLINE")
         self.lbl_clock = QLabel("")
 

@@ -61,7 +61,7 @@ All arguments and results are serpent-safe (`str`, `int`, `float`, `bool`, `list
 
 **Client start-up:** read the saved `session_id` from a small local file (it replaces `history_0.json`), call `resume_session`; on `[SessionNotFound]`, call `open_session(persona_id, client_id)` and save the new id.
 
-### 3.2 Inputs that make Delores speak (speech lane)
+### 3.2 Inputs that make Void speak (speech lane)
 
 | Method | Arguments | Returns |
 |---|---|---|
@@ -70,11 +70,11 @@ All arguments and results are serpent-safe (`str`, `int`, `float`, `bool`, `list
 | `submit_tool_request` | `session_id, text: str, options: dict = None` | `{entries: [entry], response: str}` |
 
 - `submit_text` covers typed text and STT output (`options.modality = "speech"`). It replaces `stream_sentence_inference` in clients.
-- A proactive turn (Delores speaks first, for example after a `speak: true` perception result) is `submit_text` with `text = ""` and `options.modality = "proactive"`. The client decides when; that is where Steve's greeting fix plugs in.
+- A proactive turn (Void speaks first, for example after a `speak: true` perception result) is `submit_text` with `text = ""` and `options.modality = "proactive"`. The client decides when; that is where Steve's greeting fix plugs in.
 - `submit_tool_request` calls the existing `function_inference` with the session's history. Tool routing is **not** changed (Andy is reworking it separately).
 - One speaking turn at a time per session. A second call waits up to `speech_wait_s` (default 30 s), then raises `[SessionBusy]`.
 
-### 3.3 Inputs that update what Delores knows (perception lane, no speech)
+### 3.3 Inputs that update what Void knows (perception lane, no speech)
 
 | Method | Arguments | Returns |
 |---|---|---|
@@ -116,7 +116,7 @@ session_id        str
 seq               int    strictly increasing, no gaps; the only ordering
 kind              str    UTTERANCE | REPLY | PERCEPTION | DOCUMENT | TOOL_CALL | TOOL_RESULT | NOTICE
 modality          str    TEXT | SPEECH | VIDEO | IMAGE | AUDIO | DOCUMENT | TOOL | SYSTEM
-actor             str    "Andy", "Delores", "camera", "tool:<name>", ...
+actor             str    "Andy", "Void", "camera", "tool:<name>", ...
 text              str    the text rendering; always present
 status            str    PENDING | COMMITTED | INTERRUPTED | FAILED
 observed_at       float  epoch seconds when it happened (client clock for speech)
@@ -139,7 +139,7 @@ Errors are `RuntimeError`s whose message starts with a bracketed code, so the co
 2. **Prompt layout.** Message 1 is the persona block with no timestamp, so llama-server's prompt cache reuses it every call. History follows as alternating user/assistant messages. The last message carries the current time, the scene and the new input with its media. Raw media goes only with the current request; history keeps the model's text description of it.
 3. **The prompt always fits.** Oldest whole turns are trimmed by the existing `prepare_budgeted_payload`; history is never cut mid-turn.
 4. **Retention (D2): 12 hours, for testing.** Entries whose `committed_at` is older than `history_retention_s` (43200) are left out of prompts and of `get_history`. The store moves them to `<session_id>.archive.jsonl` on resume and every 10 minutes, so nothing is deleted while we test. The value is a `SessionConfig` field, so changing it is a config change, not code.
-5. **Survives restarts.** History is in `$DELORES_DATA_DIR/conversations/<session_id>.jsonl` (default `/python/data/conversations/`), append-only and fsynced. A reply that was in flight when the broker died comes back as FAILED. Swapping or losing the GPU tier loses nothing.
+5. **Survives restarts.** History is in `$VOID_DATA_DIR/conversations/<session_id>.jsonl` (default `/python/data/conversations/`), append-only and fsynced. A reply that was in flight when the broker died comes back as FAILED. Swapping or losing the GPU tier loses nothing.
 6. **Order is commit order (`seq`).** A camera result that finishes during a reply gets a later `seq`; the next turn sees it.
 
 ---

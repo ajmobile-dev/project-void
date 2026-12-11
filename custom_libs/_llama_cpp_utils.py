@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-from delores_paths import document
+from void_paths import document
 import os
 import sys
 from contextlib import contextmanager

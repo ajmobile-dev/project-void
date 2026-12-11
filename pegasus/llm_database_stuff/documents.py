@@ -1,6 +1,6 @@
 """DocumentService: turn dropped documents into text and add them to the RAG index.
 
-Pegasus service 12 (Documents and memory). The Delores UI's document drop
+Pegasus service 12 (Documents and memory). The Void UI's document drop
 pane (bin/dash_modules/docs_drop_pane.py, kept in place) extracts PDF text
 with PyMuPDF for the current chat. This service does the same server-side
 for any client and can store the text in RagService for later questions.
