@@ -5486,8 +5486,13 @@ class OverlayWindow(QWidget):
 
     def _browser_turn(self, reply_id, text, heard_by=None):
         snapshot = self._attachment
+        sent = False
 
         def send(data):
+            nonlocal sent
+            if sent:
+                return
+            sent = True
             context = ""
             if snapshot and data.get("tab_id") == snapshot["tab_id"] and data.get("doc_id") == snapshot["doc_id"]:
                 context = _browser_block(data, snapshot)
@@ -5500,6 +5505,9 @@ class OverlayWindow(QWidget):
                 self._browser_sent[key] = snapshot
 
         if snapshot:
+            # A stalled renderer must not hold the turn indefinitely. Both
+            # callbacks run on the GUI thread and only the first can submit.
+            QTimer.singleShot(2000, self, lambda: send({}))
             self.browser_panel.read_context(send, tab_id=snapshot["tab_id"])
         else:
             send({})
