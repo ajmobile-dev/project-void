@@ -167,6 +167,10 @@ class BrowserControlServer:
                         self._send_json(200, service.get_health())
                     elif path == "/tabs":
                         self._send_json(200, service.get_tabs())
+                    elif path == "/pins":
+                        self._send_json(200, service.get_pins())
+                    elif path == "/context":
+                        self._send_json(200, service.read_context())
                     elif path == "/read":
                         self._send_json(200, service.read_page_text())
                     elif path == "/html":
@@ -192,7 +196,9 @@ class BrowserControlServer:
                 path = urlparse(self.path).path.rstrip("/") or "/"
                 try:
                     body = self._read_json()
-                    if path == "/focus":
+                    if path == "/pins/clear":
+                        self._send_json(200, service.clear_pins())
+                    elif path == "/focus":
                         self._send_json(200, service.focus_browser_tab())
                     elif path == "/navigate":
                         url = str(body.get("url", "")).strip()
@@ -385,6 +391,21 @@ class BrowserControlServer:
             resolve({"ok": True, "devtools_open": self.browser.devtools_btn.isChecked()})
 
         return self._bridge.call(work)
+
+    def get_pins(self) -> dict:
+        def work(resolve, _reject):
+            self.browser.get_pins(lambda pins: resolve({"pins": pins}))
+        return self._bridge.call(work)
+
+    def clear_pins(self) -> dict:
+        def work(resolve, _reject):
+            self.browser.clear_pins(callback=lambda ok: resolve({"ok": ok}))
+        return self._bridge.call(work)
+
+    def read_context(self) -> dict:
+        def work(resolve, _reject):
+            self.browser.read_context(resolve)
+        return self._bridge.call(work, timeout=12.0)
 
     def read_page_text(self) -> dict:
         def work(resolve, _reject):

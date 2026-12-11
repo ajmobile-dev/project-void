@@ -156,6 +156,15 @@ class DashboardBrowserClient:
     def set_devtools(self, visible: bool | None = None) -> dict:
         return self._api_post("/devtools", {} if visible is None else {"visible": visible})
 
+    def get_pins(self) -> list[dict]:
+        return self._api_get("/pins")["pins"]
+
+    def clear_pins(self) -> dict:
+        return self._api_post("/pins/clear", {})
+
+    def read_context(self) -> dict:
+        return self._api_get("/context")
+
     def read_text(self) -> dict:
         return self._api_get("/read")
 

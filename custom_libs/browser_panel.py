@@ -10,9 +10,9 @@ import os
 from pathlib import Path
 from urllib.parse import quote_plus
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QFrame,
@@ -30,6 +30,176 @@ from PySide6.QtWidgets import (
 
 DEFAULT_HOME_URL = os.environ.get("V7_BROWSER_HOME", "https://www.google.com")
 PROFILE_STORAGE_DIR = Path("/python/void-chrome-cache")  # storage/ (cookies, logins) + cache/; git-excluded (Andy, 12-11)
+
+
+PIN_SHORTCUT = "Alt+Space"
+CONTEXT_MENU_ASK_LABEL = "Ask Void about this"
+MAX_PINS = 8
+WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
+
+# Installed once per profile. Only the DOM is shared with the site's scripts.
+_PAGE_SCRIPT = r"""
+(() => {
+  const sensitive = 'input[type=password i],[autocomplete*="cc-" i],' +
+                    '[autocomplete*="one-time-code" i],[autocomplete*="current-password" i]';
+  const hidden = '[hidden field]';
+  const clean = (s, n) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, n);
+  function privateField(el) {
+    for (; el; el = el.getRootNode().host) if (el.closest(sensitive)) return true;
+    return false;
+  }
+
+  function selection(doc = document) {
+    let el = doc.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    if (el?.localName === 'iframe') return el.contentDocument ? selection(el.contentDocument) : '';
+    if (privateField(el)) return '';
+    if (el?.matches('input,textarea') && el.selectionStart != null)
+      return el.value.slice(el.selectionStart, Math.min(el.selectionEnd, el.selectionStart + 2000));
+    const sel = doc.getSelection();
+    if (!sel?.rangeCount || sel.isCollapsed) return '';
+    const range = sel.getRangeAt(0);
+    const root = range.commonAncestorContainer;
+    if (privateField(root.nodeType === 1 ? root : root.parentElement)) return '';
+    for (const field of root.querySelectorAll?.(sensitive) || [])
+      if (range.intersectsNode(field)) return '';
+    return sel.toString().slice(0, 2000);
+  }
+
+  function textNodes(root, limit, viewport) {
+    if (!root) return '';
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let out = '';
+    for (let node; out.length < limit && (node = walk.nextNode());) {
+      const el = node.parentElement;
+      if (!el || !node.data.trim() || privateField(el) ||
+          el.closest('script,style,noscript,textarea,select') ||
+          !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) continue;
+      if (viewport) {
+        range.selectNodeContents(node);
+        if (![...range.getClientRects()].some(r => r.width && r.height &&
+            r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight)) continue;
+      }
+      out += (out ? ' ' : '') + clean(node.data, limit - out.length);
+    }
+    return out.slice(0, limit);
+  }
+
+  function hit(x, y) {
+    let el = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) {
+      const next = el.shadowRoot.elementFromPoint(x, y);
+      if (!next || next === el) break;
+      el = next;
+    }
+    return el;
+  }
+  function selector(el) {
+    const root = el.getRootNode(), parts = [];
+    for (; el; el = el.parentElement) {
+      const id = '#' + CSS.escape(el.id);
+      if (el.id && root.querySelectorAll(id).length === 1) {
+        parts.unshift(id);
+        break;
+      }
+      let n = 1;
+      for (let p = el.previousElementSibling; p; p = p.previousElementSibling)
+        if (p.localName === el.localName) n++;
+      parts.unshift(CSS.escape(el.localName) + ':nth-of-type(' + n + ')');
+    }
+    return parts.join(' > ');
+  }
+  function describe(el, kind, n) {
+    const path = [];
+    for (let node = el; node; node = node.getRootNode().host) path.unshift(selector(node));
+    const tag = el.localName, r = el.getBoundingClientRect(), redact = privateField(el);
+    const link = el.closest('a[href]')?.href;
+    const source = el.currentSrc || el.src;
+    const role = el.getAttribute('role') || ({a:'link',button:'button',img:'img',
+      textarea:'textbox',select:'combobox',input:'textbox'})[tag] || '';
+    const label = redact ? hidden : clean(el.getAttribute('aria-label') || el.getAttribute('alt') ||
+      el.getAttribute('title') || el.getAttribute('placeholder') ||
+      (el.matches('input[type=button],input[type=submit],input[type=reset],button') ? el.value : ''), 120);
+    return {kind, n, tag, role, label, text:redact ? hidden : textNodes(el, 300, false),
+      href:typeof link === 'string' ? link : null, src:typeof source === 'string' ? source : null,
+      selector:path[0], in_shadow:path.length > 1, shadow_path:path.length > 1 ? path : [],
+      rect:{x:r.x,y:r.y,w:r.width,h:r.height}, frame_url:location.href,
+      page_url:location.href, page_title:document.title};
+  }
+
+  let hover = null, moveFrame = 0, paintFrame = 0, seq = 0, color, pins = [];
+  function move(e) {
+    cancelAnimationFrame(moveFrame);
+    moveFrame = requestAnimationFrame(() => { hover = hit(e.clientX, e.clientY); });
+  }
+  document.addEventListener('mousemove', move, true);
+  document.addEventListener('mouseover', move, true);
+  document.addEventListener('mouseleave', () => { cancelAnimationFrame(moveFrame); hover = null; });
+  function paint() {
+    paintFrame = 0;
+    pins.forEach(({el, box, pill}, i) => {
+      const r = el.getBoundingClientRect();
+      box.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;' +
+        'outline:2px solid ' + color + ';left:' + r.x + 'px;top:' + r.y + 'px;width:' +
+        r.width + 'px;height:' + r.height + 'px;display:' + (r.width && r.height ? 'block' : 'none');
+      pill.style.cssText = 'position:absolute;left:0;top:0;font:bold 12px sans-serif;padding:2px 5px;' +
+        'border-radius:8px;background:' + color + ';color:' + (color === '#8AB4F8' ? '#111' : 'white');
+      pill.textContent = i + 1;
+    });
+  }
+  function schedule() {
+    if (pins.length && !paintFrame) paintFrame = requestAnimationFrame(paint);
+  }
+  addEventListener('scroll', schedule, true);
+  addEventListener('resize', schedule);
+  function remove(predicate) {
+    pins = pins.filter(p => {
+      if (!predicate(p)) return true;
+      p.box.remove();
+      return false;
+    });
+  }
+  function list() {
+    remove(p => !p.el.isConnected);
+    paint();
+    return pins.map(({el,id}, i) => ({...describe(el, 'pin', i+1), pin_id:id}));
+  }
+  globalThis.voidBrowser = {
+    selection,
+    length: () => selection().length,
+    list,
+    theme(c) { color = c; paint(); return true; },
+    toggle(c) {
+      color = c;
+      if (!hover?.isConnected) return list();
+      if (pins.some(p => p.el === hover)) remove(p => p.el === hover);
+      else {
+        remove(p => !p.el.isConnected);
+        if (pins.length >= __MAX_PINS__) remove(p => p === pins[0]);
+        const box = document.createElement('div'), pill = document.createElement('span');
+        box.setAttribute('aria-hidden','true');
+        box.attachShadow({mode:'closed'}).append(pill);
+        document.documentElement.append(box);
+        pins.push({el:hover, box, pill, id:++seq});
+      }
+      return list();
+    },
+    clear(ids) { remove(p => !ids || ids.includes(p.id)); return list(); },
+    point(x,y) {
+      const el = hit(x,y);
+      if (!el) return null;
+      const item = describe(el, 'context', 1), selected = selection();
+      if (selected && !privateField(el)) item.selection = selected;
+      return item;
+    },
+    context() {
+      return {page_title:document.title, page_url:location.href, selection:selection(), pins:list(),
+        visible_text:textNodes(document.body, 4000, true), viewport:{w:innerWidth,h:innerHeight}};
+    }
+  };
+})();
+""".replace("__MAX_PINS__", str(MAX_PINS))
 
 
 class _BrowserWebPage(QWebEnginePage):
@@ -59,6 +229,9 @@ class _TabbedWebView(QWebEngineView):
     def __init__(self, browser: "BrowserPanel", profile: QWebEngineProfile, parent=None) -> None:
         super().__init__(parent)
         self._browser = browser
+        self.tab_id = browser._next_tab
+        browser._next_tab += 1
+        self.doc_id = 0
         page = _BrowserWebPage(profile, self)
         self.setPage(page)
         s = self.settings()
@@ -68,6 +241,29 @@ class _TabbedWebView(QWebEngineView):
         s.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, False)
         s.setAttribute(QWebEngineSettings.WebAttribute.ScrollAnimatorEnabled, True)
 
+    def contextMenuEvent(self, event):
+        request = self.lastContextMenuRequest()
+        if request is None:
+            return super().contextMenuEvent(event)
+        # Copy coordinates while the request is valid. Read selection only through
+        # the isolated helper, since Qt's raw selectedText bypasses redaction.
+        pos, zoom, doc = request.position(), self.zoomFactor(), self.doc_id
+        menu = self.createStandardContextMenu()
+        first = next(iter(menu.actions()), None)
+        ask = QAction(CONTEXT_MENU_ASK_LABEL, menu)
+        menu.insertAction(first, ask)
+        menu.insertSeparator(first)
+        dark = self._browser._dark_theme
+        bg, fg = ("#1C1E22", "#E8EAED") if dark else ("#FFFFFF", "#202124")
+        menu.setStyleSheet(
+            f"QMenu {{background:{bg}; color:{fg}; border:1px solid #80868B; border-radius:8px;}}"
+            "QMenu::item {padding:6px 14px;}"
+            f"QMenu::item:selected {{background:{self._browser._accent()}; color:{bg};}}")
+        chosen = menu.exec(event.globalPos())
+        menu.deleteLater()
+        if chosen is ask and self.doc_id == doc and self is self._browser.current_view():
+            self._browser._point(self, pos.x() / zoom, pos.y() / zoom)
+
     def createWindow(self, window_type: QWebEnginePage.WebWindowType) -> QWebEngineView:
         return self._browser.add_tab()
 
@@ -75,6 +271,10 @@ class _TabbedWebView(QWebEngineView):
 class BrowserPanel(QWidget):
     """Self-contained multi-tab Chromium browser with toggleable DevTools and AI read hooks."""
 
+    pointedAt = Signal(dict)
+    pinsChanged = Signal(list)
+    selectionChanged = Signal(dict)
+    documentChanged = Signal(int)
     urlChanged = Signal(str)
     titleChanged = Signal(str)
 
@@ -91,6 +291,13 @@ class BrowserPanel(QWidget):
         # Persistent shared Chromium profile across all inner tabs
         PROFILE_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
         self.profile = QWebEngineProfile("v7_dashboard_browser", self)
+        self._next_tab = 1
+        script = QWebEngineScript()
+        script.setWorldId(WORLD)
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        script.setRunsOnSubFrames(True)
+        script.setSourceCode(_PAGE_SCRIPT)
+        self.profile.scripts().insert(script)
         self.profile.setPersistentStoragePath(str(PROFILE_STORAGE_DIR / "storage"))
         self.profile.setCachePath(str(PROFILE_STORAGE_DIR / "cache"))
         self.profile.setPersistentCookiesPolicy(
@@ -225,6 +432,7 @@ class BrowserPanel(QWidget):
 
         # Scoped keyboard shortcuts (only active when focus is inside the browser drawer)
         for seq, fn in (
+            (PIN_SHORTCUT, self._toggle_pin),
             ("F12", self.devtools_btn.toggle),
             ("Ctrl+Shift+I", self.devtools_btn.toggle),
             ("Ctrl+T", lambda: self.add_tab(self.home_url)),
@@ -259,6 +467,13 @@ class BrowserPanel(QWidget):
 
     def add_tab(self, url: str | None = None) -> _TabbedWebView:
         view = _TabbedWebView(self, self.profile, self.tabs)
+        # Coalesce native notifications without copying selected text into Python.
+        timer = view.selection_timer = QTimer(view)
+        timer.setSingleShot(True)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.setInterval(250)
+        timer.timeout.connect(lambda: self._selection_note(view))
+        view.page().selectionChanged.connect(lambda: None if timer.isActive() else timer.start())
         idx = self.tabs.addTab(view, "New Tab")
         self.tabs.setCurrentIndex(idx)
 
@@ -284,6 +499,8 @@ class BrowserPanel(QWidget):
         widget = self.tabs.widget(index)
         if isinstance(widget, _TabbedWebView) and widget.page() is self._inspected_page:
             self._detach_devtools()
+        self.documentChanged.emit(widget.tab_id)
+        widget.selection_timer.stop()
         self.tabs.removeTab(index)
         if widget is not None:
             widget.deleteLater()
@@ -292,6 +509,8 @@ class BrowserPanel(QWidget):
         view = self.tabs.widget(index)
         if not isinstance(view, _TabbedWebView):
             return
+        self._script(view, "theme", [self._accent()], lambda _: None)
+        self._script(view, "list", [], lambda pins: self._publish_pins(view, pins))
         url_str = view.url().toString()
         self.url_bar.setText(url_str)
         self.url_bar.setCursorPosition(0)
@@ -320,6 +539,11 @@ class BrowserPanel(QWidget):
             self.urlChanged.emit(url_str)
 
     def _on_view_load_state(self, view: _TabbedWebView, loading: bool) -> None:
+        if loading:
+            view.doc_id += 1
+            view.selection_timer.stop()
+            self.documentChanged.emit(view.tab_id)
+            self._publish_pins(view, [])
         if view is self.current_view():
             self._loading = loading
             self.reload_btn.setText("×" if loading else "⟳")
@@ -403,6 +627,81 @@ class BrowserPanel(QWidget):
 
     # ------------------------------------------------ AI Screen-Read Hooks
 
+    def tab_view(self, tab_id=None):
+        if tab_id is None:
+            return self.current_view()
+        return next((v for v in (self.tabs.widget(i) for i in range(self.tabs.count()))
+                     if v.tab_id == tab_id), None)
+
+    def _script(self, view, method, args, callback):
+        if view is None or self.tab_view(view.tab_id) is not view:
+            callback(None)
+            return
+        tab, doc = view.tab_id, view.doc_id
+        js = f"JSON.stringify(globalThis.voidBrowser?.{method}(...{json.dumps(args)}))"
+
+        def done(raw):
+            if not isinstance(raw, str) or self.tab_view(tab) is not view or view.doc_id != doc:
+                callback(None)
+                return
+            try:
+                result = json.loads(raw)
+            except ValueError:
+                callback(None)
+                return
+            if isinstance(result, dict):
+                result.update(tab_id=tab, doc_id=doc)
+            pins = result.get("pins", []) if isinstance(result, dict) else result
+            if isinstance(pins, list):
+                for pin in pins:
+                    pin.update(tab_id=tab, doc_id=doc)
+            callback(result)
+
+        view.page().runJavaScript(js, WORLD, done)
+
+    def _selection_note(self, view):
+        def report(length):
+            if length is not None and view is self.current_view():
+                self.selectionChanged.emit({"tab_id": view.tab_id, "length": length})
+        self._script(view, "length", [], report)
+
+    def _point(self, view, x, y):
+        def publish(item):
+            if item and view is self.current_view():
+                self.pointedAt.emit(item)
+        self._script(view, "point", [x, y], publish)
+
+    def _accent(self):
+        return "#8AB4F8" if self._dark_theme else "#1A73E8"
+
+    def _publish_pins(self, view, pins):
+        if pins is not None and view is self.current_view():
+            self.pinsChanged.emit(pins)
+
+    def _toggle_pin(self):
+        view = self.current_view()
+        self._script(view, "toggle", [self._accent()], lambda pins: self._publish_pins(view, pins))
+
+    def get_pins(self, callback, tab_id=None):
+        self._script(self.tab_view(tab_id), "list", [], lambda pins: callback(pins or []))
+
+    def clear_pins(self, tab_id=None, *, ids=None, callback=None):
+        view = self.tab_view(tab_id)
+
+        def cleared(pins):
+            self._publish_pins(view, pins)
+            if callback:
+                callback(pins is not None)
+        self._script(view, "clear", [ids], cleared)
+
+    def read_context(self, callback, tab_id=None):
+        def received(data):
+            if data:
+                chars = len(json.dumps(data, ensure_ascii=False))
+                data["approx_tokens"] = (chars + 3) // 4
+            callback(data or {})
+        self._script(self.tab_view(tab_id), "context", [], received)
+
     def read_page_text(self, callback) -> None:
         """Asynchronously extract structured visible DOM text from the active tab."""
         view = self.current_view()
@@ -418,7 +717,7 @@ class BrowserPanel(QWidget):
             return JSON.stringify({
                 title: document.title || '',
                 url: location.href || '',
-                selection: (window.getSelection && window.getSelection().toString()) || '',
+                selection: globalThis.voidBrowser?.selection() || '',
                 text: (document.body && document.body.innerText) ? document.body.innerText.slice(0, 32000) : '',
                 links
             });
@@ -433,7 +732,7 @@ class BrowserPanel(QWidget):
                     pass
             callback(raw if isinstance(raw, dict) else {"title": view.title(), "url": view.url().toString(), "text": "", "selection": "", "links": []})
 
-        view.page().runJavaScript(js, 0, _on_res)
+        view.page().runJavaScript(js, WORLD, _on_res)
 
     def read_page_html(self, callback, max_chars: int = 2_000_000) -> None:
         """Asynchronously return the active tab's current DOM as HTML (for BeautifulSoup/lxml).
@@ -463,6 +762,8 @@ class BrowserPanel(QWidget):
 
     def set_dark_theme(self, dark: bool) -> None:
         self._dark_theme = bool(dark)
+        for i in range(self.tabs.count()):
+            self._script(self.tabs.widget(i), "theme", [self._accent()], lambda _: None)
         if dark:
             bg = "rgba(19, 19, 20, 0.96)"
             bar_bg = "rgba(28, 30, 34, 0.98)"
@@ -592,6 +893,7 @@ class BrowserPanel(QWidget):
     def cleanup(self) -> None:
         """Detach DevTools and release WebEngine pages cleanly before profile teardown."""
         self._detach_devtools()
+        self.tabs.blockSignals(True)
         while self.tabs.count() > 0:
             w = self.tabs.widget(0)
             self.tabs.removeTab(0)

@@ -109,6 +109,8 @@ curl, urllib, `DashboardBrowserClient` and Selenium/chromedriver pass unchanged.
 | :--- | :--- | :--- |
 | `GET /health` | `application/json` | Service status, `api_url`, `cdp_url`, `debugger_address`, `raw_cdp_address`, `browser_tab_active`, `tab_count`, `active_tab_index`, active `url`/`title`, `devtools_open`. |
 | `GET /tabs` | `application/json` | `{ "tabs": [...], "cdp_targets": [...] }` listing all inner `BrowserPanel` tabs plus raw CDP targets. |
+| `GET /pins` | `application/json` | Active tab's ordered `{"pins": [...]}`. Each pin has a stable document-local `pin_id` and a display number `n`. |
+| `GET /context` | `application/json` | Active tab's `tab_id`, `doc_id`, `page_title`, `page_url`, `selection` (2,000 characters), `pins`, `visible_text` (4,000 characters), `viewport` (w, h) and `approx_tokens` (serialized characters divided by four, rounded up). |
 | `GET /read` | `application/json` | AI screen-read payload from the active tab: `{ "title", "url", "selection", "text" (up to 32k chars), "links": [{"text", "href"}, ...] (up to 60) }`. |
 | `GET /html` | `application/json` | Live DOM of the active tab for BeautifulSoup/lxml: `{ "title", "url", "html", "length", "truncated" }`. Optional `?max_chars=N` (cap 2,000,000). Includes content added by page scripts. |
 | `GET /screenshot` | `image/png` | PNG viewport capture of the currently active inner browser tab (for vision models). |
@@ -119,12 +121,23 @@ curl, urllib, `DashboardBrowserClient` and Selenium/chromedriver pass unchanged.
 
 | Endpoint | JSON Body | Description |
 | :--- | :--- | :--- |
+| `POST /pins/clear` | `{}` | Removes all pins and outlines in the active tab. Returns `{"ok":true}` after the page confirms. |
 | `POST /focus` | `{}` | Switches `v7_dashboard` Column 1/2 to the **Browser** tab. |
 | `POST /navigate` | `{"url": "https://...", "focus": true}` | Navigates the active inner tab to `url` (optionally focusing the Browser tab first). |
 | `POST /tabs/new` | `{"url": "https://...", "focus": true}` | Opens a new inner browser tab (defaults to `home_url` if `url` omitted). |
 | `POST /tabs/select` | `{"index": 0}` | Switches to inner tab at `index`. |
 | `POST /tabs/close` | `{"index": -1}` | Closes inner tab at `index` (`-1` closes the current tab). |
 | `POST /devtools` | `{"visible": true}` *(or `{}` to toggle)* | Shows, hides, or toggles the Chromium DevTools pane. |
+
+### Attaching browser context
+
+Hover over an element and press **Alt+Space** to pin or unpin it. Pinning a ninth element removes the oldest. Highlighting text also activates the composer chip. Right-click **Ask Void about this** to attach a target and focus the chat input. Use **×** to drop the attachment.
+
+The chip estimates the selected content size before the viewport excerpt and formatting. A typed or spoken turn includes up to 6,000 characters from one document. Only the user's words appear in the bubble. A failed turn retains its attachments. A successful turn clears the submitted snapshot, preserving later additions. Reloading, closing or navigating away drops that document's attachments. A fragment-only change preserves pins.
+
+`DashboardBrowserClient.get_pins()` returns a list. `clear_pins()` and `read_context()` return response dictionaries. Tool URLs are raw and may contain private data. Avoid logging payloads. The model receives HTTP(S) URLs stripped of credentials, fragments and query parameters other than `q`, `query`, `search` and `page`. Page text and permitted URL parts can still contain sensitive information.
+
+Open shadow targets use the outermost host as `selector` and a host-first `shadow_path`. Selection supports same-origin frames. Pointing stops at frame boundaries and closed shadow hosts.
 
 ### Quick `curl` Examples
 
@@ -271,7 +284,7 @@ Verify startup in `/tmp/v7_dashboard.log`:
 
 ## 9. Follow-Up Tasks / Integration Roadmap
 
-- [ ] **Wire AI Screen-Read into `BrokerChat` (`bin/v7_dashboard`):** Add a "Read Browser" toggle/button or slash command in the Dashboard chat composer that calls `self.browser_panel.read_page_text()` (and optionally `capture_viewport()`) and injects the active page context into the prompt sent to the broker.
+- [ ] Verify browser context on mobile under KDE Wayland with `--client_id mobile-v7-test`. If KRunner intercepts Alt+Space, set `PIN_SHORTCUT` to `Ctrl+Shift+Space` and repeat the live checks.
 - [ ] **Expose Browser Tools via MCP:** Wrap `DashboardBrowserClient` actions (`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_tabs`, `browser_devtools`) as narrow tools in `bin/void_mcp_server.py` (or a dedicated local stdio MCP server) so Gideon / Claude / Codex can drive and screen-read the dashboard browser directly.
 - [ ] **Persist Open Tabs Across Restarts (Optional):** Save/restore open `BrowserPanel` URLs in `~/.void_dashboard/settings.json` alongside theme and instruction-set state.
 - [ ] **Set-of-Mark Overlay (Optional):** Inject numbered bounding-box tags over clickable DOM elements before `/screenshot` so vision models can click by element ID instead of raw coordinates.
