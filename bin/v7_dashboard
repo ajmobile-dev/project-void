@@ -31,6 +31,8 @@ os.environ.setdefault(
     "QTWEBENGINE_CHROMIUM_FLAGS",
     "--enable-features=Vulkan --ignore-gpu-blocklist --no-sandbox",
 )
+# Expose local Chromium CDP / Selenium remote-debugging hook (loopback-only).
+os.environ.setdefault("QTWEBENGINE_REMOTE_DEBUGGING", "127.0.0.1:9222")
 
 from PySide6.QtCore import (
     QDir,
@@ -85,6 +87,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mcp_chat_panel import McpChatPanel
+from browser_panel import BrowserPanel
+from browser_service import BrowserControlServer
+
 TITLE = "Vulkan Window Pane"
 SETTINGS_PATH = Path.home() / ".void_dashboard" / "settings.json"
 # Rigged Meshy model rendered with Vulkan into the rightmost column (Column 3).
@@ -133,7 +139,7 @@ SEPARATOR_WIDTH = 0
 TAB_SEPARATOR_X = 298
 
 # Static vertical tabs (left of TAB_SEPARATOR_X)
-TABS = ("Dashboard", "Filesystem", "Instruction Sets", "Settings")
+TABS = ("Dashboard", "Filesystem", "Instruction Sets", "Settings", "MCP Chat", "Browser")
 TAB_START_Y = 50
 TAB_MARGIN_X = 10
 TAB_HEIGHT = 32
@@ -4086,6 +4092,7 @@ class OverlayWindow(QWidget):
         self._fade_in_overlay = None
         self._active_fade_panel = None
         self._chat_snapshot = None
+        self._browser_snapshot = None
 
         # Clipping viewport for the middle column so incoming tabs slide out
         # cleanly from behind the left tabs column and white separator.
@@ -4153,11 +4160,20 @@ class OverlayWindow(QWidget):
         self.settings_panel = SettingsPanel(self.panel_bg, self.center_stage)
         self.settings_panel.hide()
 
+        self.mcp_chat_panel = McpChatPanel(
+            self.center_stage, CHAT_CONFIG["user"] if "--user" in sys.argv else "")
+        self.mcp_chat_panel.hide()
+        self.browser_panel = BrowserPanel(self.center_stage)
+        self.browser_panel.hide()
+        self.browser_api = BrowserControlServer(self, self.browser_panel)
+        self.browser_api.start()
         self.tab_panels = [
             self.chat_view,
             self.fs_panel,
             self.instructions_panel,
             self.settings_panel,
+            self.mcp_chat_panel,
+            self.browser_panel,
         ]
         self.settings_panel.themeChanged.connect(self._set_dark_theme)
         self.settings_panel.panelBackgroundChanged.connect(self._on_panel_bg_changed)
@@ -4169,6 +4185,8 @@ class OverlayWindow(QWidget):
         self.fs_panel.set_dark_theme(self.dark_theme)
         self.instructions_panel.set_dark_theme(self.dark_theme)
         self.settings_panel.set_dark_theme(self.dark_theme)
+        self.mcp_chat_panel.set_dark_theme(self.dark_theme)
+        self.browser_panel.set_dark_theme(self.dark_theme)
         if not loaded_from_disk:
             self._save_settings()
 
@@ -5142,6 +5160,10 @@ class OverlayWindow(QWidget):
             self.meshy.close()
         if self.voice_out is not None and self.voice_out.player is not None:
             self.voice_out.player.stop()
+        if getattr(self, "browser_api", None) is not None:
+            self.browser_api.stop()
+        if getattr(self, "browser_panel", None) is not None:
+            self.browser_panel.cleanup()
         super().closeEvent(event)
 
     def _on_chat_renderer_terminated(self, status, exit_code: int) -> None:
@@ -5165,12 +5187,15 @@ class OverlayWindow(QWidget):
         self.panel_bg = QColor(base[0], base[1], base[2], self.panel_bg.alpha())
         self.settings_panel.set_panel_bg(self.panel_bg)
         self._chat_snapshot = None  # force fresh snapshot on next tab morph
+        self._browser_snapshot = None
         self.chat_page.runJavaScript(
             f"window.setTheme && window.setTheme({'true' if self.dark_theme else 'false'});"
         )
         self.fs_panel.set_dark_theme(self.dark_theme)
         self.instructions_panel.set_dark_theme(self.dark_theme)
         self.settings_panel.set_dark_theme(self.dark_theme)
+        self.mcp_chat_panel.set_dark_theme(self.dark_theme)
+        self.browser_panel.set_dark_theme(self.dark_theme)
         self._schedule_save_settings()
         self.update()
 
@@ -5272,6 +5297,7 @@ class OverlayWindow(QWidget):
     def _update_chat_geometry(self) -> None:
         self._cleanup_tab_transition()
         self._chat_snapshot = None
+        self._browser_snapshot = None
         rect = self._center_column_rect()
         self.center_stage.setGeometry(rect)
         # Scale WebView content proportionally inside the cinematic middle band
@@ -5312,6 +5338,8 @@ class OverlayWindow(QWidget):
             out_snap = old_panel.grab()
             if old_panel is self.chat_view and not out_snap.isNull():
                 self._chat_snapshot = out_snap
+            elif old_panel is self.browser_panel and not out_snap.isNull():
+                self._browser_snapshot = out_snap
             old_panel.hide()
         self.center_stage.hide()
 
@@ -5346,6 +5374,8 @@ class OverlayWindow(QWidget):
             new_panel.setGeometry(local_rect)
             if new_panel is self.chat_view:
                 panel_pm = self._chat_snapshot
+            elif new_panel is self.browser_panel:
+                panel_pm = self._browser_snapshot
             else:
                 panel_pm = new_panel.grab()
 
@@ -5694,6 +5724,14 @@ class OverlayWindow(QWidget):
             p.drawLine(QPointF(x0 + 2.5, y0 + 3.6), QPointF(x0 + w - 2.5, y0 + 3.6))
             p.drawLine(QPointF(x0 + 2.5, y0 + 6.4), QPointF(x0 + w - 2.5, y0 + 6.4))
             p.drawLine(QPointF(x0 + 2.5, y0 + 9.2), QPointF(x0 + w - 4.2, y0 + 9.2))
+        elif idx == 4:
+            p.drawRoundedRect(QRectF(cx - 6, cy - 5, 12, 8), 2, 2)
+            p.drawLine(QPointF(cx - 2, cy + 3), QPointF(cx - 5, cy + 6))
+        elif idx == 5:
+            # Browser: minimal globe icon
+            p.drawEllipse(QPointF(cx, cy), 6.0, 6.0)
+            p.drawEllipse(QPointF(cx, cy), 2.8, 6.0)
+            p.drawLine(QPointF(cx - 5.8, cy), QPointF(cx + 5.8, cy))
         else:
             # Settings: minimal sleek gear icon
             p.drawEllipse(QPointF(cx, cy), 2.3, 2.3)
