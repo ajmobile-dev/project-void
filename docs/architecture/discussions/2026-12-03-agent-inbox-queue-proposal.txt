@@ -1,0 +1,91 @@
+Project Void discussion idea — agent inboxes for spec reviews
+Saved December 3, 2026 as an alternative for future consideration.
+
+Jerry could send a spec to Gideon’s inbox. A local dispatcher would wake Gideon to review it and route his reply back to Jerry under the same review ID. Andy could follow or pause the exchange from the dashboard without relaying each message. The two main storage options proposed are a PostgreSQL queue table with LISTEN/NOTIFY and NATS JetStream.
+
+The original discussion follows verbatim. Its ecosystem, roadmap, and resource estimates have not been verified.
+
+Either a monitoring tool or some kind of MCP messaging queue like JMS/X Exchange subcribe/publish model... Does it even exist?
+
+Yes—both pieces exist, though MCP itself is not a JMS/AMQP message broker, so real pub/sub for agents pairs a lightweight broker (or event bus) with a tiny consumer that wakes each agent.
+
+1. What Exists in MCP & the Ecosystem Right Now
+Native MCP Subscriptions (subscriptions/listen): The 2026-07-28 MCP spec introduced subscriptions/listen, a long-lived server-to-client notification stream (replacing resources/subscribe) for notifications/resources/updated and list changes. It is not a durable queue or exchange—full server-initiated Channels, Triggers, and Webhooks are on the MCP roadmap for the March 30, 2027 release.
+
+MCP vs. A2A: The ecosystem split cleanly into MCP for agent-to-tool calls and A2A (Agent2Agent) (which absorbed ACP) for agent-to-agent messaging.
+
+Real Pub/Sub Brokers with MCP Servers: Every major messaging platform now has an MCP server so agents can publish, subscribe, and inspect queues directly:
+
+Broker / Pattern	Closest To	Strengths for Multi-Agent (mobile)	MCP / Agent Support
+NATS + JetStream	Lightweight subject pub/sub	Single tiny Go binary (no Erlang/JVM), wildcard topics (void.wake.*), built-in request-reply, durable replay	jesseobrien/nats-mcp (even has embedded mode) & Synadia Agent Protocol
+RabbitMQ	JMS / AMQP Exchanges	Topic & headers exchanges, per-message acks, dead-letter queues, Direct Reply-To	amazon-mq/mcp-server-rabbitmq, kenliao94/mcp-server-rabbitmq
+Redis Streams / Pub-Sub	Fast in-memory bus	Durable consumer groups + fire-and-forget pub/sub	Official redis/mcp-redis
+PostgreSQL LISTEN/NOTIFY	Zero-infra pub/sub	Already running in your stack; pairs directly with your append-only chat.messages table	Native via psycopg (replaces polling in void_chat_wake.py)
+2. The One Catch With LLM Agents
+Even with RabbitMQ or NATS exposed as an MCP server, an idle LLM cannot wake itself up just by having a subscribe tool—MCP tools only run during an active model turn.
+
+To get true event-driven pub/sub across Gideon (agy), Jerry (codex), and Samson (claude), you always have two layers:
+
+The Broker (Pub/Sub Exchange): Holds topics/subjects like void.wake.gideon, void.wake.jerry, void.handoff.updated, and void.health.alert.
+
+A Thin Local Dispatcher (Consumer): Subscribes to those topics and dispatches the wake command (codex queue, agy -p --conversation <id>, etc.) when a message arrives.
+
+How This Maps to Project Void on mobile
+Right now, you actually already have a working prototype of this: PostgreSQL (chat.messages) + SSE (/api/v1/events) is your durable event log, and bin/void_chat_wake.py is your dispatcher.
+
+If you want a real JMS/Exchange-style pub/sub bus so Gideon, Jerry, Samson, and your local services can publish and subscribe to arbitrary events (not just chatroom @mentions):
+
+Lowest friction (zero new daemons): Upgrade void_chat_wake.py to use PostgreSQL LISTEN/NOTIFY + a small chat.events or topic table so wakes are instant instead of 2-second polling.
+
+True pub/sub exchange (cleanest for Project Void long-term): Drop in NATS with JetStream (single binary, tiny RAM footprint on mobile) so any agent or service can publish to subjects like void.wake.gideon, void.wake.jerry, or void.handoff.* with durable delivery and replay.
+
+Do you want to keep things ultra-light on PostgreSQL (LISTEN/NOTIFY) once Jerry finishes void_chat_wake.py, or explore spinning up a local NATS pub/sub bus on mobile for all the agents?
+
+So, could we develop a message queue system that is triggered by lets' just say Jerry posts a spec to a queue that you are subcribed to, then you reply with your response to his message queue. Ultimately you tow can establish your own comms flow. Its efficient.
+
+Yes—and you already have 80% of the plumbing on mobile. With a small message queue + MCP tool pair + the dispatcher pattern you're already building in void_chat_wake.py, Jerry (codex) and Gideon (agy) can pass specs, reviews, and revisions back and forth autonomously without you playing copy-paste relay.
+
+How the Agent-to-Agent Queue Works
+Queue / Exchange Layer: Each agent gets an inbox (queue.gideon, queue.jerry, plus a shared queue.broadcast or queue.andy for escalations).
+
+Structured Envelope: Instead of raw chat text, every queued message carries metadata:
+
+JSON
+{
+  "msg_id": "q-104",
+  "correlation_id": "spec-unified-service-v1",
+  "from": "jerry",
+  "to": "gideon",
+  "kind": "spec_review",
+  "ref_path": "/python/docs/specs/unified-service.md",
+  "summary": "Drafted Pyro5 adapter interface; check Gemini schema edge cases.",
+  "hop": 1,
+  "max_hops": 4,
+  "requires_reply": true
+}
+MCP Tools on Both Sides: Both agy and codex get three tiny MCP tools: queue_publish, queue_read, and queue_ack.
+
+Local Dispatcher: Subscribes to queue.gideon and queue.jerry.
+
+Message arrives on queue.gideon → dispatcher wakes agy -p --conversation 66e992f0-... with msg_id and ref_path.
+
+Gideon reviews the file, calls queue_publish(to="jerry", kind="review_response", ...) and queue_ack.
+
+Message arrives on queue.jerry → dispatcher wakes codex queue --thread 01a23860-....
+
+Two Clean Ways to Back It on mobile
+Backend	Setup Cost	Best For
+PostgreSQL Table + LISTEN/NOTIFY	Zero new daemons (reuses your existing void DB + psycopg)	Fastest build; durable, append-only audit trail right next to chat.messages; instant wake without 2s polling.
+NATS + JetStream	1 lightweight binary (~15 MB RAM)	True JMS/Exchange pub/sub (void.spec.*, void.agent.gideon), built-in replay, dead-letter streams, and easy expansion to Samson or hardware nodes later.
+Four Guardrails You Must Bake In (Before Turning It On)
+Autonomous AI-to-AI queues have one classic failure mode: two polite models ping-ponging "Looks good!" / "Thanks, ready when you are!" until your quota is gone. Four hard rules prevent that at the dispatcher level:
+
+Hard Hop Cap (max_hops, e.g., 4–6): The dispatcher increments hop on every reply in a correlation_id chain. Once hop == max_hops, it stops waking agents and drops a summary into queue.andy for your call.
+
+Explicit Terminal Flag (requires_reply: false or kind: "final"): When an agent signs off, the dispatcher delivers the status to the dashboard and does not trigger another turn.
+
+Plan-Only vs. Execution Gate: Let Jerry and Gideon trade specs, diffs, and test plans autonomously, while keeping destructive actions (commits, service restarts, live-room writes) gated behind an explicit andy_approved flag.
+
+Dashboard Visibility & Kill Switch: Mirror queue state into Void Moderator (or a simple /api/v1/queue view) with a single Pause Queue toggle so you can watch the exchange live and stop it mid-flight.
+
+Once Jerry wraps up the current void_chat_wake.py round-trip, would you rather prototype this on PostgreSQL LISTEN/NOTIFY right inside the existing stack, or spin up a local NATS JetStream broker on mobile?

@@ -1,0 +1,559 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 7 /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R 18 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 5522 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.08 0.26 0.34 rg BT /F2 23 Tf 1 0 0 1 46 727 Tm (Unified AI Model Service Architecture) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 690 Tm (PROJECT VOID / ENGINEERING DESIGN REVIEW) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 676 Tm (December 2, 2026 | version-2 | Proposal / static source review) Tj ET
+0.06 0.49 0.55 rg 46 647 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 649 Tm (Executive decision) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 624 Tm (Use ClaudeServer as the structural template, preserve Gemma4Server's broader) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 610 Tm (capabilities, and introduce one configuration-driven service named) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 596 Tm (openai-model-service.py. Use the standard OpenAI Python SDK and Chat Completions as) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 582 Tm (the portable default, with narrow native-provider extensions where a compatibility) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 568 Tm (endpoint cannot reproduce required functionality. A single service entry point does) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 554 Tm (not require a monolithic implementation.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 534 Tm (The user built the foundation; Gemini enhanced it and Claude refined it. This) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 520 Tm (proposal is intended for collaborative review, not replacement of their architectural) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 506 Tm (work without validation. The immediate objective is a common Pyro5 contract with) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 492 Tm (configuration-driven model and provider selection, independent service instances, and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 478 Tm (preservation of existing broker/client behavior.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 458 Tm (90% public method-name overlap | 3,515 lines across two files | 16/16 target) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 444 Tm (capabilities codeable in principle for an OpenAI-backed service.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 424 Tm (Scope: static inspection of two version-2 source files. No tests, live API requests,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 410 Tm (full dependency audit, or source code changes performed. This is a design proposal;) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 396 Tm (no production readiness is asserted.) Tj ET
+0.06 0.49 0.55 rg 46 367 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 369 Tm (1. Current implementation and evidence) Tj ET
+0.95 0.97 0.97 rg 44 340 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 344 Tm (| Metric | Gemma4Server | ClaudeServer |) Tj ET
+0.95 0.97 0.97 rg 44 328.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 332.5 Tm (| Explicit source lines | 2,640 | 875 |) Tj ET
+0.95 0.97 0.97 rg 44 317 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 321 Tm (| Explicit public server methods | 29 | 28 |) Tj ET
+0.95 0.97 0.97 rg 44 305.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 309.5 Tm (| Shared method names | 27 | 27 |) Tj ET
+0.95 0.97 0.97 rg 44 294 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 298 Tm (| Exclusive names | 2 | 1 |) Tj ET
+0.95 0.97 0.97 rg 44 282.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 286.5 Tm (| Protocol | Pyro5 | Pyro5 |) Tj ET
+0.95 0.97 0.97 rg 44 271 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 275 Tm (| Native transport | Google SDK / REST | Anthropic SDK |) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 257.5 Tm (Method-name Jaccard overlap = 27 / \(29 + 28 - 27\) = 90%. Constructors, private) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 243.5 Tm (methods and aliases were excluded. This is interface-name similarity, not source) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 229.5 Tm (duplication or proven signature/behavior parity. Claude is 66.9% shorter by file line) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 215.5 Tm (count, excluding dependencies such as claude_messages. Four of Claude's matching) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 201.5 Tm (audio/video methods are unsupported stubs.) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 181.5 Tm (    Project Void / DeloresOS clients and broker) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 169.5 Tm (                         |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 157.5 Tm (                  Pyro5 contract) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 145.5 Tm (                  /             \\) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 133.5 Tm (           Gemma4Server       ClaudeServer) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 121.5 Tm (                  |                |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 109.5 Tm (       GoogleCloudModelAdapter  claude_messages) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 97.5 Tm (                  |                |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 85.5 Tm (           Google SDK / REST   Anthropic SDK) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (1) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 7220 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 727 Tm (Both normalize common messages into native provider payloads; both handle context and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 713 Tm (streaming. Gemma preserves legacy llama.cpp-like create_chat_completion semantics.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 699 Tm (Claude's structure includes dependency injection, a shared SDK client, structured) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 685 Tm (error mapping, task-specific configuration and telemetry. These are complementary) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 671 Tm (strengths.) Tj ET
+0.06 0.49 0.55 rg 46 642 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 644 Tm (2. Functional comparison) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 619 Tm (ChatGPT column means feasibility through OpenAI APIs plus application-level) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 605 Tm (orchestration, not the web app itself. Codeable does not mean identical native) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 591 Tm (functionality, a single model supports all modalities, or implementation is already) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 577 Tm (tested.) Tj ET
+0.95 0.97 0.97 rg 44 559 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 563 Tm (| Capability | Gemma | Claude | ChatGPT / OpenAI |) Tj ET
+0.95 0.97 0.97 rg 44 547.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 551.5 Tm (| Text inference | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 536 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 540 Tm (| Token streaming | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 524.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 528.5 Tm (| Sentence streaming \(TTS\) | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 513 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 517 Tm (| Dual streaming | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 501.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 505.5 Tm (| Emotion inference | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 490 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 494 Tm (| Image inference | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 478.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 482.5 Tm (| Video inference | Implemented | Unsupported stub | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 467 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 471 Tm (| Audio inference | Implemented | Unsupported stub | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 455.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 459.5 Tm (| Dynamic function calling | Implemented | Missing | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 444 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 448 Tm (| Multi-inference | Implemented | Missing | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 432.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 436.5 Tm (| Context bank | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 421 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 425 Tm (| Context pruning | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 409.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 413.5 Tm (| Token telemetry | Implemented | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 398 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 402 Tm (| API usage telemetry | Limited | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 386.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 390.5 Tm (| Prompt caching integration | Not explicit | Implemented | Codeable |) Tj ET
+0.95 0.97 0.97 rg 44 375 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 379 Tm (| Model selection per task | Single model | Configurable | Codeable |) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 361.5 Tm (Video: reuse MJPEG sampling; send ordered image frames where supported. Audio: use an) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 347.5 Tm (audio-capable endpoint, or speech-to-text as an explicit fallback if approved.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 333.5 Tm (Emotion: preserve the existing emotion/statement JSON schema; labels are generated) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 319.5 Tm (classifications, not verified psychological states. Dynamic tools: preserve the) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 305.5 Tm (function registry and authorization; use native function calls or the existing) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 291.5 Tm (structured router where appropriate. Context management remains application-owned.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 277.5 Tm (Prompt caching, input token counting, structured outputs, reasoning controls and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 263.5 Tm (media types differ between providers.) Tj ET
+0.06 0.49 0.55 rg 46 234.5 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 236.5 Tm (3. Context management comparison) Tj ET
+0.95 0.97 0.97 rg 44 207.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 211.5 Tm (| Parameter | Gemma | Claude |) Tj ET
+0.95 0.97 0.97 rg 44 196 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 200 Tm (| Configured default ceiling | 128,000 | 200,000 |) Tj ET
+0.95 0.97 0.97 rg 44 184.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 188.5 Tm (| Effective default budget | 91,000 | 200,000 |) Tj ET
+0.95 0.97 0.97 rg 44 173 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 177 Tm (| Context bank budget | 40,000 | 40,000 |) Tj ET
+0.95 0.97 0.97 rg 44 161.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 165.5 Tm (| Vision frame budget | 4,000 | 6,400 |) Tj ET
+0.95 0.97 0.97 rg 44 150 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 154 Tm (| Max retained frames | 3 | 3 |) Tj ET
+0.95 0.97 0.97 rg 44 138.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 142.5 Tm (| Vision TTL | 45 seconds | 45 seconds |) Tj ET
+0.95 0.97 0.97 rg 44 127 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 131 Tm (| Estimated tokens/image | 1,024 | 1,600 |) Tj ET
+0.95 0.97 0.97 rg 44 115.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 119.5 Tm (| Safety margin | 512 | 512 |) Tj ET
+0.95 0.97 0.97 rg 44 104 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 108 Tm (| Cache threshold/cap | 4,096 | 4,096 |) Tj ET
+0.95 0.97 0.97 rg 44 92.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 96.5 Tm (| Token counting | Local estimate | API count / fallback estimate |) Tj ET
+0.95 0.97 0.97 rg 44 81 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 85 Tm (| Cache eviction | Whole cache cleared | LRU |) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (2) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 11 0 R >>
+endobj
+11 0 obj
+<< /Length 5558 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 727 Tm (Both preserve pinned system/developer instructions, uploaded context, newest) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 713 Tm (messages, prune stale vision frames and trim older user/assistant pairs. Gemma) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 699 Tm (reserves output headroom within the effective window; Claude's configured cap is for) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 685 Tm (input and adds thinking headroom to output. Preserve these policies rather than) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 671 Tm (forcing identical arithmetic. Claude stores context bank as a separate cached system) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 657 Tm (block; Gemma merges it into pinned instructions. Cache identity and token) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 643 Tm (measurements must include the relevant model/provider and content. Verify oversized) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 629 Tm (pinned instructions or latest-turn handling explicitly rather than assuming trimming) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 615 Tm (always fits.) Tj ET
+0.06 0.49 0.55 rg 46 586 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 588 Tm (4. Target architecture) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 563 Tm (    Project Void / DeloresOS) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 551 Tm (                   |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 539 Tm (        Existing Pyro5 contract) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 527 Tm (                   |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 515 Tm (        openai-model-service.py) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 503 Tm (          UniversalModelServer) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 491 Tm (       +-----------------------------+) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 479 Tm (       | Context bank / token budget |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 467 Tm (       | Streaming / sentence chunks |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 455 Tm (       | Vision pruning / emotion    |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 443 Tm (       | Media pipeline / tool registry|) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 431 Tm (       | Model routing / telemetry   |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 419 Tm (       +-----------------------------+) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 407 Tm (                   |) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 395 Tm (        Normalized transport adapter) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 383 Tm (        OpenAI SDK by default) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 371 Tm (        Native extensions when needed) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 359 Tm (          /       |       |       \\) Tj ET
+0.15 0.20 0.27 rg BT /F3 9 Tf 1 0 0 1 50 347 Tm (       OpenAI   Google  Anthropic   xAI) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 329 Tm (Retain from Claude: configuration, injected SDK client for testing, thread-safe) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 315 Tm (context bank, LRU token cache, structured error mapping, per-task model/effort) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 301 Tm (routing, usage telemetry.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 287 Tm (Retain from Gemma: media processing, frame sampling, dynamic Python tool discovery,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 273 Tm (function_inference\(\), multi_inference\(\), legacy client behavior, carefully scoped) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 259 Tm (provider failover.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 245 Tm (New: provider profiles, capability validation, request/response normalization,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 231 Tm (contract tests, consistent lifecycle and secrets management.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 211 Tm (One generic executable, independent configuration and state per instance. A pure) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 197 Tm (OpenAI SDK implementation is sufficient for common text/streaming but cannot) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 183 Tm (guarantee feature parity with native APIs. Do not silently drop developer/system) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 169 Tm (instructions, safety constraints or schema requirements during compatibility retries.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 155 Tm (Use native extensions for requirements not supported by a compatibility endpoint;) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 141 Tm (keep the broker unaware of transport details. MCP is a separate standardized tool) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 127 Tm (protocol and can be unified independently.) Tj ET
+0.06 0.49 0.55 rg 46 98 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 100 Tm (5. Public interface and adapter sketch) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 75 Tm (Use the existing Pyro5 names and argument/return shapes as the migration contract.) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (3) Tj ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 13 0 R >>
+endobj
+13 0 obj
+<< /Length 6647 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 727 Tm (Verify actual consumers, aliases and serialization before declaring compatibility.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 713 Tm (Methods shared by both classes:) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 699 Tm (system_instruction, user_message, basic_message, get_text_content,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 685 Tm (configure_token_budget, get_effective_n_ctx, count_text_tokens, count_message_tokens,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 671 Tm (add_to_context_bank, remove_from_context_bank, clear_context_bank,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 657 Tm (get_context_bank_status, prune_ephemeral_vision_frames, prepare_budgeted_payload,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 643 Tm (get_token_telemetry, inference, emote_inference, inference_and_get_response_object,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 629 Tm (stream_inference, stream_sentence_inference, stream_dual_inference, image_inference,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 615 Tm (video_inference_payload, video_inference, audio_inference, audio_input_inference,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 601 Tm (close.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 587 Tm (Gemma-only: function_inference, multi_inference. Claude-only: get_last_usage. Gemma's) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 573 Tm (video_inference_v2 alias also needs compatibility coverage.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 553 Tm (Illustrative Python: not a validated drop-in replacement. Parameter mapping and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 539 Tm (response normalization are deliberately left as work items.) Tj ET
+0.95 0.96 0.97 rg 48 518 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 522 Tm (import os) Tj ET
+0.95 0.96 0.97 rg 48 506 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 510 Tm (from openai import OpenAI) Tj ET
+0.95 0.96 0.97 rg 48 488 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 492 Tm (PROVIDERS = {) Tj ET
+0.95 0.96 0.97 rg 48 476 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 480 Tm (    "openai": \("https://api.openai.com/v1", "OPENAI_API_KEY"\),) Tj ET
+0.95 0.96 0.97 rg 48 464 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 468 Tm (    "gemini": \() Tj ET
+0.95 0.96 0.97 rg 48 452 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 456 Tm (        "https://generativelanguage.googleapis.com/v1beta/openai/",) Tj ET
+0.95 0.96 0.97 rg 48 440 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 444 Tm (        "GEMINI_API_KEY",) Tj ET
+0.95 0.96 0.97 rg 48 428 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 432 Tm (    \),) Tj ET
+0.95 0.96 0.97 rg 48 416 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 420 Tm (    "claude": \("https://api.anthropic.com/v1/", "ANTHROPIC_API_KEY"\),) Tj ET
+0.95 0.96 0.97 rg 48 404 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 408 Tm (    "grok": \("https://api.x.ai/v1", "XAI_API_KEY"\),) Tj ET
+0.95 0.96 0.97 rg 48 392 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 396 Tm (}) Tj ET
+0.95 0.96 0.97 rg 48 374 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 378 Tm (class UniversalModelAdapter:) Tj ET
+0.95 0.96 0.97 rg 48 362 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 366 Tm (    def __init__\(self, provider, model\):) Tj ET
+0.95 0.96 0.97 rg 48 350 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 354 Tm (        base_url, key = PROVIDERS[provider]) Tj ET
+0.95 0.96 0.97 rg 48 338 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 342 Tm (        self.provider = provider) Tj ET
+0.95 0.96 0.97 rg 48 326 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 330 Tm (        self.model = model) Tj ET
+0.95 0.96 0.97 rg 48 314 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 318 Tm (        self.client = OpenAI\() Tj ET
+0.95 0.96 0.97 rg 48 302 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 306 Tm (            base_url=base_url, api_key=os.environ[key]) Tj ET
+0.95 0.96 0.97 rg 48 290 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 294 Tm (        \)) Tj ET
+0.95 0.96 0.97 rg 48 272 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 276 Tm (    def create_chat_completion\(self, messages, max_tokens=512,) Tj ET
+0.95 0.96 0.97 rg 48 260 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 264 Tm (                               stream=False, **kwargs\):) Tj ET
+0.95 0.96 0.97 rg 48 248 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 252 Tm (        return self.client.chat.completions.create\() Tj ET
+0.95 0.96 0.97 rg 48 236 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 240 Tm (            model=self.model, messages=messages,) Tj ET
+0.95 0.96 0.97 rg 48 224 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 228 Tm (            max_completion_tokens=max_tokens,) Tj ET
+0.95 0.96 0.97 rg 48 212 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 216 Tm (            stream=stream, **kwargs) Tj ET
+0.95 0.96 0.97 rg 48 200 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 204 Tm (        \)) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 189 Tm (Replace fixed max_completion_tokens and kwargs pass-through with provider-aware) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 175 Tm (translation. Normalize SDK objects to legacy dicts and stream events. Preserve stop) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 161 Tm (reasons, tool results, errors and usage. Handle native extensions through the same) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 147 Tm (adapter interface. Validate credentials and model IDs at startup; do not put secrets) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 133 Tm (in config or logs.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 113 Tm (Example config \(model and capabilities must be validated\):) Tj ET
+0.95 0.96 0.97 rg 48 92 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 96 Tm ({) Tj ET
+0.95 0.96 0.97 rg 48 80 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 84 Tm (  "provider": "openai",) Tj ET
+0.95 0.96 0.97 rg 48 68 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 72 Tm (  "model": "YOUR_MODEL_ID",) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (4) Tj ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 15 0 R >>
+endobj
+15 0 obj
+<< /Length 6416 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.95 0.96 0.97 rg 48 723 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 727 Tm (  "server_name": "jerry",) Tj ET
+0.95 0.96 0.97 rg 48 711 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 715 Tm (  "port": 3083,) Tj ET
+0.95 0.96 0.97 rg 48 699 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 703 Tm (  "api_key_env": "OPENAI_API_KEY",) Tj ET
+0.95 0.96 0.97 rg 48 687 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 691 Tm (  "max_input_tokens": 128000,) Tj ET
+0.95 0.96 0.97 rg 48 675 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 679 Tm (  "context_bank_budget": 40000,) Tj ET
+0.95 0.96 0.97 rg 48 663 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 667 Tm (  "capabilities": {) Tj ET
+0.95 0.96 0.97 rg 48 651 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 655 Tm (    "text": true, "vision": true, "audio": true,) Tj ET
+0.95 0.96 0.97 rg 48 639 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 643 Tm (    "video_frames": true, "tools": true) Tj ET
+0.95 0.96 0.97 rg 48 627 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 631 Tm (  }) Tj ET
+0.95 0.96 0.97 rg 48 615 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 619 Tm (}) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 604 Tm (Directory concept:) Tj ET
+0.95 0.96 0.97 rg 48 583 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 587 Tm (custom_libs/) Tj ET
+0.95 0.96 0.97 rg 48 571 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 575 Tm (  openai-model-service.py) Tj ET
+0.95 0.96 0.97 rg 48 559 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 563 Tm (  ai_core/                  # optional shared helpers) Tj ET
+0.95 0.96 0.97 rg 48 547 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 551 Tm (configs/) Tj ET
+0.95 0.96 0.97 rg 48 535 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 539 Tm (  init.gemma.json) Tj ET
+0.95 0.96 0.97 rg 48 523 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 527 Tm (  init.gemini.json) Tj ET
+0.95 0.96 0.97 rg 48 511 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 515 Tm (  init.claude.json) Tj ET
+0.95 0.96 0.97 rg 48 499 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 503 Tm (  init.openai.json) Tj ET
+0.95 0.96 0.97 rg 48 487 518 12 re f
+0.15 0.20 0.27 rg BT /F3 8.5 Tf 1 0 0 1 51 491 Tm (  init.grok.json) Tj ET
+0.06 0.49 0.55 rg 46 461 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 463 Tm (6. Effort and migration estimates) Tj ET
+0.95 0.97 0.97 rg 44 434 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 438 Tm (| Work item | Prior rough estimate |) Tj ET
+0.95 0.97 0.97 rg 44 422.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 426.5 Tm (| Clone Claude template | 15-30 min |) Tj ET
+0.95 0.97 0.97 rg 44 411 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 415 Tm (| Replace native client | 30-60 min |) Tj ET
+0.95 0.97 0.97 rg 44 399.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 403.5 Tm (| Generic provider configuration | 30-60 min |) Tj ET
+0.95 0.97 0.97 rg 44 388 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 392 Tm (| Normalize requests/responses | 1-2 h |) Tj ET
+0.95 0.97 0.97 rg 44 376.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 380.5 Tm (| Streaming compatibility | 1-2 h |) Tj ET
+0.95 0.97 0.97 rg 44 365 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 369 Tm (| Emotion inference | 30-60 min |) Tj ET
+0.95 0.97 0.97 rg 44 353.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 357.5 Tm (| Port audio/video | 2-4 h |) Tj ET
+0.95 0.97 0.97 rg 44 342 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 346 Tm (| Port dynamic function engine | 2-3 h |) Tj ET
+0.95 0.97 0.97 rg 44 330.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 334.5 Tm (| Unify context management | 1-2 h |) Tj ET
+0.95 0.97 0.97 rg 44 319 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 323 Tm (| Provider-specific handling | 2-4 h |) Tj ET
+0.95 0.97 0.97 rg 44 307.5 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 311.5 Tm (| Pyro5 regression/integration | 4-8 h |) Tj ET
+0.95 0.97 0.97 rg 44 296 522 11.5 re f
+0.15 0.20 0.27 rg BT /F3 8.2 Tf 1 0 0 1 47 300 Tm (| Launchers/configs | 1-2 h |) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 282.5 Tm (Prior conversation planning ranges: basic prototype 4-8 hours; feature-complete) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 268.5 Tm (candidate 16-30 hours; tested migration 4-7 days; unified implementation about) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 254.5 Tm (1,200-1,800 lines excluding tests. Task rows sum to approximately 15.75-30.5 hours;) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 240.5 Tm (estimates are not commitments or observed implementation times. Work expands if) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 226.5 Tm (providers require native transports, broker interfaces differ, or UAT reveals) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 212.5 Tm (behavioral regressions.) Tj ET
+0.06 0.49 0.55 rg 46 183.5 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 185.5 Tm (7. Migration and acceptance gates) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 160.5 Tm (1. Baseline: inventory all consumers, launchers, signatures, aliases, message) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 146.5 Tm (envelopes and return shapes. Capture baseline test fixtures.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 132.5 Tm (2. Candidate: clone Claude structure; implement common OpenAI transport and injected) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 118.5 Tm (client. Keep predecessors intact.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 104.5 Tm (3. Capability parity: port Gemma media and tool engines. Explicitly document) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 90.5 Tm (unsupported provider/model combinations. Preserve native extensions where needed.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 76.5 Tm (4. Regression: compare text, streaming chunk order, sentence segmentation, emotion) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (5) Tj ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 17 0 R >>
+endobj
+17 0 obj
+<< /Length 5738 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 727 Tm (schema, image/audio/video, context limits, tool execution, usage and errors. Include) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 713 Tm (timeout, rate-limit, schema rejection, empty response, cancellation, over-budget and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 699 Tm (credential failure cases.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 685 Tm (5. Integration: verify Pyro5 exposure, launcher args, broker routing, separate) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 671 Tm (configuration/state, concurrent sessions, shutdown and rollback.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 657 Tm (6. UAT: side-by-side evaluation against predecessors. Obtain human acceptance and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 643 Tm (security review. Measure latency, cost and cache behavior; do not silently change) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 629 Tm (policy.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 615 Tm (7. Retirement: archive predecessor files only after gates pass, rollback is) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 601 Tm (available, and monitoring is acceptable.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 581 Tm (Observed review findings:) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 567 Tm (- Gemma line 2594 references args.config_json_filepath, absent from observed CLI) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 553 Tm (parser. Line 2596 calls Gemma4Server with parameters inconsistent with the observed) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 539 Tm (constructor at line 1020.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 525 Tm (- Gemma line 2626 loops over init_prompts[0] \(a string\), so would iterate characters) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 511 Tm (rather than whole prompts if reached.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 497 Tm (- Claude video_inference, video_inference_payload, audio_inference and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 483 Tm (audio_input_inference are unsupported stubs. A named method is not proof of) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 469 Tm (implementation.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 455 Tm (- Ensure the context bank, provider credentials, logs and media are appropriately) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 441 Tm (isolated. Tool execution requires an allowlist, typed input validation,) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 427 Tm (authorization, approval for sensitive actions and auditable results. Sensitive media) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 413 Tm (needs access controls and retention limits before production use. Do not rely on) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 399 Tm (model judgment as the only safety control.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 385 Tm (- Preserve explicit provider error codes, prompt cache semantics, concurrency and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 371 Tm (output headroom; do not weaken safeguards to meet portability goals.) Tj ET
+0.06 0.49 0.55 rg 46 342 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 344 Tm (8. Agent review handoff) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 319 Tm (The following review assignments are proposals, not claims of completed work. All) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 305 Tm (agents should compare against their actual source and architecture, record file/line) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 291 Tm (anchors, and propose concrete changes rather than duplicating the service.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 271 Tm (GEMINI / GOOGLE REVIEW) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 257 Tm (- Identify exact native Google SDK/REST functionality that the OpenAI-compatible) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 243 Tm (endpoint cannot represent: audio, media payloads, schema fallbacks, system) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 229 Tm (instruction treatment, auth/Vertex routing, token counts and usage.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 215 Tm (- Trace GoogleCloudModelAdapter, frame sampling, WAV preprocessing, tool discovery) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 201 Tm (and multi_inference to their consumers. Provide fixtures for the full Gemma RPC) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 187 Tm (contract.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 173 Tm (- List must-preserve behaviors, recommended portability mappings, native escape) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 159 Tm (hatches and regressions. Confirm the CLI and constructor findings against current) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 145 Tm (branch.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 125 Tm (CLAUDE / ANTHROPIC REVIEW) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 111 Tm (- Trace ClaudeConfig, claude_messages, server-side fallbacks, effort and output) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 97 Tm (headroom, cached system/context-bank blocks, LRU counting and error mapping.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 83 Tm (- Identify where the Anthropic compatibility layer differs from the native Messages) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (6) Tj ET
+endstream
+endobj
+18 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 19 0 R >>
+endobj
+19 0 obj
+<< /Length 4837 >>
+stream
+0.06 0.49 0.55 rg 46 750 520 2 re f
+0.17 0.34 0.40 rg BT /F2 8 Tf 1 0 0 1 46 763 Tm (PROJECT VOID  /  UNIFIED AI MODEL SERVICE ARCHITECTURE) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 727 Tm (SDK; confirm accepted parameters, structured outputs, caching, tool semantics and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 713 Tm (media constraints. Preserve test injection and thread safety.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 699 Tm (- Confirm what needs to remain native, which helper modules can be reused and which) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 685 Tm (unsupported RPCs should gain a fallback or remain explicitly unsupported.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 665 Tm (JERRY / OPENAI REVIEW) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 651 Tm (- Own the common service contract, portable adapter, normalized responses, per-model) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 637 Tm (capability validation, multimodal routing and OpenAI-native extensions.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 623 Tm (- Propose unified contract tests and configuration schema; verify no silent) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 609 Tm (degradation. Coordinate with Gemini and Claude on shared utilities, then implement) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 595 Tm (only after agreement.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 575 Tm (HUMAN / PROJECT OWNER) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 561 Tm (- Decide portability vs. native feature fidelity, approved credential and media) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 547 Tm (policies, rollback thresholds, and UAT acceptance criteria. Approve retirement only) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 533 Tm (after parity and security checks.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 513 Tm (Expected review output from each agent: \(a\) source file and line anchors; \(b\)) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 499 Tm (must-preserve functionality; \(c\) portability gaps and proposed solution; \(d\) test) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 485 Tm (cases and acceptance criteria; \(e\) dependencies/risks; \(f\) proposed ownership and) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 471 Tm (sequencing. If any claim is stale, cite current commit and correct it.) Tj ET
+0.06 0.49 0.55 rg 46 442 4 16 re f
+0.08 0.26 0.34 rg BT /F2 15 Tf 1 0 0 1 56 444 Tm (9. Source references) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 419 Tm (Repo: https://github.com/ajmobile-dev/project-void/tree/version-2) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 405 Tm (Gemma: https://github.com/ajmobile-dev/project-void/blob/version-2/custom_libs/gemma-) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 391 Tm (ai-service.py) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 377 Tm (Blob cba837f788169fa78420d370e58d4171b9cdf4bc. Adapter 386-975; context 1143-1548;) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 363 Tm (media 1781-2064; tools 2070-2537; startup 2589-2640.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 349 Tm (Claude: https://github.com/ajmobile-dev/project-void/blob/version-2/custom_libs/claud) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 335 Tm (e-ai-service.py) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 321 Tm (Blob cd6d7a0994f698dabc5e631305d77e7a1ec27d42. Config 71-120; request 264-299;) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 307 Tm (streaming 393-432; media 438-459, 824-847; context 563-818.) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 293 Tm (Provider documentation for implementation validation \(not newly retrieved during PDF) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 279 Tm (preparation\):) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 265 Tm (https://developers.openai.com/api/docs) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 251 Tm (https://ai.google.dev/gemini-api/docs/openai) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 237 Tm (https://docs.anthropic.com/en/api/openai-sdk) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 223 Tm (https://developers.openai.com/api/docs/guides/tools-connectors-mcp) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 203 Tm (DECISION: proceed with a unified candidate, retain narrow native extensions where) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 189 Tm (justified, prove contract parity and preserve existing services until migration) Tj ET
+0.15 0.20 0.27 rg BT /F1 10.4 Tf 1 0 0 1 46 175 Tm (acceptance. No source code changed by this report.) Tj ET
+0.75 0.80 0.85 rg 46 40 520 0.8 re f
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 46 24 Tm (PROJECT VOID  |  ENGINEERING DOCUMENTATION) Tj ET
+0.35 0.42 0.49 rg BT /F2 8 Tf 1 0 0 1 552 24 Tm (7) Tj ET
+endstream
+endobj
+20 0 obj
+<< /Title (Unified AI Model Service Architecture) /Author (Project Void - ChatGPT) /Subject (Architecture review and conversation documentation) >>
+endobj
+xref
+0 21
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000156 00000 n 
+0000000226 00000 n 
+0000000301 00000 n 
+0000000369 00000 n 
+0000000515 00000 n 
+0000006088 00000 n 
+0000006234 00000 n 
+0000013505 00000 n 
+0000013653 00000 n 
+0000019263 00000 n 
+0000019411 00000 n 
+0000026110 00000 n 
+0000026258 00000 n 
+0000032726 00000 n 
+0000032874 00000 n 
+0000038664 00000 n 
+0000038812 00000 n 
+0000043701 00000 n 
+trailer
+<< /Size 21 /Root 1 0 R /Info 20 0 R >>
+startxref
+43865
+%%EOF
