@@ -238,6 +238,10 @@ class _CloudflaredTunnel:
             rc = proc.wait()
             if not self._stop_event.is_set():
                 logger.error("cloudflared exited unexpectedly with code %d", rc)
+                # Without the tunnel the server can't be reached: exit with an error so systemd
+                # (Restart=on-failure in void_mcp_server.service) starts it again, tunnel and all.
+                logging.shutdown()
+                os._exit(3)
 
     def start(self, host: str, port: int) -> None:
         self._launcher_thread = threading.Thread(

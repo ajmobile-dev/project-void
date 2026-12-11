@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemma distillation plan</title>
+<meta name="claude:search" content="A one-page engineering plan for distilling a large open language model into a small English-only model trained from scratch. It shows the teacher-to-student pipeline as a diagram, the trimmed vocabulary, the data mix, estimated cluster hours, risks and the decisions still open. Reads like a technical design document or model-training proposal.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap">
+<style>
+/* VOICE work: an engineering design document, dense and calm
+   IDEA a lab protocol sheet: what goes in, the steps, what comes out, the bill
+   PICTURE the pipeline: a large frozen teacher feeding text and scores into a small student
+   COLOUR white / night #10191e, ink #121212, red #e3120b for the student, slate #2e6f8e for the teacher, pale #e3ecf0 panels
+   TYPE Source Serif 4 600 display + Inter
+   LAYOUT title and conclusion across the top, the pipeline full width beneath; sections below as text beside tables and bars; one column on phones */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#e8edf0);--mute:light-dark(#4a5560,#a7b4bd);--red:light-dark(#e3120b,#ff5a4f);--slate:light-dark(#2e6f8e,#6fb3d4);--panel:light-dark(#e3ecf0,#1a2830);--rule:light-dark(#c9d3d9,#2c3b44)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:700;font-size:14px;padding:4px 10px;margin-bottom:14px}
+h1,h2{font-family:"Source Serif 4",Georgia,serif;font-weight:600;letter-spacing:-.02em;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.4vw,50px);max-width:22ch}
+h2{font-size:clamp(24px,2.6vw,32px);margin-bottom:12px}
+h3{font-size:17px;margin:0 0 6px}
+.lede{font-size:18px;max-width:68ch;margin:14px 0 0}
+.small{font-size:14px;color:var(--mute)}
+.nav{display:flex;gap:18px;overflow-x:auto;border-block:1px solid var(--rule);padding:10px max(5vw,16px);font-size:14px;white-space:nowrap;background:var(--bg)}
+.nav a{color:var(--ink);text-decoration:none;flex:none}
+.nav a:hover{color:var(--red)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:2}}
+figure{margin:0}
+.pipe{background:var(--panel);padding:clamp(12px,2vw,24px)}
+.pipe svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:90ch}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start}
+.figs{display:flex;flex-wrap:wrap;border-top:3px solid var(--ink);margin-top:22px}
+.figs div{flex:1 1 9.5em;background:var(--bg);padding:12px 14px;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}
+.figs b{display:block;font-family:"Source Serif 4",Georgia,serif;font-size:clamp(26px,3vw,36px);line-height:1.1;white-space:nowrap}
+.figs span{font-size:14px;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.bars{display:grid;gap:10px;margin-top:8px}
+.bar{display:grid;grid-template-columns:minmax(9em,15em) minmax(0,1fr) max-content;gap:12px;align-items:center;font-size:15px}
+.track{height:22px;background:var(--panel);position:relative}
+.fill{position:absolute;inset:0 auto 0 0;background:var(--slate)}
+.fill.s{background:var(--red)}
+.bar .v{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
+.vocab{display:flex;height:46px;margin:10px 0 6px;border:1px solid var(--rule)}
+.vocab div{display:flex;align-items:center;padding:0 8px;font-size:13px;white-space:nowrap;overflow:hidden}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:14px}
+.steps li{display:grid;grid-template-columns:3.2em minmax(0,1fr);gap:12px;border-top:1px solid var(--rule);padding-top:12px}
+.steps li::before{counter-increment:s;content:counter(s);font-family:"Source Serif 4",Georgia,serif;font-size:34px;line-height:1;color:var(--red);font-weight:700}
+.panel{background:var(--panel);padding:16px 18px}
+.eq{font-family:ui-monospace,Menlo,monospace;font-size:15px;background:var(--bg);border-left:3px solid var(--red);padding:10px 12px;overflow-x:auto;margin:10px 0}
+ul{padding-left:1.2em;margin:6px 0}
+li{margin:4px 0}
+@media(max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:minmax(0,1fr) max-content}.bar .track{grid-column:1/-1;grid-row:2}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);flex:none}}
+@media(prefers-reduced-motion:no-preference){.flow{stroke-dasharray:6 6;animation:f 1.4s linear infinite}@keyframes f{to{stroke-dashoffset:-12}}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <span class="tab">Plan · standalone project · draft 1</span>
+  <h1>Teach a small English model from a frozen Gemma, in about a day of cluster time</h1>
+  <p class="lede">Build a new model from scratch: our own architecture, English only, 32k vocabulary. It learns from two things the teacher provides: <b>text it writes</b> and <b>its full prediction for every token</b>. Because the student's vocabulary is a slice of Gemma's own, the teacher's predictions carry over directly. No code yet: this page settles the design and the open decisions.</p>
+  <div class="figs">
+    <div><b>440M</b><span>student, dense (default size)</span></div>
+    <div><b>26B-A4B</b><span>teacher, frozen, 4B active</span></div>
+    <div><b>32,768</b><span>tokens: Gemma's 262,144 trimmed to English</span></div>
+    <div><b>40B</b><span>training tokens (first run)</span></div>
+    <div><b>≈ 9 h</b><span>cluster time, 12 nodes, all stages</span></div>
+  </div>
+</div></header>
+
+<nav class="nav" aria-label="Sections"><a href="#pipeline">Pipeline</a><a href="#vocab">Vocabulary</a><a href="#method">Method</a><a href="#data">Data</a><a href="#time">Time and storage</a><a href="#order">Build order</a><a href="#risks">Risks</a><a href="#decide">Decisions</a></nav>
+
+<section class="band" id="pipeline"><div class="wrap">
+  <h2>The teacher never trains; the student learns from its text and its scores</h2>
+  <figure class="pipe">
+    <svg viewBox="0 0 1000 380" role="img" aria-label="English corpus and teacher prompts flow into a frozen Gemma teacher, which writes extra text and scores every token; both feed a small student trained from scratch on two losses.">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker>
+      </defs>
+      <g font-family="Inter,system-ui,sans-serif" font-size="14" fill="currentColor">
+        <rect x="10" y="40" width="200" height="110" fill="var(--bg)" stroke="currentColor"/>
+        <text x="110" y="78" text-anchor="middle" font-weight="700">English corpus</text>
+        <text x="110" y="100" text-anchor="middle">FineWeb-Edu</text>
+        <text x="110" y="120" text-anchor="middle" fill="var(--mute)">32B tokens</text>
+        <rect x="10" y="230" width="200" height="110" fill="var(--bg)" stroke="currentColor"/>
+        <text x="110" y="268" text-anchor="middle" font-weight="700">Topic prompts</text>
+        <text x="110" y="290" text-anchor="middle">seeded from the corpus</text>
+        <text x="110" y="310" text-anchor="middle" fill="var(--mute)">varied, English only</text>
+
+        <rect x="330" y="20" width="250" height="340" fill="var(--slate)" opacity=".14"/>
+        <rect x="330" y="20" width="250" height="340" fill="none" stroke="var(--slate)" stroke-width="2"/>
+        <text x="455" y="58" text-anchor="middle" font-weight="700" font-size="17" fill="var(--slate)">Teacher (frozen)</text>
+        <text x="455" y="80" text-anchor="middle">Gemma 4 26B-A4B</text>
+        <rect x="355" y="110" width="200" height="74" fill="var(--bg)" stroke="var(--slate)"/>
+        <text x="455" y="142" text-anchor="middle" font-weight="600">Score</text>
+        <text x="455" y="164" text-anchor="middle" font-size="13">top-32 probabilities per token</text>
+        <rect x="355" y="236" width="200" height="74" fill="var(--bg)" stroke="var(--slate)"/>
+        <text x="455" y="268" text-anchor="middle" font-weight="600">Write</text>
+        <text x="455" y="290" text-anchor="middle" font-size="13">explanations, Q&amp;A, dialogue</text>
+
+        <line x1="210" y1="95" x2="353" y2="140" stroke="currentColor" marker-end="url(#ar)"/>
+        <line x1="210" y1="285" x2="353" y2="273" stroke="currentColor" marker-end="url(#ar)"/>
+        <text x="282" y="104" text-anchor="middle" font-size="13" fill="var(--mute)">read</text>
+        <text x="282" y="268" text-anchor="middle" font-size="13" fill="var(--mute)">prompt</text>
+        <path d="M455 236 V196" stroke="currentColor" marker-end="url(#ar)" fill="none"/>
+        <text x="463" y="222" font-size="13" fill="var(--mute)">8B tokens, scored too</text>
+
+        <rect x="700" y="100" width="290" height="180" fill="var(--red)" opacity=".1"/>
+        <rect x="700" y="100" width="290" height="180" fill="none" stroke="var(--red)" stroke-width="2"/>
+        <text x="845" y="138" text-anchor="middle" font-weight="700" font-size="17" fill="var(--red)">Student (from scratch)</text>
+        <text x="845" y="162" text-anchor="middle">440M dense, 16 layers</text>
+        <text x="845" y="184" text-anchor="middle">32k English vocabulary</text>
+        <text x="845" y="222" text-anchor="middle" font-size="13" fill="var(--mute)">loss = ½ text + ½ teacher match</text>
+        <text x="845" y="244" text-anchor="middle" font-size="13" fill="var(--mute)">40B tokens, ≈46 min</text>
+
+        <line class="flow" x1="557" y1="147" x2="697" y2="160" stroke="var(--red)" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="642" y="128" text-anchor="middle" font-size="13">scores</text>
+        <line x1="557" y1="273" x2="697" y2="230" stroke="currentColor" marker-end="url(#ar)"/>
+        <text x="628" y="282" text-anchor="middle" font-size="13">text</text>
+      </g>
+    </svg>
+    <figcaption>Everything the student sees is English text: the corpus plus what the teacher writes. Every token of both is also scored by the teacher, and the student learns to match those scores as well as the text itself.</figcaption>
+  </figure>
+</div></section>
+
+<section class="band" id="vocab"><div class="wrap cols">
+  <div>
+    <h2>The vocabulary is a slice of Gemma's, so the teacher's scores fit the student</h2>
+    <p>Gemma's tokenizer has 262,144 pieces; most serve other languages and scripts. Run it over a few billion tokens of English, count which pieces appear, and keep the most used 32,512 plus 256 reserved control tokens. Every student token is then also a teacher token with the same text.</p>
+    <ul>
+      <li>The teacher's prediction is cut to those 32,768 entries and renormalised. On English text almost none of its probability sits outside them.</li>
+      <li>Rare pieces outside the slice fall back to Gemma's byte pieces. Positions where that happens get the plain text loss only, since the teacher scored a different split there.</li>
+      <li>Step 1 measures the actual coverage before anything else is built. If it's poor, the slice grows to 49,152.</li>
+    </ul>
+  </div>
+  <div class="panel">
+    <h3>Gemma's 262,144 pieces, to scale</h3>
+    <div class="vocab" role="img" aria-label="A bar where the kept English slice is 12.5 percent of Gemma's vocabulary">
+      <div style="width:12.5%;background:var(--red);color:#fff">32k</div>
+      <div style="width:87.5%;color:var(--mute)">dropped: other languages, scripts, rare pieces</div>
+    </div>
+    <p class="small">Kept share 12.5%. For a 440M student with width 1536, a full Gemma vocabulary would put 403M parameters into the embedding table alone; the slice needs 50M.</p>
+  </div>
+</div></section>
+
+<section class="band" id="method"><div class="wrap cols">
+  <div>
+    <h2>Two signals per token: the right answer, and how sure the teacher was</h2>
+    <p>Plain training only tells the student which token came next. The teacher's spread also says which other tokens were nearly right, so the student gets far more information from each token and learns faster at the same budget.</p>
+    <div class="eq">loss = 0.5 · cross-entropy(text) + 0.5 · T² · KL(teacher_T ‖ student_T),  T = 1.0–2.0</div>
+    <p class="small">Weights and temperature T are starting points, tuned on the first small run.</p>
+  </div>
+  <div>
+    <h3>Store the teacher's scores, or compute them live</h3>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Option</th><th>For</th><th>Against</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Option"><b>Stored top-32</b> (recommended)</td><td data-l="For">Score once, train many students; restartable; teacher and student never share GPUs</td><td data-l="Against">≈5 TB for 40B tokens</td></tr>
+        <tr><td data-l="Option"><b>Live teacher</b></td><td data-l="For">No storage; full spread</td><td data-l="Against">Every student run pays the teacher again; 26B weights squeeze GPU memory</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</div></section>
+
+<section class="band" id="data"><div class="wrap cols">
+  <div>
+    <h2>Mostly real English, a fifth written by the teacher</h2>
+    <div class="bars">
+      <div class="bar"><span>FineWeb-Edu (real text)</span><div class="track"><div class="fill" style="width:80%"></div></div><span class="v">32B · 80%</span></div>
+      <div class="bar"><span>Teacher-written text</span><div class="track"><div class="fill s" style="width:20%"></div></div><span class="v">8B · 20%</span></div>
+    </div>
+    <p>Real text anchors the student in how people write; teacher text adds clean explanations and dialogue. More than about a third synthetic risks the student copying the teacher's habits and losing variety.</p>
+  </div>
+  <div class="panel">
+    <h3>Keeping it English and varied</h3>
+    <ul>
+      <li>Prompts for the teacher come from topics sampled out of the corpus, not a fixed list, so its text spans the same range.</li>
+      <li>A language check drops anything not English, on both sources.</li>
+      <li>Near-duplicate removal across the teacher's output, which repeats itself more than real text does.</li>
+      <li>A held-out English set (never trained on) for every comparison.</li>
+    </ul>
+    <p class="small">Domain data (code, documents, directives) can join later as a separate stage; this project stays general.</p>
+  </div>
+</div></section>
+
+<section class="band" id="time"><div class="wrap">
+  <h2>About nine hours of cluster time, most of it the teacher</h2>
+  <div class="bars">
+    <div class="bar"><span>1 · Vocabulary count (1 node)</span><div class="track"><div class="fill" style="width:22%"></div></div><span class="v">≈ 2 h</span></div>
+    <div class="bar"><span>2 · Teacher writes 8B tokens</span><div class="track"><div class="fill" style="width:28%"></div></div><span class="v">≈ 2–3 h</span></div>
+    <div class="bar"><span>3 · Teacher scores 40B tokens</span><div class="track"><div class="fill" style="width:42%"></div></div><span class="v">≈ 3.8 h</span></div>
+    <div class="bar"><span>4 · Student trains, 40B tokens</span><div class="track"><div class="fill s" style="width:9%"></div></div><span class="v">≈ 46 min</span></div>
+  </div>
+  <div class="scroll" style="margin-top:22px"><table>
+    <thead><tr><th>Stage</th><th class="n">Work</th><th class="n">Rate assumed</th><th class="n">40B run</th><th class="n">100B run</th></tr></thead>
+    <tbody>
+      <tr><td>Teacher scoring</td><td class="n">2 × 4B × tokens</td><td class="n">25% of peak</td><td class="n">3.8 h</td><td class="n">9.4 h</td></tr>
+      <tr><td>Teacher writing</td><td class="n">8B tokens</td><td class="n">≈10k tok/s per GPU</td><td class="n">2–3 h</td><td class="n">2–3 h</td></tr>
+      <tr><td>Student training</td><td class="n">6 × 440M × tokens</td><td class="n">40% of peak</td><td class="n">46 min</td><td class="n">1.9 h</td></tr>
+      <tr><td>Stored scores (top-32)</td><td class="n">128 B per token</td><td class="n">—</td><td class="n">5.1 TB</td><td class="n">12.8 TB</td></tr>
+      <tr><td>Tokenized text</td><td class="n">2 B per token</td><td class="n">—</td><td class="n">80 GB</td><td class="n">200 GB</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Assumes 12 nodes of 8 × H100 (989 TFLOPS bf16 peak each), as in the controller plan. Writing speed is the least certain figure; it's measured in step 2 on one node before scaling.</p>
+</div></section>
+
+<section class="band" id="order"><div class="wrap cols">
+  <div>
+    <h2>Build order: prove each stage small, then scale</h2>
+    <ol class="steps">
+      <li><div><h3>Measure the vocabulary</h3>Count Gemma pieces over English, cut to 32k, report coverage and the byte-fallback rate. Go or no-go for the 32k size.</div></li>
+      <li><div><h3>Teacher on one node</h3>Serve the 26B-A4B with batched generation; measure writing and scoring speed; check output quality by hand.</div></li>
+      <li><div><h3>Small rehearsal</h3>A 60M student on 2B tokens, with and without the teacher's scores. The gap shows the method works before the big spend.</div></li>
+      <li><div><h3>Full data</h3>Write 8B tokens, score all 40B, store top-32 to disk with checksums.</div></li>
+      <li><div><h3>Train the 440M</h3>Checkpoints every 30 min; loss, teacher-agreement and held-out perplexity logged live.</div></li>
+      <li><div><h3>Evaluate</h3>Held-out perplexity, top-1 agreement with the teacher, and standard small benchmarks (HellaSwag, ARC-Easy, LAMBADA) against a same-size model trained without the teacher.</div></li>
+    </ol>
+  </div>
+  <div class="panel" id="risks">
+    <h2>Risks</h2>
+    <ul>
+      <li><b>License.</b> Under Google's earlier Gemma terms, a model trained on Gemma's outputs counts as a Gemma derivative and inherits those terms. Gemma 4's license must be checked before any release.</li>
+      <li><b>Not fully exclusive.</b> The student only sees English, but that English carries Gemma's knowledge, mistakes and style.</li>
+      <li><b>Tokenizer alignment.</b> The one fiddly piece; step 1 exists to catch it early.</li>
+      <li><b>Teacher errors.</b> Confident wrong answers get copied. Mixing in the plain text loss limits it.</li>
+      <li><b>Sameness.</b> Too much teacher text narrows the student's style. Kept at 20% and deduplicated.</li>
+      <li><b>Storage.</b> 5 TB of scores needs fast shared disk on the cluster.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" id="decide"><div class="wrap">
+  <h2>Decisions before any code</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Decision</th><th>Proposed</th><th>Alternative</th></tr></thead>
+    <tbody>
+      <tr><td data-l="Decision">Teacher</td><td data-l="Proposed">26B-A4B: same compute per token as E4B, stronger answers</td><td data-l="Alternative">E4B: smaller weights, easier to serve</td></tr>
+      <tr><td data-l="Decision">Student size</td><td data-l="Proposed">440M dense</td><td data-l="Alternative">1B dense (≈2.3× the training time)</td></tr>
+      <tr><td data-l="Decision">Vocabulary</td><td data-l="Proposed">32,768 slice of Gemma's</td><td data-l="Alternative">49,152 if coverage falls short</td></tr>
+      <tr><td data-l="Decision">Token budget</td><td data-l="Proposed">40B first run</td><td data-l="Alternative">100B</td></tr>
+      <tr><td data-l="Decision">Teacher-written share</td><td data-l="Proposed">20%</td><td data-l="Alternative">0% (scores only) up to 33%</td></tr>
+      <tr><td data-l="Decision">Scores</td><td data-l="Proposed">Stored top-32</td><td data-l="Alternative">Live teacher</td></tr>
+      <tr><td data-l="Decision">Home</td><td data-l="Proposed">Plan only for now</td><td data-l="Alternative">Own folder or repo when code starts</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Draft 1 of a standalone project, separate from the void controller plan. Figures are estimates from standard compute rules (6 × parameters × tokens for training, 2 × active parameters × tokens for scoring) until steps 1–3 measure them.</p>
+</div></section>
+</body>
+</html>

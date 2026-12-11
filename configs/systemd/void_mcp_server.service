@@ -1,0 +1,18 @@
+[Unit]
+Description=void_mcp_server
+# cloudflared needs DNS: on 2026-12-09 it started before the network was up and quit for good.
+Wants=network-online.target
+After=network-online.target
+# keep restarting however often it fails
+StartLimitIntervalSec=0
+
+[Service]
+User=python
+WorkingDirectory=/python
+ExecStart=/python/bin/start-mcp-connector
+# void_mcp_server.py exits with code 3 when cloudflared dies, so the tunnel comes back with it
+Restart=on-failure
+RestartSec=60s
+
+[Install]
+WantedBy=default.target
