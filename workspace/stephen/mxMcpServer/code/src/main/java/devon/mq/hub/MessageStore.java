@@ -132,7 +132,10 @@ final class MessageStore {
         try (var c = db.getConnection(); var q = c.prepareStatement("""
                 SELECT m.conversation_id, m.cursor, m.expired, m.read_at, m.reply_required, EXISTS(
                     SELECT 1 FROM mq_hub.message r WHERE r.in_reply_to = m.id AND r.cursor IS NOT NULL
-                ) AS replied
+                    AND r.sender <> '#hub'
+                ) AS replied, EXISTS(
+                    SELECT 1 FROM mq_hub.message b WHERE b.in_reply_to = m.id AND b.sender = '#hub'
+                ) AS bounced
                 FROM mq_hub.message m WHERE m.id = ? AND m.sender_incarnation = ?
                 """)) {
             q.setObject(1, id);
@@ -142,6 +145,7 @@ final class MessageStore {
                 String state = row.getBoolean("expired") ? "expired" : row.getObject("cursor") == null ? "accepted" : "delivered";
                 if (row.getTimestamp("read_at") != null) state = "read";
                 if (row.getBoolean("replied")) state = "replied";
+                else if (row.getBoolean("bounced")) state = "bounced";   // the recipient left; see the #hub notice
                 return JSON.createObjectNode().put("message_id", id.toString())
                         .put("conversation_id", row.getString("conversation_id")).put("state", state)
                         .put("reply_required", row.getBoolean("reply_required"));
