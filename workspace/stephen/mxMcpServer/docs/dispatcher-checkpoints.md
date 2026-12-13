@@ -59,3 +59,13 @@ Use `ProviderUnavailable` for a provider-wide failure. Transport, storage and un
 Inspect `void.dispatcher_failure` by hub, actor and message_id. A quarantined row contains the original envelope. After correcting the cause and checking external side effects, the original sender may issue a new send with the original payload, recipient and conversation ID and a fresh idempotency key. Leave the cursor in place. The new request gets its own receipt and the original quarantine remains available for review.
 
 The stdio bridge expects `application/json` on HTTP 200. An SSE stream, HTML or missing media type produces a JSON-RPC error immediately and the bridge continues reading stdin. Use the native Streamable HTTP client for SSE responses.
+
+## Session lifetime and retry behavior
+
+The dispatcher sends an MCP ping every 120 seconds from a task on the worker's existing session. The handler must yield to the event loop. Move blocking calls to a worker thread, as Gideon's agent does. The periodic inbox poll still catches missed events. A temporary ping failure leaves the session up.
+
+Handler errors, checkpoint outages and ambiguous reply acknowledgments retry from durable state inside that session. A cached reply uses its original idempotency key. A confirmed invalid session or closed stream requires reconnection. A new registration cannot recover messages from an expired registration. Check for pending work before intentionally restarting a single-session worker.
+
+If the original sender has departed, the hub rejects the reply even if another client has since claimed that name. For this terminal refusal the dispatcher records a quarantined failure with reason “Reply target disconnected”. Its message contains the original request and generated reply under `request` and `reply`. An already quarantined input retains its original failure record. The worker advances after persisting the failure, so later items can run. Treat this record as private and do not replay it to a new holder automatically.
+
+For isolated acceptance testing, forward mobile loopback port 8767 to the disposable Zeus hub on port 8767 with `MQ_HUB_IDLE_SECONDS=5` and `MQ_HUB_SWEEP_SECONDS=1`. Run `/python/.venv/bin/python tests/dispatcher_stage.py` from the code directory. It uses test-only actors, a temporary SQLite journal, one-second pings and an eight-second handler. Expect an intentional provider failure and a quarantine warning before PASS.

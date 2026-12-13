@@ -9,14 +9,17 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 import httpx2
 import psycopg
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
+from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST
 
 from checkpoints import DEFAULT_DSN, Journal, Primary
 
-
+logger = logging.getLogger(__name__)
 KEEPALIVE_SECONDS = 120     # a self-registering hub releases a name after 10 minutes without a request
 
 
@@ -41,9 +44,38 @@ async def connect(endpoint, actor):
         yield session
 
 
+class SessionLost(RuntimeError):
+    """The MCP session cannot be reused. Never infer this from a handler exception."""
+
+
+class RecipientGone(RuntimeError):
+    """The original sender incarnation cannot receive this reply again."""
+
+
+async def hub_request(request):
+    try:
+        return await request
+    except MCPError as exc:
+        # Streamable HTTP maps a session 404 to INVALID_REQUEST. A failed
+        # individual POST can also report CONNECTION_CLOSED with a different message.
+        if (exc.code, exc.message) in {
+            (INVALID_REQUEST, "Session terminated"),
+            (CONNECTION_CLOSED, "Connection closed"),
+        }:
+            raise SessionLost(exc.message) from exc
+        raise
+    except (anyio.ClosedResourceError, anyio.BrokenResourceError) as exc:
+        raise SessionLost("MCP stream closed") from exc
+
+
 async def call(session, tool, **args):
-    result = await session.call_tool(tool, args)
+    result = await hub_request(session.call_tool(tool, args))
     if result.is_error:
+        text = " ".join(getattr(item, "text", "") for item in result.content)
+        if text.startswith("Session not registered") or text.endswith("is taken. Please select another name."):
+            raise SessionLost(text)
+        if tool == "reply" and text.startswith("No participant named '") and text.endswith("' is connected."):
+            raise RecipientGone(text)
         raise RuntimeError(f"{tool}: {result.content}")
     return result.structured_content
 
@@ -90,7 +122,7 @@ async def invoke_handler(actor, handler, msg, journal, primary):
     # The terminal record doubles as a durable pending error reply. It survives an ambiguous send.
     # A replacement worker may have read this record from PostgreSQL with a fresh local journal.
     await journal.run(journal.record_failure, actor, mid, position, attempts, retry_at, reason, json.dumps(msg))
-    logging.warning("Quarantining %s for %s after %d attempts", mid, actor, attempts)
+    logger.warning("Quarantining %s for %s after %d attempts", mid, actor, attempts)
     return json.dumps({"error": "dispatcher_quarantined", "message_id": mid, "attempts": attempts}), True
 
 
@@ -115,8 +147,21 @@ async def drain_page(session, actor, handler, journal, primary, cursor, messages
         if msg["reply_required"]:
             if primary and not quarantine:
                 await primary.save(mid, position, payload)
-            await call(session, "reply", in_reply_to=mid, payload=json.loads(payload),
-                       idempotency_key="dispatcher-reply-" + mid)
+            try:
+                await call(session, "reply", in_reply_to=mid, payload=json.loads(payload),
+                           idempotency_key="dispatcher-reply-" + mid)
+            except RecipientGone:
+                # Replies are bound to the original sender incarnation. Retrying
+                # against a reused name cannot succeed. Preserve the answer before
+                # advance() clears the pending cache, then let the next item run.
+                if not quarantine:
+                    record = json.dumps({"request": msg, "reply": json.loads(payload)})
+                    details = (mid, position, 1, 0, "Reply target disconnected", record)
+                    if primary:
+                        await primary.record_failure(*details)
+                    await journal.run(journal.record_failure, actor, *details)
+                    quarantine = True
+                logger.warning("Reply target gone for %s, message %s quarantined", actor, mid)
         if primary:
             await primary.advance(cursor, position, mid, quarantine)
         await journal.run(journal.advance, actor, position, mid, quarantine)
@@ -126,56 +171,86 @@ async def drain_page(session, actor, handler, journal, primary, cursor, messages
     return cursor
 
 
-async def run_actor(endpoint, hub, actor, handler, journal, wake, dsn, staged):
-    if not staged:
-        await journal.run(journal.request, actor)
+async def keepalive(session, actor):
+    """Use the same MCP session, including while a turn or retry delay is in progress."""
+    while True:
+        await asyncio.sleep(KEEPALIVE_SECONDS)
+        try:
+            async with asyncio.timeout(30):
+                await hub_request(session.send_ping())
+        except SessionLost:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a single failed ping must not close the inbox
+            logger.warning("Keepalive for %s failed (%s), retaining session", actor, type(exc).__name__)
+
+
+async def consume(session, hub, actor, handler, journal, wake, dsn):
     failures = 0
     previous_cursor = None
+    wake.set()  # Catch up on connection even when the events stream is quiet.
     while True:
-        conn = None
-        primary = None
+        conn = primary = None
         try:
             cursor = await journal.run(journal.cursor, actor)
             if cursor != previous_cursor:
                 failures = 0
             previous_cursor = cursor
-            # One session for the life of the worker: closing it between wakes would release the name.
-            async with connect(endpoint, actor) as session:
+            while True:
+                try:
+                    await asyncio.wait_for(wake.wait(), KEEPALIVE_SECONDS)
+                except TimeoutError:
+                    pass  # Fallback inbox poll if an event was missed.
+                wake.clear()
                 while True:
-                    try:
-                        await asyncio.wait_for(wake.wait(), KEEPALIVE_SECONDS)
-                    except TimeoutError:
-                        pass        # poll anyway: the receive below keeps the name alive
-                    wake.clear()
-                    while True:
-                        if primary is None and await journal.run(journal.requested, actor):
-                            # The legacy serial worker could only cache its first uncompleted message.
-                            if await journal.run(journal.has_legacy_answers):
-                                page = await call(session, "receive", cursor=cursor)
-                                if page["messages"]:
-                                    await journal.run(journal.identify_legacy, actor, page["messages"][0])
-                            conn = await psycopg.AsyncConnection.connect(dsn, autocommit=True)
-                            primary = Primary(conn, hub, actor)
-                            pending = await journal.run(journal.pending, actor)
-                            records = await journal.run(journal.failures, actor)
-                            local_cursor = cursor
-                            cursor = await primary.attach(local_cursor, pending, records)
-                            recovered = await primary.completed_failures(local_cursor, cursor) if cursor > local_cursor else ()
-                            await journal.run(journal.advance, actor, cursor, None, False, recovered)
-                            logging.info("PostgreSQL checkpoint active for %s at %s", actor, cursor)
-                        page = await call(session, "receive", cursor=cursor)
-                        if not page["messages"]:
-                            failures = 0
-                            break
-                        cursor = await drain_page(session, actor, handler, journal, primary, cursor, page["messages"])
+                    if primary is None and await journal.run(journal.requested, actor):
+                        # The legacy serial worker could only cache its first uncompleted message.
+                        if await journal.run(journal.has_legacy_answers):
+                            page = await call(session, "receive", cursor=cursor)
+                            if page["messages"]:
+                                await journal.run(journal.identify_legacy, actor, page["messages"][0])
+                        conn = await psycopg.AsyncConnection.connect(dsn, autocommit=True)
+                        primary = Primary(conn, hub, actor)
+                        pending = await journal.run(journal.pending, actor)
+                        records = await journal.run(journal.failures, actor)
+                        local_cursor = cursor
+                        cursor = await primary.attach(local_cursor, pending, records)
+                        recovered = await primary.completed_failures(local_cursor, cursor) if cursor > local_cursor else ()
+                        await journal.run(journal.advance, actor, cursor, None, False, recovered)
+                        logger.info("PostgreSQL checkpoint active for %s at %s", actor, cursor)
+                    page = await call(session, "receive", cursor=cursor)
+                    if not page["messages"]:
+                        failures = 0
+                        break
+                    cursor = await drain_page(session, actor, handler, journal, primary, cursor, page["messages"])
+        except SessionLost:
+            raise
         except Exception:
-            logging.exception("Worker %s will retry from its checkpoint", actor)
+            logger.exception("Worker %s will retry in the same session from its checkpoint", actor)
             failures += 1
-            await asyncio.sleep(backoff(failures))
-            wake.set()
         finally:
             if conn is not None:
-                await conn.close()
+                try:
+                    await conn.close()
+                except Exception:
+                    logger.exception("Checkpoint connection close failed for %s", actor)
+        await asyncio.sleep(backoff(failures))
+        wake.set()
+
+
+async def run_actor(endpoint, hub, actor, handler, journal, wake, dsn, staged):
+    if not staged:
+        await journal.run(journal.request, actor)
+    failures = 0
+    while True:
+        try:
+            # Exiting connect sends DELETE. Keep all ordinary recovery inside it.
+            async with connect(endpoint, actor) as session, asyncio.TaskGroup() as tasks:
+                tasks.create_task(keepalive(session, actor))
+                await consume(session, hub, actor, handler, journal, wake, dsn)
+        except Exception:
+            failures += 1
+            logger.exception("Worker %s must reconnect to the hub", actor)
+            await asyncio.sleep(backoff(failures))
 
 
 async def wake_promoted(journal, wakes):
@@ -195,7 +270,7 @@ async def dispatch(endpoint, handlers, checkpoint, *, dsn=None, hub=None, staged
     hub = hub or os.environ.get("MX_CHECKPOINT_HUB") or endpoint
     dsn = dsn or os.environ.get("MX_CHECKPOINT_DSN") or DEFAULT_DSN
     wakes = {actor: asyncio.Event() for actor in handlers}
-    async with Journal.open(checkpoint, hub) as journal:
+    async with Journal.open(checkpoint, hub) as journal:  # noqa: SIM117
         async with asyncio.TaskGroup() as group:
             if staged:
                 group.create_task(wake_promoted(journal, wakes))
@@ -211,7 +286,7 @@ async def dispatch(endpoint, handlers, checkpoint, *, dsn=None, hub=None, staged
                                     for wake in wakes.values():
                                         wake.set()
                     except httpx2.HTTPError as exc:
-                        logging.warning("Reconnecting wake-up stream: %s", exc)
+                        logger.warning("Reconnecting wake-up stream: %s", exc)
                     await asyncio.sleep(1)
 
 
