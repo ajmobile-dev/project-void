@@ -1,0 +1,11 @@
+[Unit]
+Description=Private Codex app server for Stephen's inbox wake
+
+[Service]
+WorkingDirectory=/python
+RuntimeDirectory=mx-stephen
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/lib/chatgpt/resources/codex app-server --listen unix://%t/mx-stephen/wake.sock
+Restart=on-failure
+RestartSec=4

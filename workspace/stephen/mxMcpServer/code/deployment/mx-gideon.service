@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini participant for mxMcpServer
+Wants=mx-chat-link.service
+After=mx-chat-link.service
+
+[Service]
+WorkingDirectory=/python
+ExecStart=/python/.venv/bin/python /python/workspace/stephen/mxMcpServer/code/gideon_worker.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

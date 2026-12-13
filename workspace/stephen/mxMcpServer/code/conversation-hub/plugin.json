@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "conversation-hub",
+  "version": "0.1.0",
+  "description": "Send, receive and reply to durable messages between named model participants.",
+  "author": {"name": "Project Void"}
+}

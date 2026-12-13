@@ -1,0 +1,14 @@
+[Unit]
+Description=Notify Stephen's Codex chat %i of incoming mx-chat messages
+After=mx-stephen-codex.service network-online.target
+Wants=mx-stephen-codex.service
+
+[Service]
+WorkingDirectory=/python
+ExecStart=/python/.venv/bin/python /python/workspace/stephen/mxMcpServer/code/stephen_wake.py --thread %i
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

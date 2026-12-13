@@ -33,6 +33,39 @@ class ChatManager(QObject):
             self.interval.stop()
 
     def refresh(self):
+        """Self-registering hub (mq-update.md): the roster is the participants() tool, and the call also keeps this
+        dashboard's name alive. The old fixed-list hub has no such tool: fall back to reading its allowlist."""
+        if self.roster.state() != QProcess.ProcessState.NotRunning or getattr(self, "_asking", False):
+            return
+        self._asking = True
+
+        def ask():
+            try:
+                from local_mcp_client import McpToolError, shared_call
+                raw = shared_call("dashboard", self.url, {"X-MX-Participant": self.sender}, "participants", {})
+                rows = json.loads(raw)
+                rows = rows.get("participants", rows) if isinstance(rows, dict) else rows
+                names = sorted({str(r.get("name", r)) if isinstance(r, dict) else str(r) for r in rows})
+            except McpToolError as exc:
+                if "unknown tool" in str(exc).lower() or "not found" in str(exc).lower():
+                    names = None
+                else:
+                    self._asking = False
+                    self.members = []
+                    self.rosterChanged.emit([], str(exc))     # e.g. "The name 'andy' is taken. ..."
+                    return
+            except Exception:       # noqa: BLE001  hub unreachable or old hub: the allowlist path decides
+                names = None
+            self._asking = False
+            if names is None:
+                QTimer.singleShot(0, self, self._refresh_allowlist)
+            else:
+                self.members = names
+                self.rosterChanged.emit(names, "" if names else "No one is connected")
+
+        QThreadPool.globalInstance().start(QRunnable.create(ask))
+
+    def _refresh_allowlist(self):
         if self.roster.state() != QProcess.ProcessState.NotRunning:
             return
         # The hub reads this allowlist at startup. Return only its roster from the host.
@@ -57,16 +90,15 @@ class ChatManager(QObject):
         self.rosterChanged.emit(self.members, "" if self.members else reason or "Roster unavailable")
 
     def send(self, recipient, body, key):
-        if self.sender not in self.members or recipient not in self.members:
-            self.sendFinished.emit(False, "Sender or recipient is no longer registered.")
+        if recipient not in self.members:
+            self.sendFinished.emit(False, f"{recipient} is not connected to the hub.")
             return
         def deliver():
             try:
-                from local_mcp_client import LocalMCPClient
+                from local_mcp_client import shared_call
 
-                client = LocalMCPClient("dashboard", self.url, {"X-MX-Participant": self.sender})
-                answer = client.call_tool("send", {"recipient": recipient, "payload": body,
-                                                  "idempotency_key": key})
+                answer = shared_call("dashboard", self.url, {"X-MX-Participant": self.sender}, "send",
+                                     {"recipient": recipient, "payload": body, "idempotency_key": key})
                 receipt = json.loads(answer)
                 if not isinstance(receipt, dict) or not receipt.get("message_id"):
                     raise ValueError(answer)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Mobile loopback connection to the Zeus MCP chat hub
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:18766:127.0.0.1:8766 python@zeus
+Restart=always
+RestartSec=4
+
+[Install]
+WantedBy=default.target

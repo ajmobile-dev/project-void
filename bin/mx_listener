@@ -1,0 +1,144 @@
+#!/python/.venv/bin/python
+"""Basic Zeus chat listener: polls the hub's `receive` tool in a background thread and prints new messages.
+
+Self-registering hub (mq-update.md, 12-13): the hub offers a `participants` tool. Then the listener's MCP session
+holds the name. Every poll keeps it alive, and DELETE on exit frees it at once. A new session is a new incarnation
+with an empty inbox; the cursor stays monotonic per name. The owner key in ~/.config/mx-chat/<name>.key (if any)
+goes out as X-MX-Key, so this listener and the owner's other clients share the name. If someone else holds it, the hub answers "taken";
+the listener says so once and keeps retrying, since the holder may be its own earlier session going stale.
+On the old fixed-list hub (no `participants` tool) it behaves exactly as before."""
+import argparse
+import json
+import signal
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+HUB = __import__("os").environ.get("MX_CHAT_URL", "http://127.0.0.1:18766/mcp")
+
+
+class NameTaken(RuntimeError):
+    """Another live session holds this participant name."""
+
+
+class Hub:
+    def __init__(self, participant: str) -> None:
+        self.headers = {"Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "X-MX-Participant": participant}
+        key_file = Path.home() / ".config" / "mx-chat" / f"{participant}.key"
+        if key_file.is_file():
+            self.headers["X-MX-Key"] = key_file.read_text().strip()
+        self.next_id = 0
+        self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                 "clientInfo": {"name": f"{participant}-listener", "version": "1"}})
+        self._rpc("notifications/initialized", None, notify=True)
+        tools = {tool["name"] for tool in self._rpc("tools/list", {}).get("tools", [])}
+        self.self_registering = "participants" in tools
+
+    def close(self) -> None:
+        """End the session, so a self-registering hub frees the name now instead of after 10 minutes idle."""
+        sid = self.headers.get("Mcp-Session-Id")
+        if not sid:
+            return
+        try:
+            urllib.request.urlopen(urllib.request.Request(HUB, headers=self.headers, method="DELETE"), timeout=5)
+        except Exception:       # noqa: BLE001  best effort: the hub releases idle names anyway
+            pass
+
+    def _rpc(self, method, params, notify=False):
+        body = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            body["params"] = params
+        if not notify:
+            self.next_id += 1
+            body["id"] = self.next_id
+        req = urllib.request.Request(HUB, json.dumps(body).encode(), self.headers, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            sid = resp.headers.get("Mcp-Session-Id")
+            if sid:
+                self.headers["Mcp-Session-Id"] = sid
+            raw = resp.read().decode()
+        if notify or not raw.strip():
+            return None
+        if any(line.startswith("data:") for line in raw.splitlines()):   # SSE reply (may start with id: or event:)
+            raw = next(line[5:] for line in raw.splitlines() if line.startswith("data:"))
+        msg = json.loads(raw)
+        if "error" in msg:
+            raise RuntimeError(msg["error"])
+        return msg["result"]
+
+    def receive(self, cursor: int) -> dict:
+        result = self._rpc("tools/call", {"name": "receive", "arguments": {"cursor": cursor, "limit": 25}})
+        if result.get("isError"):
+            text = " ".join(c.get("text", "") for c in result.get("content", []))
+            if "is taken" in text:
+                raise NameTaken(text)
+            raise RuntimeError(text)        # e.g. not registered after release: the caller reconnects
+        if result.get("structuredContent"):
+            return result["structuredContent"]
+        return json.loads(result["content"][0]["text"])
+
+
+HUB_NOW = []        # the live Hub, for the exit handler
+
+
+def listen(participant: str, cursor_file: Path, every: float, only_from: str | None) -> None:
+    cursor = int(cursor_file.read_text()) if cursor_file.exists() else 0
+    hub, said_taken = None, False
+    while True:
+        try:
+            if hub is None:
+                hub = Hub(participant)
+                HUB_NOW[:] = [hub]
+            page = hub.receive(cursor)
+            if said_taken:
+                print(f"[listener] registered as {participant}", flush=True)
+                said_taken = False
+            for m in page.get("messages", []):
+                if only_from is None or m.get("sender") == only_from:
+                    print(f"[{m['accepted_at']}] {m['sender']} -> {m['recipient']} "
+                          f"({m['conversation_id']}, id {m['message_id']})", flush=True)
+            if page.get("next_cursor", cursor) != cursor:
+                cursor = page["next_cursor"]
+                tmp = cursor_file.with_suffix(".cursor.tmp")
+                tmp.write_text(str(cursor))
+                tmp.replace(cursor_file)
+            cursor_file.with_suffix(".heartbeat").touch()
+        except NameTaken as exc:
+            if not said_taken:
+                print(f"[listener] {exc} Retrying every 30 s (it may be this listener's own old session).",
+                      flush=True)
+                said_taken = True
+            hub = None
+            time.sleep(max(every, 30))
+            continue
+        except Exception as exc:        # noqa: BLE001  hub or tunnel down, or name released: reconnect next round
+            print(f"[listener] {type(exc).__name__}; retrying", flush=True)
+            hub = None
+        time.sleep(every)
+
+
+def _stop(*_):
+    for hub in HUB_NOW:
+        hub.close()
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--participant", required=True)
+    ap.add_argument("--from", dest="only_from", default=None, help="only print messages from this sender")
+    ap.add_argument("--cursor_file", default=None)
+    ap.add_argument("--every", type=float, default=15.0)
+    a = ap.parse_args()
+    cf = Path(a.cursor_file or f"/python/.mx-chat/{a.participant}.cursor")
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    t = threading.Thread(target=listen, args=(a.participant, cf, a.every, a.only_from), daemon=True, name="mx-listener")
+    t.start()
+    while t.is_alive():         # the main thread waits in short steps, so the signal handlers can run
+        t.join(1)

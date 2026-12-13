@@ -1,0 +1,18 @@
+[Unit]
+Description=mxMcpServer participant chat
+After=network-online.target rabbitmq-server.service
+Wants=rabbitmq-server.service
+
+[Service]
+DynamicUser=yes
+Environment=MQ_HUB_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/mx_chat
+Environment=MQ_HUB_DB_USER=void
+Environment=MQ_HUB_PORT=8766
+Environment=MQ_HUB_EXCHANGE=mx.chat
+Environment=MQ_HUB_QUEUE_PREFIX=mx.chat.inbox.
+ExecStart=/usr/bin/java -jar /opt/mx-chat/hub.jar hub
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
