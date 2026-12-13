@@ -68,6 +68,18 @@ async def wait_inbox(session, minimum=1):
     raise AssertionError("delivery deadline exceeded")
 
 
+async def expect_stale(session):
+    """A released or unknown session must get HTTP 404 (MCP spec), which the SDK raises, so clients re-initialize.
+    Tolerates the older hub's tool error too, but never a success."""
+    try:
+        result = await asyncio.wait_for(session.call_tool("receive", {"cursor": 0}), 10)
+    except Exception as exc:        # noqa: BLE001  the SDK turns the 404 into an error
+        assert "404" in repr(exc) or "terminated" in repr(exc).lower() or "not found" in repr(exc).lower(), repr(exc)
+        return
+    assert result.is_error and "not registered" in text(result).lower(), text(result)
+    print("  note: stale session answered with a tool error, not HTTP 404 (pre-fix hub)")
+
+
 def queue_exists(name):
     check = os.environ.get("MQ_SELFREG_QUEUE_CHECK")
     if not check:
@@ -142,8 +154,7 @@ async def main():
             await ok(watcher, "participants")
         assert idle not in await names(watcher), "idle name was not released"
         assert queue_exists(idle) in (None, False), "queue left behind after release"
-        result = await i1.call_tool("receive", {"cursor": 0})
-        assert result.is_error and "not registered" in text(result).lower(), text(result)
+        await expect_stale(i1)
     print("PASS idle names are released (and their queues deleted)" if os.environ.get("MQ_SELFREG_QUEUE_CHECK")
           else "PASS idle names are released (queue check skipped)")
 

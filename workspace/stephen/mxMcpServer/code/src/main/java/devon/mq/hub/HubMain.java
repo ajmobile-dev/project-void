@@ -62,55 +62,7 @@ public final class HubMain {
         var mcp = spec.build();
         int port = Integer.parseInt(System.getenv().getOrDefault("MQ_HUB_PORT","8765"));
         var server = new Server(new InetSocketAddress("127.0.0.1",port));
-        var context = new ServletContextHandler();
-        context.setContextPath("/");
-        Filter identify = (request, response, chain) -> {
-            var http = (HttpServletRequest) request;
-            var out = (HttpServletResponse) response;
-            if (http.getHeader("Origin") != null) {
-                out.sendError(403);
-                return;
-            }
-            if (http.getRequestURI().equals("/events")) {
-                chain.doFilter(request, response);
-                return;
-            }
-            String actor = http.getHeader("X-MX-Participant");
-            String path = http.getRequestURI();
-            boolean forward = path.startsWith("/mcp/");
-            if (forward) {
-                String selected = path.substring(5);
-                if (actor != null && !actor.equals(selected)) {
-                    out.sendError(400, "Conflicting participant");
-                    return;
-                }
-                actor = selected;
-            }
-            if (actor == null) {
-                out.sendError(400, "Supply X-MX-Participant");
-                return;
-            }
-            String sid = http.getHeader("Mcp-Session-Id");
-            String key = http.getHeader("X-MX-Key");
-            if (key == null) key = http.getParameter("key");
-            boolean deleting = "DELETE".equals(http.getMethod());
-            var access = Participants.Access.denied(Participants.STALE);
-            if (sid != null && !deleting) {
-                access = participants.access(sid,actor,key);
-                if (Participants.STALE.equals(access.error())) {
-                    stale(http,out);
-                    return;
-                }
-            }
-            request.setAttribute("access", access);
-            if (forward) request.getRequestDispatcher("/mcp").forward(request,response);
-            else chain.doFilter(request,response);
-            if (deleting && sid != null && out.getStatus()/100 == 2) participants.remove(sid);
-        };
-        context.addFilter(new FilterHolder(identify),"/*", EnumSet.of(DispatcherType.REQUEST));
-        context.addServlet(new ServletHolder(signals),"/events");
-        context.addServlet(new ServletHolder(transport),"/mcp");
-        server.setHandler(context);
+        install(server,participants,signals,transport);
         server.setStopAtShutdown(true);
         try {
             server.start();
@@ -125,20 +77,66 @@ public final class HubMain {
         }
     }
 
-    // Give callers with a stale session a recoverable tool result even after SDK eviction.
-    private static void stale(HttpServletRequest req, HttpServletResponse out) throws java.io.IOException {
-        if ("POST".equals(req.getMethod())) {
-            byte[] body = req.getInputStream().readNBytes(98305);
-            if (body.length > 98304) { out.sendError(413); return; }
-            var msg = MessageStore.JSON.readTree(body);
-            if (msg != null && msg.hasNonNull("id") && "tools/call".equals(msg.path("method").asText())) {
-                out.setContentType("application/json");
-                MessageStore.JSON.writeValue(out.getOutputStream(),Map.of("jsonrpc","2.0","id",msg.get("id"),
-                    "result",Map.of("isError",true,"content",java.util.List.of(Map.of("type","text","text",Participants.STALE)))));
+    static void install(Server server, Participants participants, InboxEvents signals,
+                        HttpServletStreamableServerTransportProvider transport) {
+        var context = new ServletContextHandler();
+        context.setContextPath("/");
+        Filter identify = (request, response, chain) -> {
+            var http = (HttpServletRequest) request;
+            var out = (HttpServletResponse) response;
+            String path = http.getRequestURI();
+            boolean forward = path.startsWith("/mcp/") && path.length() > 5 && path.indexOf('/',5) < 0;
+            if (!forward && !path.equals("/mcp") && !path.equals("/events")) {
+                out.setStatus(404);
                 return;
             }
-        }
-        out.sendError(404);
+            if (http.getHeader("Origin") != null) {
+                out.setStatus(403);
+                return;
+            }
+            if (http.getRequestURI().equals("/events")) {
+                chain.doFilter(request, response);
+                return;
+            }
+            String actor = http.getHeader("X-MX-Participant");
+
+            if (forward) {
+                String selected = path.substring(5);
+                if (actor != null && !actor.equals(selected)) {
+                    out.setStatus(400);
+                    return;
+                }
+                actor = selected;
+            }
+            String sid = http.getHeader("Mcp-Session-Id");
+            if (sid != null && !participants.known(sid)) {
+                out.setStatus(404);
+                return;
+            }
+            if (actor == null) {
+                out.setStatus(400);
+                return;
+            }
+            String key = http.getHeader("X-MX-Key");
+            if (key == null) key = http.getParameter("key");
+            boolean deleting = "DELETE".equals(http.getMethod());
+            var access = Participants.Access.denied(Participants.STALE);
+            if (sid != null && !deleting) {
+                access = participants.access(sid,actor,key);
+                if (Participants.STALE.equals(access.error())) {
+                    out.setStatus(404);
+                    return;
+                }
+            }
+            request.setAttribute("access", access);
+            if (forward) request.getRequestDispatcher("/mcp").forward(request,response);
+            else chain.doFilter(request,response);
+            if (deleting && sid != null && out.getStatus()/100 == 2) participants.remove(sid);
+        };
+        context.addFilter(new FilterHolder(identify),"/*", EnumSet.of(DispatcherType.REQUEST));
+        context.addServlet(new ServletHolder(signals),"/events");
+        context.addServlet(new ServletHolder(transport),"/mcp");
+        server.setHandler(new HubErrors(context));
     }
 
     private static int positive(String name, int fallback) {

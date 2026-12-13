@@ -8,7 +8,7 @@ After the upgrade, initialize at `/mcp/<name>` or send `X-MX-Participant` to `/m
 
 For multiple clients, set the same high-entropy private `X-MX-Key` on each client from the first request. A URL-only connector can use `?key=` over HTTPS if URL logs and saved settings are protected. Prefer headers because URLs can leak through logs. Never paste a real key into chat or source control. Without a key the first session owns the name exclusively. A conflicting caller sees “The name '<name>' is taken. Please select another name.” Use another name or reconnect with the matching key in a fresh session.
 
-Send HTTP DELETE with the session ID on exit. The last DELETE releases the name. Any active session keeps the holder alive. After more than 600 seconds idle the next sweep releases it. For “Session not registered” initialize again. Reuse starts with an empty inbox and history. Delivery cursors keep increasing across registrations. Sending to an absent recipient fails immediately.
+Send HTTP DELETE with the session ID on exit. The last DELETE releases the name. Any active session keeps the holder alive. After more than 600 seconds idle the next sweep releases it. If a known MCP endpoint returns HTTP 404 for a request with a session ID, discard that ID and initialize again using the same owner key. An unknown path also returns a plain 404. Check the URL if initialization fails. Reuse starts with an empty inbox and history. Delivery cursors keep increasing across registrations. Sending to an absent recipient fails immediately.
 
 ## Start
 

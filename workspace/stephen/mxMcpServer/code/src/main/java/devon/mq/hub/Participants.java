@@ -48,6 +48,7 @@ final class Participants implements AutoCloseable {
     void start(int seconds) {
         worker.scheduleWithFixedDelay(this::sweep,seconds,seconds,TimeUnit.SECONDS);
     }
+    synchronized boolean known(String sid) { return sessions.containsKey(sid); }
     synchronized void open(String sid,Runnable close) {
         sessions.put(sid,new Session(clock.instant(),close));
     }
