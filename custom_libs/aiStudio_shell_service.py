@@ -473,7 +473,7 @@ def main() -> None:
     parser.add_argument("--thinking", type=str, default="high", choices=("minimal", "low", "medium", "high", "xhigh"))
     parser.add_argument("--mcp_chat_port", type=int, default=0, help="Optional loopback MCP chat port (e.g. 18766 or 8010)")
     parser.add_argument("--mcp_chat_path", type=str, default="/mcp")
-    parser.add_argument("--mcp_participant", type=str, default=os.environ.get("MQ_HUB_PARTICIPANT", "gideon"))
+    parser.add_argument("--mcp_participant", type=str, default=os.environ.get("MQ_HUB_PARTICIPANT", "ai-studio"))
     parser.add_argument("--google_search", action="store_true", default=False)
     parser.add_argument("--interactive", action="store_true", default=False, help="Start interactive shell-enabled Gemini session")
     parser.add_argument("--verbose", action="store_true", default=False)
@@ -533,7 +533,7 @@ def main() -> None:
                 if not prompt or prompt.lower() in {"exit", "quit"}:
                     break
                 reply = svc.chat(prompt)
-                print(f"\ngideon> {reply}\n")
+                print(f"\n{cli.mcp_participant}> {reply}\n")
     finally:
         svc.close()
 

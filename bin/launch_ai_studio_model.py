@@ -8,13 +8,14 @@ Defaults:
   - Tools: local shell tools (jailed to /python), /python/ai_function_lib,
            and Google Search enabled
   - MCP chat: auto-connects to `mq-conversation-hub` (127.0.0.1:18766/mcp)
-              or `void-chat` (127.0.0.1:8010/mcp/gideon) when reachable
+              or `void-chat` (127.0.0.1:8010/mcp) when reachable
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import signal
 from pathlib import Path
 import sys
 import time
@@ -32,7 +33,7 @@ from aiStudio_service import (  # noqa: E402
 
 CHAT_PRESETS = {
     "mq": (18766, "/mcp"),
-    "void": (8010, "/mcp/gideon"),
+    "void": (8010, "/mcp"),
 }
 
 
@@ -75,12 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--chat",
         default="mq",
-        help="MCP chat connector: 'mq' (:18766), 'void' (:8010/mcp/gideon), 'none', or full URL (default: mq)",
+        help="MCP chat connector: 'mq' (:18766), 'void' (:8010/mcp), 'none', or full URL (default: mq)",
     )
     p.add_argument(
         "--participant",
-        default=os.environ.get("MQ_HUB_PARTICIPANT", "gideon"),
-        help="MCP chat participant identity (default: gideon)",
+        default=os.environ.get("MQ_HUB_PARTICIPANT", "ai-studio"),
+        help="MCP chat participant identity (default: ai-studio; gideon belongs to the Gemini desk)",
     )
     p.add_argument(
         "--shell",
@@ -136,6 +137,8 @@ def _attach_chat_mcp(server: AIStudioGemmaServer, chat_opt: str, participant: st
 
 
 def main() -> None:
+    # _shell installs an os._exit handler on import. Let Ctrl-C unwind through finally.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     cli = build_parser().parse_args()
 
     server = AIStudioGemmaServer(
@@ -231,7 +234,7 @@ def main() -> None:
                 max_new_tokens=cli.max_tokens,
                 on_tool_call=_log_tool,
             )
-            print(f"\ngideon> {reply}")
+            print(f"\n{cli.participant}> {reply}")
             if cli.verbose:
                 print(f"[{getTotalRuntime(t0)}]")
             print()

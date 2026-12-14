@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import faulthandler
@@ -163,8 +163,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--shell_root", type=str, default="/python", help="Workspace jail root when --shell_tools is enabled")
     p.add_argument("--mcp_chat_url", type=str, default="", help="Loopback MCP chat endpoint URL")
     p.add_argument("--mcp_chat_port", type=int, default=0, help="Shorthand loopback MCP chat port (e.g. 18766 or 8010)")
-    p.add_argument("--mcp_chat_path", type=str, default="/mcp", help="Path on loopback MCP chat server (e.g. /mcp or /mcp/gideon)")
-    p.add_argument("--mcp_participant", type=str, default=os.environ.get("MQ_HUB_PARTICIPANT", "gideon"))
+    p.add_argument("--mcp_chat_path", type=str, default="/mcp", help="Path on loopback MCP chat server (e.g. /mcp or /mcp/<name>)")
+    p.add_argument("--mcp_participant", type=str, default=os.environ.get("MQ_HUB_PARTICIPANT", "ai-studio"))
     p.add_argument("--remote_mcp_url", type=str, default=os.environ.get("VOID_REMOTE_MCP_URL", ""))
     p.add_argument("--google_search", action="store_true", default=False, help="Enable built-in google_search tool")
     p.add_argument("--interactive", action="store_true", default=False, help="Run interactive multi-turn CLI loop")
@@ -1000,6 +1000,7 @@ class AIStudioGemmaServer:
         self.verbose = verbose
         self.inference_lock = threading.RLock()
         self._model_closed = False
+        self._chat_sessions = ExitStack()
 
         chosen_model = model_name or getattr(args, "model", DEFAULT_MODEL)
         chosen_key = api_key if api_key is not None else getattr(args, "key", None)
@@ -1051,7 +1052,7 @@ class AIStudioGemmaServer:
     def connect_mcp_chat(
         self,
         url: Optional[str] = None,
-        participant: str = "gideon",
+        participant: str = "ai-studio",
         prefix: str = "chat",
         port: int = DEFAULT_MCP_CHAT_PORT,
         path: str = DEFAULT_MCP_CHAT_PATH,
@@ -1060,7 +1061,13 @@ class AIStudioGemmaServer:
         target_url = url or build_loopback_mcp_url(DEFAULT_MCP_CHAT_HOST, port, path)
         headers = {"X-MX-Participant": participant} if participant else {}
         client = LocalMCPClient(name=prefix, url=target_url, headers=headers)
-        return self.tools.mount_local_mcp(client, prefix=prefix)
+        try:
+            mounted = self.tools.mount_local_mcp(client, prefix=prefix)
+        except BaseException:
+            client.close()
+            raise
+        self._chat_sessions.callback(client.close)
+        return mounted
 
     def connect_local_shell(
         self,
@@ -1777,7 +1784,10 @@ class AIStudioGemmaServer:
     def close(self) -> None:
         if not self._model_closed:
             self._model_closed = True
-            self.model.close()
+            try:
+                self._chat_sessions.close()
+            finally:
+                self.model.close()
 
 
 # =============================================================================
@@ -1848,7 +1858,7 @@ def main() -> None:
                     break
                 t0 = time.time()
                 reply = server.chat(prompt, max_new_tokens=cli.max_new_tokens)
-                print(f"\ngideon> {reply}")
+                print(f"\n{cli.mcp_participant}> {reply}")
                 if cli.verbose:
                     print(f"[{getTotalRuntime(t0)}]")
                 print()
