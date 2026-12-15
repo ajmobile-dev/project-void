@@ -1,0 +1,176 @@
+#!/python/.venv/bin/python
+"""gemma_acp — Agent Client Protocol server on stdio for Gemma (AI Studio), a stand-in for `agy acp`.
+
+    gemma_acp --name Gemma --cwd /python
+
+Chats are kept in /python/databases/sqlite/ai_studio.db (chats.state holds the model history). Supports initialize, session/new|load|list|prompt|cancel,
+session/set_model and session/set_mode. Tools that change anything send session/request_permission first.
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import logging
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, "/python/custom_libs")
+from gemma_engine import (MODES, free_models, Engine, EngineError, Session, SqliteStore,  # noqa: E402
+                          Waiter, replay, system_text)
+
+WHERE = ("You are talking directly with Andy in his desktop app. Each tool call shows him a card; actions with side "
+         "effects run only when he clicks Allow. Your final text is shown to him as your reply.")
+
+
+class Server:
+    def __init__(self, name: str, rules: Path) -> None:
+        self.out = sys.stdout
+        self.lock = threading.Lock()
+        self.store = SqliteStore()
+        self.engine = Engine(system_text(name, rules, WHERE))
+        self.engine.titles = True     # the model names each new chat after its first answer
+        self.models = free_models(self.engine.client)
+        self.name = name
+        self.sessions: dict[str, Session] = {}
+        self.cancel: dict[str, threading.Event] = {}
+        self.waiting: dict[str, Waiter] = {}
+        self.ids = itertools.count(1)
+
+    def send(self, msg: dict[str, Any]) -> None:
+        with self.lock:
+            self.out.write(json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False) + "\n")
+            self.out.flush()
+
+    def update(self, sid: str, update: dict[str, Any]) -> None:
+        self.send({"method": "session/update", "params": {"sessionId": sid, "update": update}})
+
+    def info(self, s: Session) -> dict[str, Any]:
+        return {"sessionId": s.id,
+                "models": {"availableModels": self.models, "currentModelId": s.model},
+                "modes": {"availableModes": MODES, "currentModeId": s.mode}}
+
+    # ---- requests ---------------------------------------------------------
+    def handle(self, msg: dict[str, Any]) -> None:
+        if "method" not in msg:                      # a reply to our permission request
+            w = self.waiting.pop(str(msg.get("id")), None)
+            if w is not None:
+                outcome = ((msg.get("result") or {}).get("outcome") or {})
+                w.set(outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow")
+            return
+        method, params, rid = msg["method"], msg.get("params") or {}, msg.get("id")
+        try:
+            result = self.dispatch(method, params, rid)
+        except EngineError as exc:
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": -32000, "message": str(exc)}})
+            return
+        except Exception as exc:
+            logging.exception("%s failed", method)
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"}})
+            return
+        if rid is not None and result is not None:
+            self.send({"id": rid, "result": result})
+
+    def session(self, sid: str) -> Session:
+        if sid not in self.sessions:
+            self.sessions[sid] = self.store.load(sid)
+        return self.sessions[sid]
+
+    def dispatch(self, method: str, p: dict[str, Any], rid: Any) -> dict[str, Any] | None:
+        if method == "initialize":
+            return {"protocolVersion": 1, "agentInfo": {"name": f"{self.name} (Gemma ACP)", "version": "1"},
+                    "agentCapabilities": {"loadSession": True, "promptCapabilities": {},
+                                          "sessionCapabilities": {"list": {}}}}
+        if method == "session/new":
+            s = self.store.new(p.get("cwd") or "/python", "")   # no model until one is picked
+            self.sessions[s.id] = s
+            return self.info(s)
+        if method == "session/list":
+            return {"sessions": self.store.list()}
+        if method == "session/load":
+            s = self.session(p["sessionId"])
+            for u in replay(s):
+                self.update(s.id, u)
+            return self.info(s)
+        if method == "session/set_model":
+            if not any(m["modelId"] == p.get("modelId") for m in self.models):
+                raise EngineError("unknown model")
+            self.session(p["sessionId"]).model = p["modelId"]
+            return {}
+        if method == "session/set_mode":
+            if not any(m["id"] == p.get("modeId") for m in MODES):
+                raise EngineError("unknown mode")
+            s = self.session(p["sessionId"])
+            s.mode = p["modeId"]
+            self.update(s.id, {"sessionUpdate": "current_mode_update", "currentModeId": s.mode})
+            return {}
+        if method == "session/delete":           # not in ACP; the desk app's Delete
+            self.store.delete(p.get("sessionId", ""))
+            self.sessions.pop(p.get("sessionId", ""), None)
+            return {}
+        if method == "session/cancel":
+            ev = self.cancel.get(p.get("sessionId", ""))
+            if ev:
+                ev.set()
+            for w in list(self.waiting.values()):
+                w.set(False)
+            return None
+        if method == "session/prompt":
+            s = self.session(p["sessionId"])
+            text = "\n".join(b.get("text", "") for b in p.get("prompt") or [] if b.get("type") == "text")
+            threading.Thread(target=self.prompt, args=(s, text, rid), daemon=True).start()
+            return None
+        raise EngineError(f"{method} is not supported")
+
+    def prompt(self, s: Session, text: str, rid: Any) -> None:
+        ev = self.cancel[s.id] = threading.Event()
+
+        def approve(tool_call: dict[str, Any], options: list[dict[str, str]]) -> bool:
+            if ev.is_set():
+                return False
+            pid = f"perm-{next(self.ids)}"
+            w = self.waiting[pid] = Waiter()
+            self.send({"id": pid, "method": "session/request_permission",
+                       "params": {"sessionId": s.id, "toolCall": {"sessionUpdate": "tool_call", **tool_call},
+                                  "options": options}})
+            w.event.wait()
+            return w.allowed and not ev.is_set()
+
+        try:
+            result = self.engine.run_turn(s, text, lambda u: self.update(s.id, u), approve, ev.is_set)
+            self.store.save(s)      # before the reply, so the desk's refreshed list includes this chat
+            self.send({"id": rid, "result": {"stopReason": result["stopReason"], "usage": result["usage"]}})
+        except EngineError as exc:
+            self.send({"id": rid, "error": {"code": -32000, "message": str(exc)}})
+        except Exception as exc:
+            logging.exception("turn failed")
+            self.send({"id": rid, "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"}})
+        finally:
+            self.cancel.pop(s.id, None)
+            self.store.save(s)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--name", default="Gemma", help="the assistant's name (default Gemma)")
+    ap.add_argument("--rules", default="/python/gemma/GEMMA.md")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s gemma_acp %(message)s")
+    server = Server(args.name, Path(args.rules))
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        server.handle(msg)
+
+
+if __name__ == "__main__":
+    main()

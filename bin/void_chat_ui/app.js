@@ -505,10 +505,6 @@ function render(v) {
   $("draft").maxLength = v.limits?.max_text_chars || 8000;
   $("topic").maxLength = v.limits?.max_topic_chars || 40;
   count();
-  const gideon = v.ais.find((p) => p.id === "gideon");
-  $("wake-gideon").hidden = !gideon || gideon.status === "active";
-  $("wake-status").textContent = v.gideonWake;
-  $("wake-status").hidden = !v.gideonWake;
   drawCards(v.ais.filter((p) => p.status === "active"));
   const visibleIds = new Set(v.messages.map((m) => m.id));
   $("clear-view").disabled = !v.messages.length;
@@ -522,8 +518,6 @@ function render(v) {
   );
   if (section === "Roster") drawRoster();
 }
-$("wake-gideon").onclick = (e) => run(e.currentTarget, () =>
-  chat.send({text: "@gideon are you there?", topic: "wake"}));
 $("clear-view").onclick = () => {
   setReply(null);
   chat.clearView();

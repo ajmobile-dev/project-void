@@ -979,6 +979,7 @@ class Gemma4Server:
         messages: Any,
         requested_max_new_tokens: int,
         apply_vision_pruning: bool = True,
+        tool_schemas: Optional[list] = None,
     ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
         """
         1. Normalizes incoming message structures.
@@ -1015,6 +1016,9 @@ class Gemma4Server:
 
         pinned_tokens = sum(self.count_message_tokens(m) for m in pinned_msgs)
 
+        if tool_schemas:
+            pinned_tokens += self.count_text_tokens(json.dumps(tool_schemas))
+
         desired_gen_tokens = max(32, int(requested_max_new_tokens))
         max_prompt_budget = effective_n_ctx - desired_gen_tokens - self.budget.safety_margin
         available_history_budget = max(512, max_prompt_budget - pinned_tokens)
@@ -1023,6 +1027,24 @@ class Gemma4Server:
         used_history_tokens = 0
 
         idx = len(chat_turns) - 1
+        if tool_schemas is not None:
+            # Keep complete user turns. A result may never outlive its assistant call.
+            while idx >= 0:
+                end = idx + 1
+                while idx > 0 and chat_turns[idx]["role"] != "user":
+                    idx -= 1
+                group = chat_turns[idx:end]
+                cost = sum(self.count_message_tokens(m) for m in group)
+                cost += sum(self.count_text_tokens(json.dumps(m["tool_calls"]))
+                            for m in group if m.get("tool_calls"))
+                if kept_turns_reversed and used_history_tokens + cost > available_history_budget:
+                    break
+                used_history_tokens += cost
+                kept_turns_reversed.extend(reversed(group))
+                idx -= 1
+            if pinned_tokens + used_history_tokens + self.budget.safety_margin + 18 > effective_n_ctx:
+                raise ValueError("Current tool turn exceeds the context window")
+            idx = -1
         if idx >= 0:
             latest_msg = chat_turns[idx]
             used_history_tokens += self.count_message_tokens(latest_msg)
@@ -1184,6 +1206,65 @@ class Gemma4Server:
         except Exception as e:
             traceback.print_exc()
             raise e
+
+    def model_info(self) -> dict:
+        """Identify the currently loaded weights, including after a runtime switch."""
+        try:
+            props = self.client.props()
+        except (requests.RequestException, LlamaServerError, ValueError):
+            props = {}
+        name = props.get("model_path") or props.get("model")
+        if not name:
+            response = self.client.session.get(self.client._url("/v1/models"), timeout=10)
+            self.client._raise_for(response)
+            name = response.json()["data"][0]["id"]
+        return {"model": Path(name).name, "n_ctx": self.get_effective_n_ctx()}
+
+    def tool_stream(self, messages, tools, max_new_tokens=4096, temperature=0.3):
+        """Forward llama.cpp deltas. Never publish a partial or truncated tool request."""
+        prompt, limit, _ = self.prepare_budgeted_payload(
+            messages, max_new_tokens, tool_schemas=tools or []
+        )
+        payload = self._chat_payload(
+            prompt, limit, slot_key="chat", temperature=float(temperature),
+            tools=tools or None, stream_options={"include_usage": True},
+        )
+        calls = {}
+        usage = {"input": 0, "output": 0}
+        finish = None
+        stream = self.client.chat_stream(payload)
+        try:
+            for chunk in stream:
+                if stats := chunk.get("usage"):
+                    usage = {"input": int(stats.get("prompt_tokens") or 0),
+                             "output": int(stats.get("completion_tokens") or 0)}
+                if not chunk.get("choices"):
+                    continue
+                choice = chunk["choices"][0]
+                finish = choice.get("finish_reason") or finish
+                delta = choice.get("delta") or {}
+                for key, kind in (("reasoning_content", "thought"), ("content", "text")):
+                    if delta.get(key):
+                        yield {"type": kind, "text": delta[key]}
+                for pos, part in enumerate(delta.get("tool_calls") or []):
+                    idx = int(part.get("index", pos))
+                    call = calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    fn = part.get("function") or {}
+                    call["id"] = part.get("id") or call["id"]
+                    call["name"] += fn.get("name") or ""
+                    call["arguments"] += fn.get("arguments") or ""
+        finally:
+            stream.close()
+        if not finish:
+            raise RuntimeError("llama-server stream ended without a finish reason")
+        if finish in ("tool_calls", "stop"):
+            for idx, call in sorted(calls.items()):
+                arguments = json.loads(call["arguments"] or "{}")
+                if not isinstance(arguments, dict) or not call["name"]:
+                    raise ValueError("Malformed tool call")
+                yield {"type": "tool_call", "id": call["id"] or f"call_{idx}",
+                       "name": call["name"], "arguments": arguments}
+        yield {"type": "done", "usage": usage, "finish": finish}
 
     def stream_inference(
         self,
@@ -1972,6 +2053,7 @@ class InitConfig:
         gguf_file=None,     # legacy keys: accepted so old configs still load
         mmproj_file=None,
         threads=None,
+        host="0.0.0.0",
         **extra,
     ):
         self.instruction_path = instruction_path
@@ -1987,6 +2069,7 @@ class InitConfig:
         self.gguf_file = gguf_file
         self.mmproj_file = mmproj_file
         self.threads = threads
+        self.host = host
         self.extra = extra
 
     def make_server(self, verbose: bool = False) -> Gemma4Server:

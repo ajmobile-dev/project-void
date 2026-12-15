@@ -1,0 +1,4 @@
+#!/bin/sh
+# Gemma's desk: the same window as bin/gideon_desk, on Gemma 4 through AI Studio, light theme.
+#   gemma_desk [--name NAME] [other gideon_desk options]
+exec /python/bin/gideon_desk --backend gemma "$@"

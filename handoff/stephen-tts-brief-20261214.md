@@ -1,0 +1,7 @@
+# Gemini desk speech brief · 14 December 2026
+
+- /python/custom_libs/google_tts_service.py and /python/google_tts_listings exist on mobile, uncommitted. No dedicated Google TTS tests found in /python/tests. Desk tests will be in tests/test_desk_voice.py.
+- The catalog uses GET v1beta/voices via requests. Synthesis uses google-genai Interactions API v1beta with gemini-3.8-flash-lite-tts, stream enabled and store disabled. Both use AI_STUDIO_KEY. No Cloud TTS, gRPC or Live API setup needed.
+- Kore is the documented example and planned smoke voice. Use catalog IDs for selection because display names can repeat. I will preserve the four-field standalone listing and expose IDs to the desk.
+- toVoice returns PCM WAV. toVoiceStream yields raw mono 24 kHz signed little-endian 16-bit PCM from base64 audio deltas. It consumes exact text fragments and synthesizes phrases serially on sentence punctuation, newline, 500 characters or final flush. No verified historical first-audio measurement available. I will time the live smoke run separately from playback.
+- Existing echo adds a delayed copy at 150 ms. Leave it off. There is no acoustic cancellation or barge-in in this helper. Use WebAudio playback as the browser echo reference, stop queued audio on interruption, and cancel synthesis separately. The desk will use cancellable async HTTP on a worker, ordered lookahead and the agreed callback signatures. Do not call the blocking catalog on the UI thread.

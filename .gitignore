@@ -55,3 +55,7 @@ venv/
 data/
 ._bin/
 .gemini/
+
+# Desk chat stores (chat text, private)
+databases/sqlite/*.db
+databases/sqlite/*.db-*

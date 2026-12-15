@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file: qrc:; style-src file: 'unsafe-inline'; img-src file: data:; media-src blob: mediastream:; font-src file:">
+<title>Void</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-pickers="panel">
+<div id="app" class="empty">
+  <nav id="tabs" class="tabs" aria-label="Sections">
+    <button class="tab active" data-tab="dashboard"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span>Dashboard</span></button>
+    <button class="tab" data-tab="instructions"><svg viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="12" rx="1.8"/><path d="M5.5 5.6h5M5.5 8.4h5M5.5 11.2h3.3"/></svg><span>Instruction Sets</span></button>
+  </nav>
+  <aside id="sidebar">
+    <div class="logo">
+      <button id="menuBtn" class="icon-btn" title="Collapse menu"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+      <span class="mark"></span><span class="label" data-agent>Void</span><span class="label tag">Local</span>
+    </div>
+    <button id="newChatBtn" class="new-chat" title="New chat">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="label">New chat</span>
+    </button>
+    <div class="nav-label label">History</div>
+    <div class="chat-search label">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+      <input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false">
+      <button id="chatSearchClear" class="hidden" title="Clear search">✕</button>
+    </div>
+    <nav id="recent"></nav>
+    <div class="side-foot label"><div id="backend" class="backend"></div></div>
+  </aside>
+
+  <main>
+    <header id="topbar">
+      <div class="crumb"><span class="crumb-dim">Chat</span><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg><span id="chatTitle" data-agent>Void</span></div>
+      <div class="top-right">
+        <span id="status" class="status"></span>
+        <button id="modelBtn" class="settings-btn" title="Run settings">
+          <svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+          <span id="modelName">connecting…</span>
+        </button>
+        <div id="avatar" class="avatar">A</div>
+      </div>
+    </header>
+
+    <div class="work">
+      <section class="center">
+        <section id="scroller">
+          <div id="welcome">
+            <div class="welcome-mark"></div>
+            <h1 id="helloText">Hello</h1>
+            <p class="sub">Gemma 4 GGUF models on this machine through llama-server and the Void broker. No key, no quota. Commands, file writes and fetches wait for your OK.</p>
+          </div>
+          <div id="chat"></div>
+        </section>
+
+        <footer id="composer">
+          <div class="pill" id="pill" data-autosend-pause="1.5">
+            <textarea id="input" rows="1" placeholder="Type something" data-placeholder="Type something for {agent}" spellcheck="true"></textarea>
+            <canvas id="voiceWave" class="voice-wave" aria-hidden="true"></canvas>
+            <div class="pill-row">
+              <div class="pill-left">
+                <button id="modeBtn" class="chip" title="Approval mode">
+                  <svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/></svg>
+                  <span id="modeName">Ask first</span>
+                </button>
+                <div class="picker up hidden" id="voicePicker">
+                  <button id="voiceBtn" class="chip" title="Spoken replies">
+                    <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9Z"/><path class="wave1" d="M16 9a4 4 0 0 1 0 6"/><path class="wave2" d="M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+                    <span id="voiceName">Voice off</span>
+                  </button>
+                  <div id="voiceMenu" class="menu hidden"></div>
+                </div>
+                <div class="echo-ctl hidden" id="echoCtl" title="Echo on the spoken voice: 0 is dry, higher is a longer echo">
+                  <label class="echo-toggle"><input type="checkbox" id="echoOn"><span class="sw"></span><span>Echo</span></label>
+                  <input type="range" id="echoAmt" min="0" max="0.25" step="0.005" value="0" aria-label="Echo amount">
+                  <span id="echoVal" class="echo-val">0.00</span>
+                </div>
+              </div>
+              <div class="pill-right">
+                <button id="micBtn" class="icon-btn mic" title="Speak">
+                  <span class="ring" id="micRing"></span>
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                </button>
+                <button id="sendBtn" class="run" title="Run (Enter)" disabled>
+                  <span class="i-send">Run <kbd>↵</kbd></span>
+                  <span class="i-stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>Stop</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="disclaimer"><span data-agent>Void</span> runs real tools on this machine. Read each card before you allow it.</div>
+        </footer>
+      </section>
+
+      <aside id="panel">
+        <div class="panel-head">Run settings</div>
+        <div class="field">
+          <label for="modelSelect">Model</label>
+          <div class="picker model-picker">
+            <button id="modelSelect" class="model-select" type="button" aria-haspopup="listbox">
+              <span id="modelSelectName">&lt;select model&gt;</span>
+              <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div id="modelList" class="menu hidden" role="listbox"></div>
+          </div>
+          <div id="modelMenu" class="hidden"></div>
+        </div>
+        <div class="field">
+          <label>Token count</label>
+          <div class="readout" id="tokenCount">0 / 256,000</div>
+        </div>
+        <div class="field">
+          <label>Approval</label>
+          <div id="modeMenu" class="panel-list"></div>
+        </div>
+        <div class="field">
+          <label>Tools</label>
+          <div class="tools">
+            <div><code>run_command</code><span class="ask">asks</span></div>
+            <div><code>write_file</code><span class="ask">asks</span></div>
+            <div><code>fetch_url</code><span class="ask">asks</span></div>
+            <div><code>read_file</code><span class="auto">auto</span></div>
+            <div><code>list_dir</code><span class="auto">auto</span></div>
+            <div><code>search</code><span class="auto">auto</span></div>
+          </div>
+          <div class="hint ask-hint">Reads of secret-looking paths (keys, tokens, .env) ask too.</div>
+          <div class="hint auto-hint">Full autonomy: everything runs without asking, reads of keys and tokens included.</div>
+        </div>
+        <div class="field">
+          <label>Working folder</label>
+          <div class="readout mono" id="cwd"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <section id="instrView" class="instr hidden">
+    <header class="instr-head"><h2>Instruction Sets</h2><span class="instr-applies">Enabled files and the text below are sent to <b data-agent>Void</b> with your next message.</span></header>
+    <div class="instr-split" id="instrSplit">
+      <div class="instr-pane" id="instrTop">
+        <div class="instr-bar">
+          <span class="instr-title">Instruction Files</span><span id="instrCount" class="pill-count">0 files</span>
+          <span class="grow"></span>
+          <button id="instrClearFiles" class="instr-btn hidden">Clear</button>
+          <button id="instrAdd" class="instr-btn">+ Add File</button>
+        </div>
+        <div id="instrList" class="instr-list"></div>
+        <div class="instr-hint">Drag &amp; drop instruction files here (one per row) or click + Add File. Use checkboxes to enable/disable.</div>
+      </div>
+      <div class="instr-handle" id="instrHandle" title="Drag to resize"></div>
+      <div class="instr-pane" id="instrBottom">
+        <div class="instr-bar">
+          <span class="instr-title">Supplemental Instructions</span><span class="instr-opt">Optional</span>
+          <span class="grow"></span>
+          <button id="instrClearText" class="instr-btn hidden">Clear</button>
+        </div>
+        <textarea id="instrText" spellcheck="false" placeholder="Add supplemental instructions, overrides, or extra context here (leave blank if not needed)..."></textarea>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="../gideon_desk/markdown.js"></script>
+<script src="../gideon_desk/app.js"></script>
+</body>
+</html>

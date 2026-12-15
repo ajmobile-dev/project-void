@@ -23,7 +23,9 @@ with open(_config.instruction_path, "r") as f:
 
 # Warm-up: plain chat, no tool routing. A failure is logged, never fatal:
 # the server still registers so clients can connect.
-init_prompts: list[str] = ["State Your full designation, the time and date please."]
+# "warmup": false in the init config skips this (the Void desk: on a CPU the warm-up costs minutes).
+init_prompts: list[str] = (["State Your full designation, the time and date please."]
+                           if _config.extra.get("warmup", True) else [])
 for init_prompt in init_prompts:
     payload = Gemma4Server.basic_message(system_instructions, init_prompt)
     print("user:", f'"{init_prompt}"')
@@ -36,7 +38,7 @@ for init_prompt in init_prompts:
     except Exception as e:
         print(f"\n[WARN] warm-up failed, starting anyway: {type(e).__name__}: {e}", file=sys.stderr)
 
-daemon = Pyro5.api.Daemon(host="0.0.0.0", port=_config.port)
+daemon = Pyro5.api.Daemon(host=_config.host, port=_config.port)
 daemon.register(obj_or_class=model, objectId=_config.server_name)
 
 # Conversation service (custom_libs/conversation): server-side chat sessions in the same daemon, so a

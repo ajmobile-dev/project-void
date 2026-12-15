@@ -541,7 +541,6 @@ class ChatRoom:
 
     def __init__(self, store: ChatStore, participants: Participants):
         self.store = store
-        self.gideon_wake = ""
         self.participants = participants
         self.post_limiter = RateLimiter(POST_LIMIT, POST_WINDOW)
         self._new = asyncio.Event()
@@ -795,7 +794,6 @@ class ChatRoom:
             "latest_id": self.store.latest_id(),
             "last_event_seq": self.last_seq,
             "epoch": _utc_iso(self.started_at),
-            "gideon_wake": self.gideon_wake,
             "limits": {"max_text_chars": MAX_TEXT_CHARS, "max_topic_chars": MAX_TOPIC_CHARS,
                        "posts_per_window": POST_LIMIT, "window_seconds": int(POST_WINDOW),
                        "max_wait_seconds": MAX_WAIT_SECONDS},
@@ -1734,15 +1732,9 @@ def serve(args) -> None:
                         self.window_watch = asyncio.create_task(self.watch_window(window_open))
 
             async def watch_window(self, window_open):
-                from void_chat_gideon import GideonWake
-                wake = asyncio.create_task(GideonWake(room, STATE_DIR).run())
-                try:
-                    while window_open(args.port):
-                        await asyncio.sleep(0.5)
-                    self.should_exit = True
-                finally:
-                    wake.cancel()
-                    await asyncio.gather(wake, return_exceptions=True)
+                while window_open(args.port):
+                    await asyncio.sleep(0.5)
+                self.should_exit = True
 
             async def shutdown(self, sockets=None):
                 if hasattr(self, "window_watch"):

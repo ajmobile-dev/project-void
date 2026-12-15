@@ -1,0 +1,241 @@
+#!/python/.venv/bin/python
+"""void_acp — Agent Client Protocol server on stdio for local Gemma 4 GGUFs (llama-server + gemma4_server broker).
+
+    void_acp --name Void
+
+It starts llama-server and the broker (custom_libs/void_runtime.py, configs/init.void-desk.json) and stops them when
+it exits; the model picker lists the GGUFs in /gguf_models and switching reloads llama-server. docs/void-desk.md.
+Chats are kept in /python/databases/sqlite/void.db (chats.state holds the model history). Supports initialize, session/new|load|list|prompt|cancel,
+session/set_model and session/set_mode. Tools that change anything send session/request_permission first.
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import logging
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, "/python/custom_libs")
+from void_engine import (MODES, Engine, EngineError, Session, SqliteStore,  # noqa: E402
+                         Waiter, replay, system_text)
+from void_runtime import Runtime  # noqa: E402
+
+WHERE = ("You are talking directly with Andy in his desktop app. Each tool call shows him a card; actions with side "
+         "effects run only when he clicks Allow. Your final text is shown to him as your reply.")
+
+
+class Server:
+    def __init__(self, name: str, rules: Path) -> None:
+        self.out = sys.stdout
+        self.lock = threading.Lock()
+        self.store = SqliteStore()
+        self.runtime = Runtime()
+        self.engine = Engine(system_text(name, rules, WHERE), broker_uri=self.runtime.broker_uri)
+        self.engine.titles = True     # the model names each new chat after its first answer
+        self.models = self.runtime.models()
+        self.ready = threading.Event()      # llama-server and the broker are up with self.runtime.model
+        self.failure = ""                   # why they are not
+        self.name = name
+        threading.Thread(target=self.bring_up, args=(None,), daemon=True).start()
+        self.sessions: dict[str, Session] = {}
+        self.cancel: dict[str, threading.Event] = {}
+        self.waiting: dict[str, Waiter] = {}
+        self.ids = itertools.count(1)
+
+    # ---- the local model ----------------------------------------------------
+    def status(self, text: str) -> None:
+        """Progress while llama-server and the broker load: a notification the desk shows (not part of ACP)."""
+        logging.info("%s", text)
+        self.send({"method": "void/status", "params": {"text": text, "ready": self.ready.is_set(),
+                                                       "model": self.runtime.model}})
+
+    def bring_up(self, model: str | None) -> None:
+        self.ready.clear()
+        self.failure = ""
+        try:
+            if model and (self.runtime.llama or self.runtime.adopted):
+                self.runtime.switch(model, progress=self.status)
+            else:
+                self.runtime.start(model, progress=self.status)
+            self.ready.set()
+            self.status(f"Ready: {self.runtime.model}")
+            self.prefill()
+        except Exception as exc:   # noqa: BLE001 - reported to the desk and to the next prompt
+            logging.exception("local model failed to start")
+            self.failure = f"The local model did not start: {exc}"
+            self.status(self.failure)
+
+    def prefill(self) -> None:
+        """Read the system text and tool list into llama-server's prompt cache now, so the first message does not
+        pay for it (about 700 tokens: 2-3 minutes on a laptop CPU, 3 s once cached). A prompt sent meanwhile waits
+        for it in llama-server's queue and then starts from the warm cache."""
+        import time
+
+        import Pyro5.api
+        from void_engine import _declarations
+        started = time.monotonic()
+        self.status("Reading the instructions into the model's cache (first message only)…")
+        try:
+            with Pyro5.api.Proxy(self.runtime.broker_uri) as broker:
+                for _ in broker.tool_stream([{"role": "system", "content": self.engine.system_text},
+                                             {"role": "user", "content": "."}], _declarations(), 1):
+                    pass
+            self.status(f"Ready: {self.runtime.model} (cache warm in {time.monotonic() - started:.0f} s)")
+        except Exception:   # noqa: BLE001 - only an optimisation
+            logging.exception("prefill failed")
+
+    def wait_ready(self, s: Session, emit) -> None:
+        if not self.ready.is_set() and not self.failure:
+            emit({"sessionUpdate": "agent_thought_chunk",
+                  "content": {"type": "text", "text": f"Loading {s.model or self.runtime.model}…\n"}})
+        while not self.ready.wait(1):
+            if self.failure:
+                raise EngineError(self.failure)
+        if self.failure:
+            raise EngineError(self.failure)
+
+    def send(self, msg: dict[str, Any]) -> None:
+        with self.lock:
+            self.out.write(json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False) + "\n")
+            self.out.flush()
+
+    def update(self, sid: str, update: dict[str, Any]) -> None:
+        self.send({"method": "session/update", "params": {"sessionId": sid, "update": update}})
+
+    def info(self, s: Session) -> dict[str, Any]:
+        return {"sessionId": s.id,
+                "models": {"availableModels": self.models, "currentModelId": s.model},
+                "modes": {"availableModes": MODES, "currentModeId": s.mode}}
+
+    # ---- requests ---------------------------------------------------------
+    def handle(self, msg: dict[str, Any]) -> None:
+        if "method" not in msg:                      # a reply to our permission request
+            w = self.waiting.pop(str(msg.get("id")), None)
+            if w is not None:
+                outcome = ((msg.get("result") or {}).get("outcome") or {})
+                w.set(outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow")
+            return
+        method, params, rid = msg["method"], msg.get("params") or {}, msg.get("id")
+        try:
+            result = self.dispatch(method, params, rid)
+        except EngineError as exc:
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": -32000, "message": str(exc)}})
+            return
+        except Exception as exc:
+            logging.exception("%s failed", method)
+            if rid is not None:
+                self.send({"id": rid, "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"}})
+            return
+        if rid is not None and result is not None:
+            self.send({"id": rid, "result": result})
+
+    def session(self, sid: str) -> Session:
+        if sid not in self.sessions:
+            self.sessions[sid] = self.store.load(sid)
+        return self.sessions[sid]
+
+    def dispatch(self, method: str, p: dict[str, Any], rid: Any) -> dict[str, Any] | None:
+        if method == "initialize":
+            return {"protocolVersion": 1, "agentInfo": {"name": f"{self.name} (Void ACP)", "version": "1"},
+                    "agentCapabilities": {"loadSession": True, "promptCapabilities": {},
+                                          "sessionCapabilities": {"list": {}}}}
+        if method == "session/new":
+            s = self.store.new(p.get("cwd") or "/python", self.runtime.model)   # the loaded GGUF
+            self.sessions[s.id] = s
+            return self.info(s)
+        if method == "session/list":
+            return {"sessions": self.store.list()}
+        if method == "session/load":
+            s = self.session(p["sessionId"])
+            for u in replay(s):
+                self.update(s.id, u)
+            return self.info(s)
+        if method == "session/set_model":
+            if not any(m["modelId"] == p.get("modelId") for m in self.models):
+                raise EngineError("unknown model")
+            self.session(p["sessionId"]).model = p["modelId"]
+            if p["modelId"] != self.runtime.model or not (self.ready.is_set() or self.failure):
+                threading.Thread(target=self.bring_up, args=(p["modelId"],), daemon=True).start()
+            return {}
+        if method == "session/set_mode":
+            if not any(m["id"] == p.get("modeId") for m in MODES):
+                raise EngineError("unknown mode")
+            s = self.session(p["sessionId"])
+            s.mode = p["modeId"]
+            self.update(s.id, {"sessionUpdate": "current_mode_update", "currentModeId": s.mode})
+            return {}
+        if method == "session/delete":           # not in ACP; the desk app's Delete
+            self.store.delete(p.get("sessionId", ""))
+            self.sessions.pop(p.get("sessionId", ""), None)
+            return {}
+        if method == "session/cancel":
+            ev = self.cancel.get(p.get("sessionId", ""))
+            if ev:
+                ev.set()
+            for w in list(self.waiting.values()):
+                w.set(False)
+            return None
+        if method == "session/prompt":
+            s = self.session(p["sessionId"])
+            text = "\n".join(b.get("text", "") for b in p.get("prompt") or [] if b.get("type") == "text")
+            threading.Thread(target=self.prompt, args=(s, text, rid), daemon=True).start()
+            return None
+        raise EngineError(f"{method} is not supported")
+
+    def prompt(self, s: Session, text: str, rid: Any) -> None:
+        ev = self.cancel[s.id] = threading.Event()
+
+        def approve(tool_call: dict[str, Any], options: list[dict[str, str]]) -> bool:
+            if ev.is_set():
+                return False
+            pid = f"perm-{next(self.ids)}"
+            w = self.waiting[pid] = Waiter()
+            self.send({"id": pid, "method": "session/request_permission",
+                       "params": {"sessionId": s.id, "toolCall": {"sessionUpdate": "tool_call", **tool_call},
+                                  "options": options}})
+            w.event.wait()
+            return w.allowed and not ev.is_set()
+
+        try:
+            emit = lambda u: self.update(s.id, u)   # noqa: E731
+            self.wait_ready(s, emit)
+            s.model = self.runtime.model         # one llama-server, one model: the chat runs on what is loaded
+            result = self.engine.run_turn(s, text, emit, approve, ev.is_set)
+            self.store.save(s)      # before the reply, so the desk's refreshed list includes this chat
+            self.send({"id": rid, "result": {"stopReason": result["stopReason"], "usage": result["usage"]}})
+        except EngineError as exc:
+            self.send({"id": rid, "error": {"code": -32000, "message": str(exc)}})
+        except Exception as exc:
+            logging.exception("turn failed")
+            self.send({"id": rid, "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"}})
+        finally:
+            self.cancel.pop(s.id, None)
+            self.store.save(s)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--name", default="Void", help="the assistant's name (default Void)")
+    ap.add_argument("--rules", default="/python/gemma/GEMMA.md")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s void_acp %(message)s")
+    server = Server(args.name, Path(args.rules))
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        server.handle(msg)
+    server.runtime.stop()     # stdin closed: the desk is gone
+
+
+if __name__ == "__main__":
+    main()

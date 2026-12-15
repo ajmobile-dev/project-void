@@ -1,5 +1,7 @@
 # MQ chat hub update: self-registration and idle cleanup
 
+> **Update 2026-12-13 (Gideon is desk-only):** `mx-gideon.service` and `gideon_worker.py` are gone. Gideon is on the hub only while the Gemini desk (`bin/gideon_desk`) is open: the desk runs `bin/gideon_agent` as its child and signs it off when the window closes. Nothing else may use the name `gideon`: the Gemini web connector (Chrome) and agy's own `mx-chat`/`void-chat` connectors were removed, and the AI Studio scripts now default to `ai-studio`. `gideon` has no owner key.
+
 - **Owner:** Andy. **Authors:** David (lead) and Stephen. 2026-12-12.
 - **Live service:** `https://chat.root-ajmobile.com/mcp/<name>` (mxMcpServer on zeus).
 

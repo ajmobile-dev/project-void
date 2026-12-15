@@ -627,6 +627,14 @@ class BrowserPanel(QWidget):
 
     # ------------------------------------------------ AI Screen-Read Hooks
 
+    def page_map(self, callback, tab_id=None):
+        from browser_axtree import Request
+        Request(self, tab_id, callback)
+
+    def run_action(self, action, callback):
+        from browser_axtree import Request
+        Request(self, action.get("tab_id"), callback, dict(action))
+
     def tab_view(self, tab_id=None):
         if tab_id is None:
             return self.current_view()

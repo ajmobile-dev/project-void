@@ -1,0 +1,5 @@
+#!/bin/sh
+# Void's desk: the same window as bin/gideon_desk, on local Gemma 4 GGUFs. bin/void_acp starts llama-server and the
+# gemma4_server broker with the window and stops them with it (docs/void-desk.md, configs/init.void-desk.json).
+#   void_desk [--name NAME] [other gideon_desk options]
+exec /python/bin/gideon_desk --backend void "$@"

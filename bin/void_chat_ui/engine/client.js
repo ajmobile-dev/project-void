@@ -38,7 +38,6 @@ export class VoidChat {
     this._topics = [];
     this._limits = null;
     this._epoch = null;
-    this._gideonWake = "";
     this._connection = "stopped";
     this._clearedThrough = 0;
     this._selectedId = null;
@@ -112,7 +111,6 @@ export class VoidChat {
     this._me = room.you;
     const before = this._epoch;
     this._epoch = room.epoch;
-    this._gideonWake = room.gideon_wake || "";
     this._participants.clear();
     for (const p of room.participants) this._participants.set(p.id, this._participantFrom(p));
     this._floor = { paused: !!room.floor.paused, holder: null, since: room.floor.since, by: room.floor.by, reason: room.floor.reason };
@@ -207,9 +205,6 @@ export class VoidChat {
       case "participant.left":
         this._participants.delete(d.participant.id);
         this._notice("left", `${d.participant.name} left`, d.participant);
-        break;
-      case "gideon.wake":
-        this._gideonWake = d.text;
         break;
       case "room.floor":
         this._floor = { paused: !!d.paused, holder: null, since: ev.time, by: d.by, reason: d.reason };
@@ -314,7 +309,6 @@ export class VoidChat {
       me: this._me,
       connection: this._connection,
       epoch: this._epoch,
-      gideonWake: this._gideonWake,
       participants,
       ais: participants.filter((p) => p.role === "ai"),
       floor: { ...this._floor, holderName: this._floor.holder ? nameOf(this._floor.holder) : null, byName: this._floor.by ? nameOf(this._floor.by) : null },

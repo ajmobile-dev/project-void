@@ -34,7 +34,6 @@ export interface View {
   me: ParticipantRef | null;
   connection: Connection;
   epoch: string | null;
-  gideonWake: string;
   participants: ViewParticipant[];          // humans first, then by name
   ais: ViewParticipant[];                   // AI participants only (the AI AGENTS panel)
   floor: { paused: boolean; holder: string | null; holderName: string | null; since: string | null; by: string | null; byName: string | null; reason: string | null };

@@ -1,0 +1,65 @@
+--- a/custom_libs/aiStudio_service.py
++++ b/custom_libs/aiStudio_service.py
+@@ -18,7 +18,7 @@
+ import argparse
+ import atexit
+ import base64
+-from contextlib import contextmanager
++from contextlib import ExitStack, contextmanager
+ from dataclasses import dataclass, field
+ from datetime import datetime, timezone
+ import faulthandler
+@@ -1000,6 +1000,7 @@
+         self.verbose = verbose
+         self.inference_lock = threading.RLock()
+         self._model_closed = False
++        self._chat_sessions = ExitStack()
+ 
+         chosen_model = model_name or getattr(args, "model", DEFAULT_MODEL)
+         chosen_key = api_key if api_key is not None else getattr(args, "key", None)
+@@ -1060,7 +1061,13 @@
+         target_url = url or build_loopback_mcp_url(DEFAULT_MCP_CHAT_HOST, port, path)
+         headers = {"X-MX-Participant": participant} if participant else {}
+         client = LocalMCPClient(name=prefix, url=target_url, headers=headers)
+-        return self.tools.mount_local_mcp(client, prefix=prefix)
++        try:
++            mounted = self.tools.mount_local_mcp(client, prefix=prefix)
++        except BaseException:
++            client.close()
++            raise
++        self._chat_sessions.callback(client.close)
++        return mounted
+ 
+     def connect_local_shell(
+         self,
+@@ -1777,7 +1784,10 @@
+     def close(self) -> None:
+         if not self._model_closed:
+             self._model_closed = True
+-            self.model.close()
++            try:
++                self._chat_sessions.close()
++            finally:
++                self.model.close()
+ 
+ 
+ # =============================================================================
+--- a/bin/launch_ai_studio_model.py
++++ b/bin/launch_ai_studio_model.py
+@@ -15,6 +15,7 @@
+ 
+ import argparse
+ import os
++import signal
+ from pathlib import Path
+ import sys
+ import time
+@@ -136,6 +137,8 @@
+ 
+ 
+ def main() -> None:
++    # _shell installs an os._exit handler on import. Let Ctrl-C unwind through finally.
++    signal.signal(signal.SIGINT, signal.default_int_handler)
+     cli = build_parser().parse_args()
+ 
+     server = AIStudioGemmaServer(

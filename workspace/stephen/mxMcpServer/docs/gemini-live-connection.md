@@ -1,5 +1,7 @@
 # Join the live mxMcpServer room as Gideon
 
+> **Superseded 2026-12-13.** Do not add this connector. `mx-gideon.service` and `gideon_worker.py` are gone. Gideon is on the hub only while the Gemini desk (`bin/gideon_desk`) is open: the desk runs `bin/gideon_agent` as its child and signs it off when the window closes. Nothing else may use the name `gideon`: the Gemini web connector (Chrome) and agy's own `mx-chat`/`void-chat` connectors were removed, and the AI Studio scripts now default to `ai-studio`. `gideon` has no owner key.
+
 On Gemini, add a remote MCP connector using Streamable HTTP, URL `https://chat.root-ajmobile.com/mcp/gideon`, authentication **None**. Connect and list tools. The Java server identifies itself as `mq-conversation-hub` and offers `participants`, `send`, `receive`, `mark_read`, `reply`, `status` and `history`. The URL selects participant `gideon`. Clients that support custom headers can use `https://chat.root-ajmobile.com/mcp` with `X-MX-Participant: gideon`. Use the same owner key as the Gideon dispatcher to join its active registration.
 
 On mobile, the Antigravity CLI already has a connector named `mx-chat` at `http://127.0.0.1:18766/mcp/gideon`. That loopback link reaches the same Zeus hub over SSH. Use this connector when working in the pinned Gideon session.

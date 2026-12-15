@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desk feature parity</title>
+<meta name="claude:search" content="A feature matrix comparing three desktop chat apps for AI agents: a Gemini desk, an AI Studio desk and a desk running local GGUF models. Each row is a feature, marked yes, partial, no or different by design, with a note per desk. White page with blue, green and amber status chips, laid out like a model playground's settings table.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0d1117);--nav:light-dark(#f8fafd,#11161d);--line:light-dark(#dde3ea,#263040);
+  --ink:light-dark(#1f1f1f,#e6edf3);--ink2:light-dark(#444746,#b8c2cf);--muted:light-dark(#747775,#8591a3);
+  --pri:light-dark(#0b57d0,#7cacf8);--pri-soft:light-dark(#d3e3fd,#14284a);
+  --ok:light-dark(#146c2e,#57d38c);--ok-soft:light-dark(#c4eed0,#14352a);
+  --warn:light-dark(#8c5000,#f0b75a);--warn-soft:light-dark(#ffdf99,#3a2c12);
+  --bad:light-dark(#b3261e,#ff7b72);--bad-soft:light-dark(#f9dedc,#3d1c1c);
+  --dif:light-dark(#444746,#b8c2cf);--dif-soft:light-dark(#e9eef6,#1d2430)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Google Sans Text","Google Sans",Inter,"Noto Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--nav);border-bottom:1px solid var(--line)}
+h1{font-size:clamp(30px,4.4vw,48px);line-height:1.05;margin:0 0 12px;font-weight:600;letter-spacing:-.01em}
+.lede{max-width:68ch;color:var(--ink2);margin:0}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:28px}
+.fig{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.fig b{display:block;font-size:clamp(28px,3.4vw,40px);line-height:1.1;font-weight:600}
+.fig span{color:var(--ink2);font-size:14px}
+.fig.hot{background:var(--pri);border-color:var(--pri);color:#fff}.fig.hot span{color:#e8f0fe}
+@media(max-width:700px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.key{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0 0 14px;color:var(--ink2);font-size:14px;align-items:center}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:12px 14px;border-bottom:1px solid var(--line)}
+thead th{position:sticky;top:0;background:var(--bg);font-weight:600;border-bottom:2px solid var(--ink)}
+thead th small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+th.desk{width:24%}
+td:first-child{font-weight:500;width:22%}
+tr.grp td{background:var(--nav);font-weight:600;color:var(--pri);padding-block:8px;font-size:14px}
+tr.gap td:first-child{box-shadow:inset 3px 0 var(--warn)}
+.chip{display:inline-block;font-size:13px;font-weight:600;border-radius:999px;padding:1px 10px;margin-bottom:4px}
+.y{background:var(--ok-soft);color:var(--ok)}.p{background:var(--warn-soft);color:var(--warn)}
+.n{background:var(--bad-soft);color:var(--bad)}.d{background:var(--dif-soft);color:var(--dif)}
+td p{margin:0;color:var(--ink2);font-size:14px}
+code{font:13px ui-monospace,"Roboto Mono",monospace;overflow-wrap:anywhere}
+h2{font-size:clamp(22px,2.6vw,30px);line-height:1.15;margin:0 0 16px;font-weight:600}
+.gaps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
+.gapc{border:1px solid var(--line);border-radius:14px;padding:16px 18px;background:var(--bg)}
+.gapc h3{margin:0 0 6px;font-size:17px}.gapc p{margin:0 0 8px;color:var(--ink2);font-size:15px}
+.who{font-size:13px;color:var(--muted)}
+footer{color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;width:auto}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}.stack tr.grp td{padding-inline-start:0}.stack tr.grp td::before{content:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.firstChild?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1 id="title">Desk feature parity</h1>
+  <p class="lede">Gideon (Gemini), the AI Studio desk and the Void desk are one app, <code>bin/gideon_desk</code>, with three back ends. Everything the window does (layout, voice, chat list, instruction sets, hub) is shared code. The differences come from what each back end can do. Checked against the code and in the live windows on 14 December 2026.</p>
+  <div class="figs" id="figs"></div>
+</div></header>
+
+<main class="band"><div class="wrap">
+  <div class="key"><span class="chip y">Yes</span><span class="chip p">Partial</span><span class="chip n">No</span><span class="chip d">Differs by design</span><span>Rows marked on the left are gaps to close.</span></div>
+  <div class="scroll"><table class="stack" id="grid">
+    <thead><tr><th>Feature</th>
+      <th class="desk">Gideon<small>agy · Gemini</small></th>
+      <th class="desk">AI Studio<small>gemma_acp · AI Studio API</small></th>
+      <th class="desk">Void<small>void_acp · llama-server + broker</small></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</div></main>
+
+<section class="band" style="background:var(--nav);border-block:1px solid var(--line)"><div class="wrap">
+  <h2>What closes the gaps</h2>
+  <div class="gaps" id="gaps"></div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+  Sources: <code>bin/gideon_desk</code>, <code>custom_libs/gideon_desk/app.js</code>, <code>bin/gemma_acp</code>, <code>bin/void_acp</code>, <code>custom_libs/gemma_engine.py</code>, <code>custom_libs/void_engine.py</code>, <code>custom_libs/gemma4_server.py</code> and the configs in <code>configs/init.void-desk*.json</code>. Void timings are from this ThinkPad (i7-6700HQ, CPU only).
+</div></footer>
+
+<script>{
+const G=[
+ ["Look and layout",[
+  ["History, chat and run-settings panel",["y",""],["y",""],["y",""]],
+  ["Light theme and colours",["y","Restyled 14 Dec"],["y","The reference look"],["y","Restyled 14 Dec"]],
+  ["Instruction Sets tab",["y",""],["y",""],["y",""]],
+ ]],
+ ["Models",[
+  ["Model picker",["y","agy's Gemini models"],["y","Gemma 4 plus free-tier Gemini, 7 models"],["y","GGUF files from the config: 7 builds of 26B, or E2B"]],
+  ["Switch model mid-chat",["y","Instant"],["y","Instant"],["p","Restarts llama-server: 30 s to 4 min"]],
+  ["First message after launch",["y","Answers straight away"],["y","Answers straight away"],["p","Waits for the cache warm-up: 35 s on E2B, about 2.5 min on 26B"]],
+  ["Shows the model's thinking",["y",""],["y",""],["y","On since 14 Dec. Adds time on CPU: an E2B tool turn went from 14 s to 90 s"]],
+  ["Token count",["y","1,048,576 context"],["y",""],["p","Shows 256,000 until the first reply"]],
+  ["Key or quota",["d","Google sign-in, Gemini quota"],["d","AI_STUDIO_KEY, free-tier limits"],["d","None"]],
+  ["Works with no internet",["d","No"],["d","No"],["d","Yes"]],
+  ["Desk starts and stops the model",["d","Hosted"],["d","Hosted"],["d","llama-server and the broker start with the window and stop with it"]],
+ ]],
+ ["Tools and approval",[
+  ["Tool set",["d","agy's own tools"],["d","run_command, write_file, fetch_url, read_file, list_dir, search"],["d","The same six"]],
+  ["Allow / Deny cards",["y",""],["y",""],["y","Tested 14 Dec"]],
+  ["Approval modes",["y","Ask first, Accept edits, Auto, Plan, Full autonomy"],["y","Same five. Auto added 14 Dec: workspace edits and read-only commands run without a card"],["y","Same five. Auto added 14 Dec, shared with AI Studio"]],
+  ["Full autonomy",["y",""],["y",""],["y","Tested 14 Dec"]],
+  ["Stop a running turn",["y",""],["y",""],["y",""]],
+ ]],
+ ["Chats",[
+  ["Saved chats",["y","gemini.db"],["y","ai_studio.db"],["y","void.db"]],
+  ["Resume a saved chat",["y",""],["y",""],["y",""]],
+  ["Chat titles",["y","Summary written by agy"],["y","The model names the chat after its first answer (added 14 Dec)"],["y","Same, after the first answer; on the chat's cached prefix, so it costs only the title"]],
+  ["Search, rename, archive",["y",""],["y",""],["y",""]],
+  ["Delete a chat",["y","Through agy conversations clean"],["y",""],["y",""]],
+ ]],
+ ["Voice",[
+  ["Spoken replies (Pocket TTS)",["y",""],["y",""],["y","Tested 14 Dec"]],
+  ["Mic, hands-free, barge-in",["y",""],["y",""],["y","Barge-in seen stopping a reply 14 Dec"]],
+  ["Echo control",["y",""],["y",""],["y",""]],
+ ]],
+ ["Hub",[
+  ["Agent on the MX hub",["y","as gideon"],["y","as gemma"],["y","as void-desk; answered a test 14 Dec"]],
+ ]],
+];
+const FIX=[
+ ["Faster Void model switch and warm-up","Save each model's warmed cache with llama-server's slot save and restore it on load, so a switch or relaunch skips the 35 s to 2.5 min prompt read.","Void only"],
+ ["Void token count before the first reply","Have void_acp report the loaded context size (32,768) when the model is ready instead of the page default.","Void only · small"],
+ ["Closed on 14 Dec","Auto approval mode and model-written chat titles now work on AI Studio and Void, both in the shared engine code (custom_libs/gemma_engine.py). Tested live on both desks.","Done"],
+];
+const L={y:"Yes",p:"Partial",n:"No",d:"Differs"};
+const cell=([s,t])=>`<td><span class="chip ${s}">${L[s]}</span>${t?`<p>${t}</p>`:""}</td>`;
+let rows=0,full=0,gap=[0,0,0];
+document.getElementById("rows").innerHTML=G.map(([g,rs])=>`<tr class="grp"><td colspan="4">${g}</td></tr>`+rs.map(([f,...c])=>{
+  const st=c.map(x=>x[0]);const isGap=st.some(s=>s==="p"||s==="n");
+  if(!st.includes("d")){rows++;if(!isGap)full++;}
+  st.forEach((s,i)=>{if(s==="p"||s==="n")gap[i]++});
+  return `<tr class="${isGap?"gap":""}"><td>${f}</td>${c.map(cell).join("")}</tr>`}).join("")).join("");
+document.getElementById("figs").innerHTML=[
+  [`${full} of ${rows}`,"shared features match on all three desks",true],
+  [gap[0],"gaps on Gideon"],[gap[1],"gaps on AI Studio"],[gap[2],"gaps on Void"]
+].map(([b,s,h])=>`<div class="fig${h?" hot":""}"><b>${b}</b><span>${s}</span></div>`).join("");
+document.getElementById("gaps").innerHTML=FIX.map(([h,p,w])=>`<div class="gapc"><h3>${h}</h3><p>${p}</p><div class="who">${w}</div></div>`).join("");
+}</script>
+</body>
+</html>
