@@ -1,0 +1,461 @@
+#!/python/.venv/bin/python
+"""v8 dashboard: the Gideon desk's chat with v7_dashboard's Filesystem, Browser, MCP Chat and Settings tabs.
+
+One window. Left: the desk's chat page (saved chats, tool cards, approval modes, voice) on an ACP back end:
+agy (Gemini through agy), gemma (AI Studio Gemma) or void (local GGUFs). Right, while one of the page's dash tabs is
+open: v7's Filesystem, Browser or MCP Chat panel, or the Settings panel.
+
+  - Filesystem: staged files and folders go to the model with the next message (hidden in the chat).
+  - Browser: while the tab is open the model sees the current page and may propose one browser action per reply
+    (v7's protocol); the chat shows a card to approve it (Full autonomy runs it without asking).
+  - MCP Chat: the hub. "@name text" in the chat box goes to that hub member instead of the model.
+
+Built from copies (custom_libs/v8_dashboard); bin/v7_dashboard and bin/gideon_desk are not changed.
+Design, what was ported and what was left out: docs/v8-dashboard.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import signal
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, "/python/custom_libs")
+
+# Chromium draws in software: the Quadro M600M loses the Vulkan device under Chromium's GPU process (desk notes).
+# CDP for the Browser tab's page maps (browser_axtree) on its own loopback port, so v7 (9222) can run alongside.
+CDP_PORT = int(os.environ.get("V8_CDP_PORT", "9229"))
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+os.environ.setdefault("QTWEBENGINE_REMOTE_DEBUGGING", f"127.0.0.1:{CDP_PORT}")
+
+from PySide6.QtCore import Qt, QTimer, QUrl, Slot  # noqa: E402
+from PySide6.QtGui import QColor, QIcon  # noqa: E402
+from PySide6.QtWebChannel import QWebChannel  # noqa: E402
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission, QWebEngineSettings  # noqa: E402
+from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QLabel, QMainWindow,  # noqa: E402
+                               QRadioButton, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+
+from v8_dashboard import desk  # noqa: E402
+
+log = logging.getLogger("v8_dashboard")
+
+BRANDING = {
+    "agy": {"tag": "Gemini", "tools": False,
+            "sub": "Gemini with tools on this machine. Commands and file changes wait for your OK."},
+    "gemma": {"tag": "Studio", "tools": True,
+              "sub": "Free-tier Gemma and Gemini models with tools on this machine. Commands, file writes and "
+                     "fetches wait for your OK."},
+    "void": {"tag": "Local", "tools": True,
+             "sub": "Gemma 4 GGUF models on this machine through llama-server and the Void broker. No key, no "
+                    "quota. Commands, file writes and fetches wait for your OK."},
+}
+PANELS = ("files", "browser", "hub", "settings")
+HUB_NAME = re.compile(r"@([A-Za-z0-9][\w.-]*)\s+(\S[\s\S]*)")
+
+
+# ---- the chat page ----------------------------------------------------------------------------------------------
+class DeskPage(QWebEnginePage):
+    """The desk page's rules from main.qml: only the microphone, only for our page; the page never navigates."""
+
+    def __init__(self, page_url: QUrl, parent=None) -> None:
+        super().__init__(parent)
+        self.page_url = page_url
+        self.permissionRequested.connect(self._permission)
+
+    def _permission(self, permission: QWebEnginePermission) -> None:
+        if (permission.permissionType() == QWebEnginePermission.PermissionType.MediaAudioCapture
+                and permission.origin().scheme() == "file"):
+            permission.grant()
+        else:
+            permission.deny()
+
+    def acceptNavigationRequest(self, url: QUrl, nav_type, is_main_frame: bool) -> bool:  # noqa: N802
+        return url.toString().split("#")[0] == self.page_url.toString() or not is_main_frame
+
+    def createWindow(self, _type):  # noqa: N802  (links go through bridge.open_link)
+        return None
+
+
+class DeskView(QWebEngineView):
+    """Takes file drops for the Instruction Sets tab (the QML DropArea), as paths, while the page asks for them."""
+
+    def __init__(self, bridge: desk.Bridge, parent=None) -> None:
+        super().__init__(parent)
+        self.bridge = bridge
+        self.drops = False
+        bridge.dropTarget.connect(self._set_drops)
+        self.setAcceptDrops(True)
+
+    def _set_drops(self, on: bool) -> None:
+        self.drops = bool(on)
+
+    def dragEnterEvent(self, e):  # noqa: N802
+        if self.drops and e.mimeData().hasUrls():
+            e.acceptProposedAction()
+            self.page().runJavaScript("window.setDragActive && setDragActive(true)")
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):  # noqa: N802
+        if self.drops and e.mimeData().hasUrls():
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):  # noqa: N802
+        self.page().runJavaScript("window.setDragActive && setDragActive(false)")
+
+    def dropEvent(self, e):  # noqa: N802
+        self.page().runJavaScript("window.setDragActive && setDragActive(false)")
+        if self.drops and e.mimeData().hasUrls():
+            self.bridge.add_instruction_urls([u.toString() for u in e.mimeData().urls() if u.isLocalFile()])
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+
+class V8Bridge(desk.Bridge):
+    """The desk's bridge with v8's start-up events (back end texts, theme)."""
+
+    def __init__(self, command, branding: dict, settings: dict) -> None:
+        super().__init__(command)
+        self.branding = branding
+        self.settings = settings
+
+    @Slot()
+    def ready(self) -> None:
+        self.emit("branding", **self.branding)
+        self.emit("theme", dark=self.settings.get("theme") == "dark")
+        super().ready()
+
+
+# ---- Settings ---------------------------------------------------------------------------------------------------
+def _settings_file() -> Path:
+    return desk.STATE / "settings.json"
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(_settings_file().read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data: dict) -> None:
+    f = _settings_file()
+    f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    tmp.replace(f)
+
+
+class SettingsPanel(QFrame):
+    """v8's Settings tab: theme and window opacity (v7's panel colour picker is not ported), and where v8 keeps
+    its data."""
+
+    def __init__(self, win: "DashWindow") -> None:
+        super().__init__(win)
+        self.win = win
+        self.setObjectName("V8Settings")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(10)
+        title = QLabel("<b>Settings</b>")
+        title.setStyleSheet("font-size: 16px;")
+        lay.addWidget(title)
+        lay.addWidget(QLabel("Theme"))
+        self.group = QButtonGroup(self)
+        for i, (key, label) in enumerate((("light", "Light"), ("dark", "Dark"))):
+            b = QRadioButton(label)
+            b.setChecked(win.settings.get("theme", "light") == key)
+            self.group.addButton(b, i)
+            lay.addWidget(b)
+        self.group.idClicked.connect(lambda i: win.set_theme("dark" if i == 1 else "light"))
+        lay.addSpacing(8)
+        lay.addWidget(QLabel("Window opacity"))
+        self.opacity = QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(50, 100)
+        self.opacity.setValue(int(win.settings.get("opacity", 100)))
+        self.opacity.valueChanged.connect(win.set_opacity)
+        lay.addWidget(self.opacity)
+        lay.addSpacing(8)
+        info = QLabel(
+            f"<b>Back end:</b> {desk.BACKEND} ({desk.AGENT})<br>"
+            f"<b>Chats:</b> {desk.DB_DIR / f'v8_{desk.BACKEND}.db'}<br>"
+            f"<b>Settings:</b> {desk.STATE}<br>"
+            f"<b>Browser profile:</b> {win.browser_storage}<br>"
+            f"<b>Browser CDP:</b> 127.0.0.1:{CDP_PORT} (loopback only)<br><br>"
+            "Approvals, Full autonomy, the model and the voice are in the chat's Run settings.")
+        info.setWordWrap(True)
+        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(info)
+        lay.addStretch(1)
+
+    def set_dark_theme(self, dark: bool) -> None:
+        self.setStyleSheet("#V8Settings { background: %s; } #V8Settings QLabel, #V8Settings QRadioButton { color: %s; }"
+                           % (("#1d2024", "#e3e5e8") if dark else ("#f8fafd", "#1f1f1f")))
+
+
+# ---- the window -------------------------------------------------------------------------------------------------
+class DashWindow(QMainWindow):
+    def __init__(self, bridge: V8Bridge, args, settings: dict, browser_storage: Path) -> None:
+        super().__init__()
+        self.bridge = bridge
+        self.settings = settings
+        self.browser_storage = browser_storage
+        self.setWindowTitle(f"v8 dashboard · {desk.AGENT}")
+        self.resize(1680, 980)
+
+        self.split = QSplitter(Qt.Orientation.Horizontal, self)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(4)
+        self.setCentralWidget(self.split)
+
+        # Left: the desk page, wired exactly as in the desk (QWebChannel object "bridge")
+        page_url = QUrl.fromLocalFile(str(desk.ASSETS / "index.html"))
+        self.web = DeskView(bridge, self.split)
+        self.page = DeskPage(page_url, self.web)
+        self.page.setBackgroundColor(QColor("#ffffff"))
+        s = self.page.settings()
+        s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+        s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
+        s.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+        s.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)   # spoken replies
+        self.channel = QWebChannel(self.page)
+        self.channel.registerObject("bridge", bridge)
+        self.page.setWebChannel(self.channel)
+        self.web.setPage(self.page)
+        self.web.setMinimumWidth(640)
+        bridge.pickFiles.connect(self._pick_instruction_files)
+        bridge.panelRequested.connect(self.open_panel)
+
+        # Right: v7's panels, one at a time
+        self.dock = QStackedWidget(self.split)
+        self.dock.setMinimumWidth(420)
+        self.dock.hide()
+        self.panel = ""
+        self.panels: dict[str, QWidget] = {}
+
+        from v8_dashboard.files_panel import FilesystemPanel
+        from v8_dashboard.share import FileShare
+        self.share = FileShare()
+        files = FilesystemPanel(self.dock)
+        files.drop_tree.pathsAdded.connect(self.share.add)
+        files.drop_tree.pathsRemoved.connect(self.share.remove)
+        self.panels["files"] = files
+
+        import browser_axtree
+        import browser_panel
+        browser_axtree.PORT = CDP_PORT                   # page maps over v8's own CDP port
+        browser_panel.PROFILE_STORAGE_DIR = browser_storage
+        browser = browser_panel.BrowserPanel(self.dock)
+        self.panels["browser"] = browser
+        from v8_dashboard.browser_actions import BrowserActions
+        self.actions = BrowserActions(bridge, browser, lambda: self.panel == "browser", self)
+
+        from mcp_chat_panel import McpChatPanel
+        hub = McpChatPanel(self.dock, args.user or "")
+        hub.mentionRequested.connect(lambda name: bridge.emit("prefill", text=f"@{name} "))
+        hub.dashboardRequested.connect(lambda: self.open_panel(""))
+        self.panels["hub"] = hub
+        self.hub_problem = "the hub roster has not loaded yet"
+        hub.manager.rosterChanged.connect(self._roster)
+        self.panels["settings"] = SettingsPanel(self)
+        for name in PANELS:
+            self.dock.addWidget(self.panels[name])
+
+        bridge.context_hook = self._context
+        bridge.route_hook = self._route
+        self._sized = False
+        self.set_theme(settings.get("theme", "light"), save=False)
+        self.set_opacity(int(settings.get("opacity", 100)), save=False)
+        QTimer.singleShot(1500, hub.manager.refresh)    # the hub roster, for @name in the chat box
+        self.web.setUrl(page_url)
+
+    # ---- panels ----
+    @Slot(str)
+    def open_panel(self, name: str) -> None:
+        name = name if name in PANELS else ""
+        if self.panel == "hub" and name != "hub":
+            self.panels["hub"].manager.set_visible(False)
+        self.panel = name
+        if not name:
+            self.dock.hide()
+        else:
+            self.dock.setCurrentWidget(self.panels[name])
+            self.dock.show()
+            if not self._sized:
+                w = self.split.width()
+                self.split.setSizes([int(w * 0.56), w - int(w * 0.56)])
+                self._sized = True
+            if name == "hub":
+                self.panels["hub"].manager.set_visible(True)
+        self.bridge.emit("panel", name=name)
+
+    def _pick_instruction_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add Instruction File(s)", "/python",
+            "Instruction Files (*.md *.txt *.json *.yaml *.yml *.prompt);;All Files (*)")
+        if paths:
+            self.bridge.add_instruction_urls([QUrl.fromLocalFile(p).toString() for p in paths])
+
+    # ---- settings ----
+    def set_theme(self, theme: str, save: bool = True) -> None:
+        dark = theme == "dark"
+        self.settings["theme"] = "dark" if dark else "light"
+        for p in self.panels.values():
+            if hasattr(p, "set_dark_theme"):
+                p.set_dark_theme(dark)
+        self.page.setBackgroundColor(QColor("#17191c" if dark else "#ffffff"))
+        self.bridge.emit("theme", dark=dark)
+        if save:
+            save_settings(self.settings)
+
+    def set_opacity(self, value: int, save: bool = True) -> None:
+        value = max(50, min(100, int(value)))
+        self.settings["opacity"] = value
+        self.setWindowOpacity(value / 100)
+        if save:
+            save_settings(self.settings)
+
+    # ---- what goes with a message ----
+    def _context(self, sid: str, _text: str) -> str:
+        return "\n\n".join(filter(None, [self.share.context(sid), self.actions.context(user_turn=True)]))
+
+    def _roster(self, members: list, reason: str) -> None:
+        self.hub_problem = reason if not members else ""
+        print(f"[hub] roster: {len(members)} name(s){'; ' + reason if reason else ''}", flush=True)
+
+    def _route(self, text: str) -> bool:
+        """@name text: to that hub member, when the name is on the hub; anything else goes to the model.
+        While the roster cannot be read, @name messages are held back with the reason (not sent to the model)."""
+        m = HUB_NAME.fullmatch(text.strip())
+        manager = self.panels["hub"].manager
+        if not m:
+            return False
+        if not manager.members and self.hub_problem:
+            self.bridge.emit("hub_sent", ok=False, name=m.group(1), error=f"{self.hub_problem}. Nothing was sent.")
+            manager.refresh()
+            return True
+        if m.group(1).casefold() not in [n.casefold() for n in manager.members]:
+            return False
+        recipient, body = m.group(1).casefold(), m.group(2).strip()
+        url, sender = manager.url, manager.sender
+        import secrets
+        key = secrets.token_hex(16)
+
+        def deliver() -> None:
+            try:
+                from local_mcp_client import shared_call      # one session: the dashboard keeps its name
+                answer = shared_call("dashboard", url, {"X-MX-Participant": sender}, "send",
+                                     {"recipient": recipient, "payload": body, "idempotency_key": key})
+                receipt = json.loads(answer)
+                if not isinstance(receipt, dict) or not receipt.get("message_id"):
+                    raise ValueError(answer)
+            except Exception as exc:  # noqa: BLE001
+                self.bridge.emit("hub_sent", ok=False, name=recipient, error=str(exc)[:200])
+                print(f"[hub] @{recipient} failed: {str(exc)[:200]}", flush=True)
+            else:
+                self.bridge.emit("hub_sent", ok=True, name=recipient)
+                print(f"[hub] @{recipient} queued", flush=True)
+
+        threading.Thread(target=deliver, name="hub-send", daemon=True).start()
+        return True
+
+    def shutdown(self) -> None:
+        try:
+            self.panels["browser"].cleanup()
+        except Exception:  # noqa: BLE001
+            log.exception("browser cleanup failed")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--backend", choices=sorted(desk.BACKENDS), default="agy",
+                    help="agy = Gemini through agy (default); gemma = AI Studio Gemma; void = local GGUFs")
+    ap.add_argument("--name", help="the assistant's name in the window (and, for gemma/void, in its instructions)")
+    ap.add_argument("--user", help="greet this person by name on the start screen (no greeting without it)")
+    ap.add_argument("--no-hub", action="store_true",
+                    help="do not run the back end's hub agent alongside the window (the MCP Chat tab still works)")
+    ap.add_argument("--persona", metavar="FILE", action="append", default=[],
+                    help="a persona or instruction file to put on the Instruction Sets tab (enabled); repeatable")
+    ap.add_argument("--share-v7-browser", action="store_true",
+                    help="use v7's browser profile (/python/void-chrome-cache: its sign-ins) instead of v8's own")
+    ap.add_argument("--ai-studio-key", metavar="KEY",
+                    help="gemma only: the AI Studio API key to use instead of $AI_STUDIO_KEY (passed in the "
+                         "environment, never on a command line)")
+    ap.add_argument("--prompt", help="type and send this once the chat is open (for testing)")
+    ap.add_argument("--share", metavar="PATH", action="append", default=[],
+                    help="stage this file or folder on the Filesystem tab at start (it goes with the next message)")
+    ap.add_argument("--panel", choices=PANELS, help="open this dash tab at start")
+    ap.add_argument("--screenshot", help="save a PNG of the window after a few seconds, then quit")
+    ap.add_argument("--screenshot-delay", type=float, default=8.0)
+    args = ap.parse_args()
+
+    spec = desk.configure(args.backend, args.name or "", args.user or "")
+    if args.ai_studio_key:
+        if args.backend != "gemma":
+            ap.error("--ai-studio-key is for --backend gemma")
+        os.environ["AI_STUDIO_KEY"] = args.ai_studio_key.strip()
+    command = spec["command"] + ["--name", desk.AGENT] if spec["command"] else None
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("v8 dashboard")
+    icon = desk.ASSETS / "icon.svg"
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
+
+    settings = load_settings()
+    children = desk.Children()
+    if not args.no_hub and not args.screenshot and Path(spec["hub"]["command"][1]).exists():
+        children.start_hub(spec["hub"], args.backend)
+    bridge = V8Bridge(command, BRANDING[args.backend], settings)
+    bridge.autoprompt = args.prompt or ""
+    personas = [Path(p).expanduser().resolve() for p in args.persona]
+    missing = [str(p) for p in personas if not p.is_file()]
+    if missing:
+        ap.error(f"--persona: no such file: {', '.join(missing)}")
+    if personas:
+        bridge.add_instruction_urls([QUrl.fromLocalFile(str(p)).toString() for p in personas])
+        for p in personas:                       # a file already on the tab but switched off is switched on
+            bridge.set_instruction_enabled(str(p), True)
+
+    storage = Path("/python/void-chrome-cache") if args.share_v7_browser else desk.STATE / "browser"
+    win = DashWindow(bridge, args, settings, storage)
+    win.show()
+    for p in args.share:
+        win.panels["files"].drop_tree.add_path(str(Path(p).expanduser().resolve()))
+    if args.panel:
+        QTimer.singleShot(1200, lambda: win.open_panel(args.panel))
+
+    if args.screenshot:
+        def shoot() -> None:
+            win.grab().save(args.screenshot)
+            log.info("saved %s", args.screenshot)
+            app.quit()
+        QTimer.singleShot(int(args.screenshot_delay * 1000), shoot)
+
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    tick = QTimer()          # lets Python see signals while Qt runs
+    tick.start(300)
+    tick.timeout.connect(lambda: None)
+    app.aboutToQuit.connect(bridge.shutdown)
+    app.aboutToQuit.connect(win.shutdown)
+    code = app.exec()
+    bridge.shutdown()
+    children.close()
+    logging.shutdown()
+    os._exit(code)           # no thread (speech, embeddings, readers) keeps the program alive
+
+
+if __name__ == "__main__":
+    sys.exit(main())
