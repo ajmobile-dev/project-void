@@ -1,0 +1,11 @@
+#!/bin/bash
+# Latest dashboard for testing: v7 without the head (v7_dashboard_02), software rendering for the web views,
+# broker on zeus, Andy's persona, test client id, browser actions without approval. No parameters.
+export QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --ignore-gpu-blocklist --no-sandbox"
+exec /python/bin/v7_dashboard_02 \
+    --pyro_host PYRO:void@zeus:3180 \
+    --instructions /python/configs/personas/core-persona-1.json \
+    --user andy \
+    --client_id mobile-v7-test \
+    --browser_auto \
+    --verbose

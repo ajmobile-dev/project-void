@@ -1,0 +1,13 @@
+#!/python/.venv/bin/python
+"""v7 dashboard without the Vulkan head: runs bin/v7_dashboard with --no_head.
+
+Everything else (chat, Browser tab, MCP Chat, settings, voice) is v7's own code, so fixes land in one place.
+Column 3 stays empty: no GLB load, no face rig, no Vulkan renderer, no lip-sync; spoken replies stream into the chat.
+Takes every v7 option, e.g.:
+    bin/v7_dashboard_02 --pyro_host PYRO:void@zeus:3180 --user andy --client_id mobile-v7-test --verbose
+"""
+import os
+import sys
+
+V7 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "v7_dashboard")
+os.execv(V7, [V7, "--no_head", *sys.argv[1:]])

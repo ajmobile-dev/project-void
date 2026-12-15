@@ -1,0 +1,443 @@
+#!/python/.venv/bin/python
+"""
+carbon4_gemini_gideon — Standard text-in / text-out command-line launcher for Gideon
+backed by persistent `AgyClient` (Google AI Pro OAuth quota + prompt caching)
+with built-in MCP service configuration and live REPL `/mcp` controls.
+
+Modes:
+  1. Interactive REPL (TTY):   carbon4_gemini_gideon [--mcp NAME | --mcp-all]
+  2. One-shot positional arg:  carbon4_gemini_gideon "Summarize this folder"
+  3. Standard stdin pipe:      echo "Hello" | carbon4_gemini_gideon
+  4. MCP management CLI:       carbon4_gemini_gideon mcp <list|add|remove|enable|disable|allow>
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import sys
+from pathlib import Path
+
+# Allow importing custom_libs/carbon4_gemini_client.py regardless of current working directory.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_CUSTOM_LIBS = _REPO_ROOT / "custom_libs"
+if str(_CUSTOM_LIBS) not in sys.path:
+    sys.path.insert(0, str(_CUSTOM_LIBS))
+
+from carbon4_gemini_client import AgyClient, AgyError  # noqa: E402
+
+DEFAULT_CWD = Path("/python/gemini")
+DEFAULT_MODEL = os.environ.get("CARBON4_GEMINI_MODEL") or os.environ.get("GEMINI_GIDEON_MODEL", "gemini-4-carbon-high")
+STATE_DIR = Path.home() / ".local/state/carbon4_gemini_gideon"
+LAST_CONV_FILE = STATE_DIR / "last-conversation-id"
+HISTORY_FILE = STATE_DIR / "history"
+
+
+def _load_default_system_prompt(cwd: Path) -> str | None:
+    """Load workspace or global GEMINI.md if present."""
+    for candidate in (cwd / "GEMINI.md", Path.home() / ".gemini/GEMINI.md"):
+        if candidate.is_file():
+            text = candidate.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return text
+    return None
+
+
+def _save_last_conversation(cid: str) -> None:
+    if not cid:
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        LAST_CONV_FILE.write_text(cid.strip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _read_last_conversation() -> str | None:
+    try:
+        if LAST_CONV_FILE.is_file():
+            cid = LAST_CONV_FILE.read_text(encoding="utf-8").strip()
+            return cid or None
+    except OSError:
+        pass
+    return None
+
+
+def _setup_readline() -> None:
+    try:
+        import readline
+
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if HISTORY_FILE.is_file():
+            readline.read_history_file(str(HISTORY_FILE))
+        readline.set_history_length(500)
+    except Exception:
+        pass
+
+
+def _save_readline() -> None:
+    try:
+        import readline
+
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        readline.write_history_file(str(HISTORY_FILE))
+    except Exception:
+        pass
+
+
+def _format_mcp_table(session_allowed: set[str] | None = None) -> str:
+    items = AgyClient.list_mcps()
+    if not items:
+        return "No MCP services configured."
+    lines = [f"{'NAME':<18} {'TYPE':<6} {'STATUS':<9} {'SESSION':<9} TARGET"]
+    for it in items:
+        status = "enabled" if it["enabled"] else "disabled"
+        if session_allowed is None:
+            sess = "-"
+        else:
+            sess = "allowed" if it["name"] in session_allowed else "ask"
+        target = it["target"]
+        if it.get("args"):
+            target = f"{target} {' '.join(it['args'])}"
+        lines.append(f"{it['name']:<18} {it['type']:<6} {status:<9} {sess:<9} {target}")
+    return "\n".join(lines)
+
+
+def _print_stats(client: AgyClient) -> None:
+    res = client.last_response
+    if not res:
+        return
+    print(
+        f"[turn={res.num_turns} | {res.duration_seconds:.2f}s | "
+        f"in={res.usage.input_tokens} | cache_read={res.usage.cache_read_tokens} | "
+        f"out={res.usage.output_tokens}]",
+        file=sys.stderr,
+    )
+
+
+def _stream_turn(client: AgyClient, prompt: str, *, show_stats: bool) -> None:
+    emitted = False
+    last_char = ""
+    for chunk in client.stream(prompt):
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+        emitted = True
+        last_char = chunk[-1]
+    if emitted and last_char != "\n":
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    if client.conversation_id:
+        _save_last_conversation(client.conversation_id)
+    if show_stats:
+        _print_stats(client)
+
+
+def _handle_repl_mcp(client: AgyClient, rest: str) -> None:
+    try:
+        tokens = shlex.split(rest)
+    except ValueError as exc:
+        print(f"[mcp error] {exc}", file=sys.stderr)
+        return
+
+    action = tokens[0].lower() if tokens else "list"
+    if action == "list":
+        allowed = set(client._effective_allowed_mcps())
+        if client.dangerously_skip_permissions:
+            allowed.update(it["name"] for it in AgyClient.list_mcps() if it["enabled"])
+        print(_format_mcp_table(allowed))
+        return
+
+    if action == "add" and len(tokens) >= 3:
+        name = tokens[1]
+        target = tokens[2]
+        extra = tokens[3:]
+        try:
+            entry = client.connect_mcp(name, target, args=extra or None, restart=True)
+            print(
+                f"[mcp] connected '{entry['name']}' ({entry['type']}) and reloaded session",
+                file=sys.stderr,
+            )
+        except AgyError as exc:
+            print(f"[mcp error] {exc}", file=sys.stderr)
+        return
+
+    if action == "allow" and len(tokens) == 2:
+        name = tokens[1]
+        client.allow_mcp(name, restart=True)
+        print(f"[mcp] auto-allowed '{name}' for this session and reloaded", file=sys.stderr)
+        return
+
+    if action in {"enable", "disable", "remove"} and len(tokens) == 2:
+        name = tokens[1]
+        try:
+            if action == "remove":
+                msg = AgyClient.remove_mcp(name)
+            else:
+                msg = AgyClient.set_mcp_enabled(name, enabled=(action == "enable"))
+            client.restart(keep_conversation=True)
+            print(f"[mcp] {msg or action} '{name}' and reloaded session", file=sys.stderr)
+        except AgyError as exc:
+            print(f"[mcp error] {exc}", file=sys.stderr)
+        return
+
+    print(
+        "Usage:\n"
+        "  /mcp [list]\n"
+        "  /mcp add <name> <url-or-command> [args...]\n"
+        "  /mcp allow <name>\n"
+        "  /mcp enable <name> | disable <name> | remove <name>",
+        file=sys.stderr,
+    )
+
+
+def _run_repl(client: AgyClient, *, show_stats: bool) -> int:
+    _setup_readline()
+    allowed_mcps = client._effective_allowed_mcps()
+    mcp_summary = ",".join(allowed_mcps) if allowed_mcps else ("all(skip-perms)" if client.dangerously_skip_permissions else "default")
+    print(
+        f"carbon4_gemini_gideon ready | model={client.model or 'default'} | "
+        f"cwd={client.cwd} | mcp={mcp_summary} | conv={client.conversation_id}",
+        file=sys.stderr,
+    )
+    print(
+        "Type a message and press Enter. Commands: /mcp, /reset, /id, /usage, /stats, /quit",
+        file=sys.stderr,
+    )
+
+    try:
+        while True:
+            try:
+                line = input("\nyou> ")
+            except EOFError:
+                print(file=sys.stderr)
+                break
+            except KeyboardInterrupt:
+                print("\n(type /quit or Ctrl+D to exit)", file=sys.stderr)
+                continue
+
+            prompt = line.strip()
+            if not prompt:
+                continue
+
+            lower = prompt.lower()
+            if lower in {"/quit", "/exit", "exit", "quit"}:
+                break
+            if lower == "/id":
+                print(client.conversation_id)
+                continue
+            if lower == "/usage":
+                print(AgyClient.check_usage())
+                continue
+            if lower == "/stats":
+                show_stats = not show_stats
+                print(f"stats={'on' if show_stats else 'off'}", file=sys.stderr)
+                continue
+            if lower == "/mcp" or lower.startswith("/mcp "):
+                _handle_repl_mcp(client, prompt[4:].strip())
+                continue
+            if lower == "/reset":
+                client.restart(keep_conversation=False)
+                _save_last_conversation(client.conversation_id)
+                print(f"new session: {client.conversation_id}", file=sys.stderr)
+                continue
+
+            sys.stdout.write("gideon> ")
+            sys.stdout.flush()
+            try:
+                _stream_turn(client, prompt, show_stats=show_stats)
+            except KeyboardInterrupt:
+                print("\n[interrupted — resetting stream]", file=sys.stderr)
+                client.restart(keep_conversation=True)
+            except AgyError as exc:
+                print(f"\n[error] {exc}", file=sys.stderr)
+    finally:
+        _save_readline()
+
+    return 0
+
+
+def _run_mcp_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="carbon4_gemini_gideon mcp",
+        description="Configure MCP services available to carbon4_gemini_gideon and agy.",
+    )
+    sub = parser.add_subparsers(dest="action")
+
+    sub.add_parser("list", help="List configured MCP services.")
+
+    p_add = sub.add_parser("add", help="Add or update an HTTP or stdio MCP service.")
+    p_add.add_argument("name", help="Unique MCP service name.")
+    p_add.add_argument("target", help="HTTP/HTTPS MCP URL or stdio executable path.")
+    p_add.add_argument("args", nargs=argparse.REMAINDER, help="Optional arguments for stdio executable.")
+    p_add.add_argument("-t", "--type", dest="transport", choices=("http", "stdio"), default=None)
+    p_add.add_argument("-H", "--header", action="append", default=[], help="HTTP header 'Key: Value' (repeatable).")
+    p_add.add_argument("-e", "--env", action="append", default=[], help="Stdio env 'KEY=VALUE' (repeatable).")
+    p_add.add_argument("--allow", action="store_true", help="Also permanently allow mcp(<name>/*) in settings.json.")
+
+    for act, help_txt in (
+        ("remove", "Remove a configured MCP service."),
+        ("enable", "Enable a configured MCP service."),
+        ("disable", "Disable a configured MCP service."),
+        ("allow", "Permanently allow mcp(<name>/*) in ~/.gemini/antigravity-cli/settings.json."),
+    ):
+        p = sub.add_parser(act, help=help_txt)
+        p.add_argument("name", help="MCP service name.")
+
+    ns = parser.parse_args(argv)
+    action = ns.action or "list"
+
+    try:
+        if action == "list":
+            print(_format_mcp_table())
+            return 0
+        if action == "add":
+            extra_args = list(ns.args or [])
+            if extra_args and extra_args[0] == "--":
+                extra_args = extra_args[1:]
+            entry = AgyClient.add_mcp(
+                ns.name,
+                ns.target,
+                args=extra_args or None,
+                transport=ns.transport,
+                headers=ns.header,
+                env=ns.env,
+                allow=ns.allow,
+            )
+            print(f"Configured MCP service '{entry['name']}' ({entry['type']}) -> {entry['target']}")
+            if ns.allow:
+                print(f"Persisted permission: mcp({entry['name']}/*)")
+            return 0
+        if action == "remove":
+            print(AgyClient.remove_mcp(ns.name) or f"Removed '{ns.name}'.")
+            return 0
+        if action in {"enable", "disable"}:
+            print(AgyClient.set_mcp_enabled(ns.name, enabled=(action == "enable")) or f"Updated '{ns.name}'.")
+            return 0
+        if action == "allow":
+            rule = AgyClient.allow_mcp_permanently(ns.name)
+            print(f"Persisted permission: {rule}")
+            return 0
+    except AgyError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "mcp":
+        return _run_mcp_cli(sys.argv[2:])
+
+    parser = argparse.ArgumentParser(
+        prog="carbon4_gemini_gideon",
+        description="Plain text-in / text-out launcher for Gideon using persistent AgyClient.",
+    )
+    parser.add_argument(
+        "prompt",
+        nargs="*",
+        help="Optional single prompt to run and print to stdout (or use `carbon4_gemini_gideon mcp ...`).",
+    )
+    parser.add_argument("-q", "--query", default=None, help="Single prompt (alias for positional prompt).")
+    parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help=f"Model ID (default: {DEFAULT_MODEL}).")
+    parser.add_argument("--effort", default=None, help="Reasoning effort (none|low|medium|high|xhigh|max).")
+    parser.add_argument(
+        "--cwd",
+        default=str(DEFAULT_CWD if DEFAULT_CWD.is_dir() else _REPO_ROOT),
+        help=f"Working directory for the session (default: {DEFAULT_CWD}).",
+    )
+    parser.add_argument("-s", "--system", default=None, help="Override system prompt for turn 1.")
+    parser.add_argument("-c", "--conversation", default=None, help="Resume a specific conversation ID.")
+    parser.add_argument("--last", action="store_true", help="Resume the last saved carbon4_gemini_gideon conversation.")
+    parser.add_argument(
+        "--mcp",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Auto-allow a registered MCP service for this session (repeatable).",
+    )
+    parser.add_argument(
+        "--mcp-all",
+        action="store_true",
+        help="Auto-allow all enabled MCP services for this session (without skipping shell/file prompts).",
+    )
+    parser.add_argument(
+        "--mcp-url",
+        action="append",
+        default=[],
+        metavar="NAME=URL",
+        help="Register/update an HTTP MCP service and connect/auto-allow it for this session (repeatable).",
+    )
+    parser.add_argument(
+        "--mcp-header",
+        action="append",
+        default=[],
+        metavar="KEY:VALUE",
+        help="Optional HTTP header(s) applied when registering --mcp-url services.",
+    )
+    parser.add_argument("--skip-permissions", action="store_true", help="Auto-approve all tool/MCP calls.")
+    parser.add_argument("--stats", action="store_true", help="Print token/cache stats to stderr after each turn.")
+    parser.add_argument("--timeout", type=float, default=120.0, help="Per-turn timeout in seconds (default: 120).")
+    parser.add_argument("--usage", action="store_true", help="Show Google AI Pro quota usage and exit.")
+    parser.add_argument("--models", action="store_true", help="List available agy models and exit.")
+    args = parser.parse_args()
+
+    if args.usage:
+        print(AgyClient.check_usage())
+        return 0
+    if args.models:
+        print(AgyClient.list_models())
+        return 0
+
+    mcp_servers = list(args.mcp or [])
+    for spec in args.mcp_url or []:
+        if "=" not in spec:
+            print(f"Error: --mcp-url expects NAME=URL, got {spec!r}", file=sys.stderr)
+            return 2
+        name, url = spec.split("=", 1)
+        name, url = name.strip(), url.strip()
+        if not name or not url:
+            print(f"Error: --mcp-url expects NAME=URL, got {spec!r}", file=sys.stderr)
+            return 2
+        AgyClient.add_mcp(name, url, transport="http", headers=args.mcp_header or None)
+        if name not in mcp_servers:
+            mcp_servers.append(name)
+
+    cwd = Path(args.cwd).expanduser().resolve()
+    cwd.mkdir(parents=True, exist_ok=True)
+
+    conv_id = args.conversation or (_read_last_conversation() if args.last else None)
+    system_prompt = args.system if args.system is not None else _load_default_system_prompt(cwd)
+
+    single_prompt = args.query or (" ".join(args.prompt).strip() if args.prompt else None)
+    piped_stdin = not sys.stdin.isatty()
+    if single_prompt is None and piped_stdin:
+        piped_text = sys.stdin.read().strip()
+        if piped_text:
+            single_prompt = piped_text
+        else:
+            return 0
+
+    with AgyClient(
+        model=args.model,
+        effort=args.effort,
+        cwd=cwd,
+        conversation_id=conv_id,
+        system_prompt=system_prompt,
+        mcp_servers=mcp_servers,
+        allow_all_mcps=args.mcp_all,
+        dangerously_skip_permissions=args.skip_permissions,
+        timeout=args.timeout,
+    ) as client:
+        if client.conversation_id:
+            _save_last_conversation(client.conversation_id)
+
+        if single_prompt is not None:
+            _stream_turn(client, single_prompt, show_stats=args.stats)
+            return 0
+
+        return _run_repl(client, show_stats=args.stats)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

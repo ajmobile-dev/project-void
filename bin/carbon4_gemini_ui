@@ -1,0 +1,725 @@
+#!/python/.venv/bin/python
+"""
+carbon4_gemini_ui — Basic Vulkan-accelerated QtWebEngine window hosting a
+Gemini-styled WebView backed directly by the local PostgreSQL `gemini` schema
+(threads, activities, subtitles/notebooks, attached files, Canvas artifacts,
+and hybrid `gemini.recall()` search), with optional live chat via `AgyClient`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html as html_lib
+import json
+import mimetypes
+import os
+import re
+import signal
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_CUSTOM_LIBS = _REPO_ROOT / "custom_libs"
+if str(_CUSTOM_LIBS) not in sys.path:
+    sys.path.insert(0, str(_CUSTOM_LIBS))
+
+os.environ.setdefault(
+    "QTWEBENGINE_CHROMIUM_FLAGS",
+    "--enable-features=Vulkan --ignore-gpu-blocklist --no-sandbox",
+)
+
+import psycopg
+from psycopg.rows import dict_row
+from PySide6.QtCore import Qt, QUrl, QTimer
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication, QMainWindow
+
+DEFAULT_DSN = os.environ.get(
+    "GEMINI_DB_DSN",
+    "host=127.0.0.1 port=5432 user=gemini dbname=gemini",
+)
+DEFAULT_TAKEOUT_DIR = Path(
+    os.environ.get("GEMINI_TAKEOUT_DIR", "/python/gemini/Takeout/My Activity/Gemini Apps")
+)
+DEFAULT_MODEL = os.environ.get("CARBON4_GEMINI_MODEL") or os.environ.get("GEMINI_UI_MODEL", "gemini-4-carbon-high")
+DEFAULT_CWD = Path("/python/gemini")
+
+
+def _json_default(obj: Any) -> Any:
+    return obj.isoformat() if isinstance(obj, datetime) else str(obj)
+
+
+def _strip_scripts(raw_html: str | None) -> str:
+    if not raw_html:
+        return ""
+    cleaned = re.sub(r"(?is)<script\b[^>]*>.*?</script>", "", raw_html)
+    return re.sub(r"(?is)<iframe\b[^>]*>.*?</iframe>", "", cleaned)
+
+
+def _plain_to_html(text: str) -> str:
+    if not text:
+        return ""
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    out: list[str] = []
+    for part in parts:
+        if part.startswith("```") and part.endswith("```"):
+            inner = part[3:-3]
+            nl = inner.find("\n")
+            if nl != -1 and len(inner[:nl].strip()) <= 24:
+                lang, code = html_lib.escape(inner[:nl].strip()), html_lib.escape(inner[nl + 1 :])
+            else:
+                lang, code = "", html_lib.escape(inner)
+            cls = f' class="language-{lang}"' if lang else ""
+            out.append(f"<pre><code{cls}>{code}</code></pre>")
+        else:
+            esc = html_lib.escape(part)
+            esc = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", esc)
+            esc = re.sub(r"\*\*([^\*\n]+)\*\*", r"<strong>\1</strong>", esc)
+            for p in (x.strip() for x in re.split(r"\n{2,}", esc) if x.strip()):
+                if p.startswith("### "):
+                    out.append(f"<h3>{p[4:]}</h3>")
+                elif p.startswith("## "):
+                    out.append(f"<h2>{p[3:]}</h2>")
+                elif p.startswith("# "):
+                    out.append(f"<h1>{p[2:]}</h1>")
+                else:
+                    out.append(f"<p>{p.replace(chr(10), '<br>')}</p>")
+    return "\n".join(out)
+
+
+class GeminiArchiveBackend:
+    def __init__(
+        self,
+        dsn: str = DEFAULT_DSN,
+        takeout_dir: Path = DEFAULT_TAKEOUT_DIR,
+        model: str = DEFAULT_MODEL,
+        offline: bool = False,
+        mcp_servers: list[str] | None = None,
+    ) -> None:
+        self.dsn = dsn
+        self.takeout_dir = takeout_dir
+        self.model = model
+        self.offline = offline
+        self.mcp_servers = list(mcp_servers or [])
+        self._agy_lock = threading.Lock()
+        self._agy: Any = None
+
+    def _conn(self) -> psycopg.Connection[dict[str, Any]]:
+        return psycopg.connect(self.dsn, row_factory=dict_row)
+
+    def _get_agy(self) -> Any:
+        if self.offline:
+            raise RuntimeError("Offline archive mode is enabled (--offline).")
+        with self._agy_lock:
+            if self._agy is None or not self._agy.is_alive:
+                from carbon4_gemini_client import AgyClient
+                self._agy = AgyClient(
+                    model=self.model,
+                    cwd=DEFAULT_CWD if DEFAULT_CWD.is_dir() else _REPO_ROOT,
+                    mcp_servers=self.mcp_servers,
+                    timeout=180.0,
+                )
+            return self._agy
+
+    def close(self) -> None:
+        with self._agy_lock:
+            if self._agy is not None:
+                try:
+                    self._agy.close()
+                except Exception:
+                    pass
+                self._agy = None
+
+    def get_summary(self) -> dict[str, Any]:
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    (SELECT count(*) FROM gemini.threads) AS thread_count,
+                    (SELECT count(*) FROM gemini.activities) AS activity_count,
+                    (SELECT count(*) FROM gemini.activity_vectors) AS vector_count,
+                    (SELECT count(*) FROM gemini.activity_attached_files) AS attachment_count,
+                    (SELECT count(*) FROM gemini.activity_subtitles WHERE subtitle_kind = 'canvas_content') AS canvas_count
+            """)
+            stats = cur.fetchone() or {}
+            cur.execute("""
+                SELECT s.notebook_name AS name,
+                       count(DISTINCT a.primary_thread_id) AS thread_count,
+                       count(*) AS mention_count
+                FROM gemini.activity_subtitles s
+                JOIN gemini.activities a ON a.id = s.activity_id
+                WHERE s.notebook_name IS NOT NULL AND s.notebook_name <> ''
+                GROUP BY s.notebook_name
+                ORDER BY mention_count DESC, s.notebook_name ASC
+            """)
+            notebooks = cur.fetchall()
+        return {"stats": stats, "notebooks": notebooks, "model": self.model, "offline": self.offline}
+
+    def list_threads(self, *, notebook: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self._conn() as conn, conn.cursor() as cur:
+            if notebook:
+                cur.execute("""
+                    SELECT t.thread_id, t.url,
+                           coalesce(nullif(t.title, ''),
+                               (SELECT left(coalesce(a2.prompt_text, a2.title), 88)
+                                FROM gemini.activities a2 WHERE a2.primary_thread_id = t.thread_id
+                                ORDER BY a2.activity_time ASC LIMIT 1),
+                               t.thread_id) AS title,
+                           coalesce(t.last_activity_at, max(a.activity_time)) AS last_activity_at,
+                           count(a.id) AS activity_count
+                    FROM gemini.threads t
+                    JOIN gemini.activities a ON a.primary_thread_id = t.thread_id
+                    WHERE EXISTS (SELECT 1 FROM gemini.activity_subtitles s
+                                  WHERE s.activity_id = a.id AND s.notebook_name = %s)
+                    GROUP BY t.thread_id, t.url, t.title, t.last_activity_at
+                    ORDER BY last_activity_at DESC NULLS LAST LIMIT %s
+                """, (notebook, limit))
+            else:
+                cur.execute("""
+                    SELECT t.thread_id, t.url,
+                           coalesce(nullif(t.title, ''),
+                               (SELECT left(coalesce(a2.prompt_text, a2.title), 88)
+                                FROM gemini.activities a2 WHERE a2.primary_thread_id = t.thread_id
+                                ORDER BY a2.activity_time ASC LIMIT 1),
+                               t.thread_id) AS title,
+                           coalesce(t.last_activity_at, max(a.activity_time)) AS last_activity_at,
+                           count(a.id) AS activity_count
+                    FROM gemini.threads t
+                    LEFT JOIN gemini.activities a ON a.primary_thread_id = t.thread_id
+                    GROUP BY t.thread_id, t.url, t.title, t.last_activity_at
+                    ORDER BY last_activity_at DESC NULLS LAST LIMIT %s
+                """, (limit,))
+            rows = cur.fetchall()
+            if not notebook:
+                cur.execute("SELECT count(*) AS cnt, max(activity_time) AS max_t FROM gemini.activities WHERE primary_thread_id IS NULL")
+                u = cur.fetchone()
+                if u and int(u["cnt"] or 0) > 0:
+                    rows.append({
+                        "thread_id": "__unthreaded__", "url": "",
+                        "title": "Standalone Canvas & Activity",
+                        "last_activity_at": u["max_t"], "activity_count": int(u["cnt"]),
+                    })
+        return rows
+
+    def get_thread(self, thread_id: str) -> dict[str, Any]:
+        with self._conn() as conn, conn.cursor() as cur:
+            if thread_id == "__unthreaded__":
+                info = {"thread_id": "__unthreaded__", "url": "", "title": "Standalone Canvas & Activity"}
+                cur.execute("""
+                    SELECT id AS activity_id, primary_thread_id AS thread_id, activity_time,
+                           activity_type, title, prompt_text, response_html, response_text, image_file
+                    FROM gemini.activities WHERE primary_thread_id IS NULL
+                    ORDER BY activity_time ASC, id ASC
+                """)
+            else:
+                cur.execute("SELECT thread_id, url, title, activity_count FROM gemini.threads WHERE thread_id = %s", (thread_id,))
+                info = cur.fetchone() or {"thread_id": thread_id, "url": "", "title": thread_id}
+                cur.execute("""
+                    SELECT id AS activity_id, primary_thread_id AS thread_id, activity_time,
+                           activity_type, title, prompt_text, response_html, response_text, image_file
+                    FROM gemini.activities WHERE primary_thread_id = %s
+                    ORDER BY activity_time ASC, id ASC
+                """, (thread_id,))
+            turns = cur.fetchall()
+            ids = [t["activity_id"] for t in turns]
+            files_map: dict[int, list[dict[str, Any]]] = {}
+            subs_map: dict[int, list[dict[str, Any]]] = {}
+            if ids:
+                cur.execute("""
+                    SELECT activity_id, position, filename, is_primary_image, local_path, mime_type
+                    FROM gemini.activity_attached_files WHERE activity_id = ANY(%s) ORDER BY activity_id, position
+                """, (ids,))
+                for r in cur.fetchall():
+                    fn = r["filename"]
+                    mime = r.get("mime_type") or mimetypes.guess_type(fn)[0] or "application/octet-stream"
+                    r["mime_type"] = mime
+                    r["is_image"] = mime.startswith("image/")
+                    r["available"] = bool((r.get("local_path") and Path(r["local_path"]).is_file()) or (self.takeout_dir / fn).is_file())
+                    files_map.setdefault(r["activity_id"], []).append(r)
+                cur.execute("""
+                    SELECT activity_id, position, name, url, subtitle_kind, notebook_name
+                    FROM gemini.activity_subtitles WHERE activity_id = ANY(%s) ORDER BY activity_id, position
+                """, (ids,))
+                for r in cur.fetchall():
+                    subs_map.setdefault(r["activity_id"], []).append(r)
+            for t in turns:
+                aid = t["activity_id"]
+                t["response_html"] = _strip_scripts(t.get("response_html"))
+                t["attached_files"] = files_map.get(aid, [])
+                subs = subs_map.get(aid, [])
+                t["notebooks"] = sorted({s["notebook_name"] for s in subs if s.get("notebook_name")})
+                t["canvases"] = [
+                    {"position": s["position"], "title": t.get("title") or "Gemini Canvas", "content": s["name"]}
+                    for s in subs if s.get("subtitle_kind") == "canvas_content"
+                ]
+        return {"thread": info, "turns": turns}
+
+    def recall(self, query: str, *, notebook: str | None = None, k: int = 20) -> list[dict[str, Any]]:
+        q = query.strip()
+        if not q:
+            return []
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT source, activity_id, chunk_id, thread_id, activity_type, activity_time,
+                       left(coalesce(prompt_text, ''), 180) AS prompt_text,
+                       left(coalesce(matched_text, ''), 280) AS snippet,
+                       round(score::numeric, 4)::double precision AS score
+                FROM gemini.recall(p_text => %s, p_vec => NULL, p_k => %s, p_notebook => %s)
+            """, (q, k, notebook or None))
+            return cur.fetchall()
+
+    def send_live_prompt(self, prompt: str, *, thread_id: str | None = None, attachments: list[str] | None = None) -> dict[str, Any]:
+        clean = prompt.strip()
+        if not clean:
+            raise ValueError("Prompt cannot be empty.")
+        agy = self._get_agy()
+        full = f"{clean}\n\n[Attached files: {', '.join(attachments)}]" if attachments else clean
+        res = agy.ask(full)
+        reply_text = res.text.strip()
+        reply_html = _plain_to_html(reply_text)
+        now = datetime.now(timezone.utc)
+        tid = thread_id if (thread_id and thread_id != "__unthreaded__") else f"local-{uuid.uuid4().hex[:12]}"
+        turl = f"local://gemini-ui/thread/{tid}"
+        title_raw = f"Prompted {clean}"
+        ehash = hashlib.sha256(f"{now.isoformat()}|{tid}|{title_raw}|{reply_text}".encode()).hexdigest()
+        raw_obj = {"header": "Gemini Apps", "title": title_raw, "time": now.isoformat(), "model": self.model}
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO gemini.threads (thread_id, url, title, first_activity_at, last_activity_at, activity_count)
+                VALUES (%s, %s, %s, %s, %s, 1)
+                ON CONFLICT (thread_id) DO UPDATE SET
+                    last_activity_at = GREATEST(coalesce(gemini.threads.last_activity_at, EXCLUDED.last_activity_at), EXCLUDED.last_activity_at),
+                    activity_count = gemini.threads.activity_count + 1
+            """, (tid, turl, clean[:88], now, now))
+            cur.execute("""
+                INSERT INTO gemini.activities (
+                    entry_hash, primary_thread_id, header, title, activity_type,
+                    prompt_text, activity_time, products, activity_controls,
+                    response_html, response_text, raw_json
+                ) VALUES (%s, %s, 'Gemini Apps', %s, 'prompt', %s, %s, %s, %s, %s, %s, %s::jsonb)
+                RETURNING id
+            """, (ehash, tid, title_raw, clean, now, ["Gemini Apps"], ["Local AgyClient Pro Quota"], reply_html, reply_text, json.dumps(raw_obj)))
+            act_id = cur.fetchone()["id"]
+            cur.execute("INSERT INTO gemini.activity_details (activity_id, position, name, url, thread_id) VALUES (%s, 0, %s, %s, %s)", (act_id, turl, turl, tid))
+            cur.execute("INSERT INTO gemini.activity_html_items (activity_id, position, html) VALUES (%s, 0, %s)", (act_id, reply_html))
+            for idx, fn in enumerate(attachments or []):
+                cur.execute("INSERT INTO gemini.activity_attached_files (activity_id, position, filename) VALUES (%s, %s, %s)", (act_id, idx, Path(fn).name))
+            conn.commit()
+        return {"thread_id": tid, "activity_id": act_id, "response_text": reply_text, "response_html": reply_html}
+
+    def resolve_attachment(self, filename: str) -> Path | None:
+        safe = Path(filename).name
+        if not safe or safe != filename:
+            return None
+        cand = (self.takeout_dir / safe).resolve()
+        try:
+            cand.relative_to(self.takeout_dir.resolve())
+        except ValueError:
+            return None
+        return cand if cand.is_file() else None
+
+
+GEMINI_UI_HTML = r"""<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Gemini — Local Archive &amp; Pro UI</title>
+<style>
+  :root[data-theme="dark"] {
+    --bg:#131314; --sidebar:#1e1f20; --surface:#1e1f20; --hover:#282a2c;
+    --active:#004a77; --active-fg:#c2e7ff; --user:#282a2c; --border:#333537;
+    --fg:#e3e3e3; --muted:#9aa0a6; --accent:#8ab4f8; --accent-bg:rgba(138,180,248,.14);
+    --code:#1b1c1d; --chip:#2a2b2e; --danger:#f28b82;
+  }
+  :root[data-theme="light"] {
+    --bg:#ffffff; --sidebar:#f0f4f9; --surface:#f0f4f9; --hover:#e3e8ef;
+    --active:#d3e3fd; --active-fg:#041e49; --user:#e9eef6; --border:#dce1e8;
+    --fg:#1f1f1f; --muted:#5f6368; --accent:#1a73e8; --accent-bg:rgba(26,115,232,.10);
+    --code:#f4f6fa; --chip:#e4e9f2; --danger:#d93025;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.6 "Google Sans","Noto Sans",system-ui,sans-serif; overflow:hidden; }
+  .app { display:flex; height:100vh; width:100vw; }
+  .sidebar { width:280px; min-width:280px; background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; transition:width .2s; }
+  .sidebar.collapsed { width:64px; min-width:64px; }
+  .sidebar.collapsed .hide-c { display:none!important; }
+  .sb-top { padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .icon-btn { width:36px; height:36px; border-radius:50%; border:none; background:transparent; color:var(--fg); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+  .icon-btn:hover { background:var(--hover); }
+  .new-btn { display:flex; align-items:center; gap:10px; padding:10px 14px; border-radius:24px; border:none; background:var(--hover); color:var(--fg); font-weight:500; cursor:pointer; }
+  .new-btn:hover { background:var(--accent-bg); color:var(--accent); }
+  .search { width:100%; padding:8px 12px; border-radius:20px; border:1px solid var(--border); background:var(--bg); color:var(--fg); outline:none; }
+  .search:focus { border-color:var(--accent); }
+  .sb-scroll { flex:1; overflow-y:auto; padding:4px 10px 12px; }
+  .sec-lbl { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); padding:10px 10px 6px; display:flex; justify-content:space-between; }
+  .nb-pills { display:flex; flex-wrap:wrap; gap:6px; padding:0 8px 8px; }
+  .nb-pill { font-size:12px; padding:4px 10px; border-radius:14px; border:1px solid var(--border); background:transparent; color:var(--fg); cursor:pointer; }
+  .nb-pill.active { background:var(--active); color:var(--active-fg); border-color:transparent; }
+  .t-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-radius:20px; cursor:pointer; font-size:13px; margin-bottom:2px; }
+  .t-item:hover { background:var(--hover); }
+  .t-item.active { background:var(--active); color:var(--active-fg); font-weight:500; }
+  .t-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+  .hit { padding:9px 11px; border-radius:12px; cursor:pointer; margin-bottom:6px; background:var(--bg); border:1px solid var(--border); }
+  .hit:hover { border-color:var(--accent); }
+  .sb-foot { border-top:1px solid var(--border); padding:10px 12px; display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--muted); }
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .topbar { height:56px; padding:0 20px; display:flex; align-items:center; justify-content:space-between; flex-shrink:0; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:12px; background:var(--surface); color:var(--muted); border:1px solid var(--border); }
+  .split { flex:1; display:flex; min-height:0; }
+  .chat-col { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .scroll { flex:1; overflow-y:auto; padding:16px 24px 28px; }
+  .inner { max-width:780px; margin:0 auto; display:flex; flex-direction:column; gap:24px; }
+  .welcome { max-width:720px; margin:8vh auto 0; }
+  .welcome h1 { font-size:40px; font-weight:500; margin:0 0 8px; background:linear-gradient(90deg,#4285f4,#9b72cb,#d96570); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
+  .banner { padding:14px 16px; border-radius:14px; background:var(--surface); border:1px solid var(--border); font-size:13px; color:var(--muted); margin:16px 0 20px; }
+  .turn { display:flex; flex-direction:column; gap:14px; }
+  .turn.hl { outline:2px solid var(--accent); outline-offset:8px; border-radius:14px; }
+  .u-row { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+  .u-bub { max-width:82%; padding:12px 18px; border-radius:22px 22px 6px 22px; background:var(--user); white-space:pre-wrap; word-break:break-word; }
+  .m-row { display:flex; align-items:flex-start; gap:14px; }
+  .m-body { flex:1; min-width:0; }
+  .m-body pre { background:var(--code); border:1px solid var(--border); border-radius:12px; padding:12px; overflow-x:auto; font:12.5px/1.5 monospace; }
+  .m-body code { background:var(--code); padding:1px 5px; border-radius:5px; font:12.5px monospace; }
+  .m-body pre code { background:transparent; padding:0; }
+  .m-body table { border-collapse:collapse; width:100%; margin:10px 0; font-size:13px; }
+  .m-body th,.m-body td { border:1px solid var(--border); padding:6px 10px; text-align:left; }
+  .m-body a { color:var(--accent); }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:12px; background:var(--chip); border:1px solid var(--border); font-size:12px; }
+  .thumb { max-width:180px; max-height:130px; border-radius:12px; border:1px solid var(--border); }
+  .canvas-card { margin-top:10px; padding:12px 14px; border-radius:14px; border:1px solid var(--border); background:var(--surface); display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
+  .canvas-drawer { width:0; overflow:hidden; background:var(--sidebar); display:flex; flex-direction:column; transition:width .2s; }
+  .canvas-drawer.open { width:44%; min-width:340px; border-left:1px solid var(--border); }
+  .canvas-body { flex:1; overflow:auto; padding:16px; font:12.5px/1.5 monospace; white-space:pre-wrap; }
+  .comp-wrap { padding:10px 24px 18px; }
+  .comp { max-width:780px; margin:0 auto; background:var(--surface); border:1px solid var(--border); border-radius:26px; padding:10px 14px; display:flex; flex-direction:column; gap:8px; -webkit-user-select:text; user-select:text; }
+  .comp textarea, .comp input, .search { -webkit-user-select:text; user-select:text; }
+  .comp:focus-within { border-color:var(--accent); }
+  .comp textarea { width:100%; border:none; background:transparent; color:var(--fg); font:15px/1.5 inherit; resize:none; outline:none; max-height:180px; }
+  .comp-bar { display:flex; justify-content:space-between; align-items:center; }
+  .send { width:36px; height:36px; border-radius:50%; border:none; background:var(--accent); color:#0b192c; font-weight:700; cursor:pointer; }
+  .mic.rec { color:var(--danger); background:rgba(242,139,130,.16); }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sb">
+    <div class="sb-top">
+      <div style="display:flex;justify-content:space-between;">
+        <button class="icon-btn" id="togSb">☰</button>
+        <button class="icon-btn hide-c" id="refBtn">↻</button>
+      </div>
+      <button class="new-btn" id="newBtn"><span>＋</span><span class="hide-c">New chat</span></button>
+      <input class="search hide-c" id="qIn" placeholder="Search chats (gemini.recall)..." />
+    </div>
+    <div class="sb-scroll hide-c">
+      <div id="hitBox" style="display:none;"><div class="sec-lbl"><span>Recall</span><span id="hitCnt">0</span></div><div id="hits"></div></div>
+      <div id="browse">
+        <div id="nbSec" style="display:none;"><div class="sec-lbl"><span>Notebooks</span></div><div class="nb-pills" id="nbPills"></div></div>
+        <div class="sec-lbl"><span id="recLbl">Recent</span><span id="tCnt">0</span></div>
+        <div id="tList"></div>
+      </div>
+    </div>
+    <div class="sb-foot">
+      <button class="icon-btn" id="themeBtn" title="Toggle theme">◐</button>
+      <span class="hide-c" id="statsLbl">pg: gemini</span>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:19px;font-weight:500;">Gemini</span>
+        <span class="pill" id="mPill">Pro</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="pill" id="nbBadge" style="display:none;"></span>
+        <span class="pill" id="tidBadge" style="display:none;"></span>
+        <button class="icon-btn" id="togCanvas" style="display:none;">◫</button>
+      </div>
+    </header>
+    <div class="split">
+      <section class="chat-col">
+        <div class="scroll" id="scroll"><div id="root"></div></div>
+        <div class="comp-wrap">
+          <div class="comp">
+            <div id="pendFiles" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            <textarea id="pIn" rows="1" placeholder="Ask Gemini"></textarea>
+            <div class="comp-bar">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <input type="file" id="fPick" multiple style="display:none;" />
+                <button class="icon-btn" id="attBtn" title="Attach">＋</button>
+                <span class="pill" id="modePill">Pro OAuth (Agy)</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button class="icon-btn mic" id="micBtn" title="Mic">🎤</button>
+                <button class="send" id="sendBtn" title="Send">↑</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <aside class="canvas-drawer" id="cDraw">
+        <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;">
+          <strong id="cTitle">Canvas</strong>
+          <button class="icon-btn" id="cClose">✕</button>
+        </div>
+        <div class="canvas-body" id="cBody"></div>
+      </aside>
+    </div>
+  </main>
+</div>
+<script>
+const SPARK = `<svg width="24" height="24" viewBox="0 0 28 28" style="flex-shrink:0;margin-top:2px;"><defs><linearGradient id="gS" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285f4"/><stop offset="55%" stop-color="#9b72cb"/><stop offset="100%" stop-color="#d96570"/></linearGradient></defs><path d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z" fill="url(#gS)"/></svg>`;
+const S = { sum:null, threads:[], tid:null, nb:null, files:[], busy:false, mic:null, canvas:null };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(p, o={}) { const r = await fetch(p, o); const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d; }
+
+async function loadAll() {
+  S.sum = await api("/api/summary");
+  const st = S.sum.stats || {};
+  $("statsLbl").textContent = `${st.thread_count||0} chats · ${st.activity_count||0} turns`;
+  $("mPill").textContent = S.sum.offline ? "Archive (Offline)" : `${S.sum.model} · Pro`;
+  $("modePill").textContent = S.sum.offline ? "Read-only" : "Pro OAuth (Agy)";
+  const nbs = S.sum.notebooks || [];
+  $("nbSec").style.display = nbs.length ? "block" : "none";
+  $("nbPills").innerHTML = nbs.map(n => `<button class="nb-pill ${S.nb===n.name?"active":""}" data-nb="${esc(n.name)}">📔 ${esc(n.name)} (${n.thread_count})</button>`).join("");
+  $("nbPills").querySelectorAll("button").forEach(b => b.onclick = () => { S.nb = S.nb===b.dataset.nb ? null : b.dataset.nb; loadAll(); });
+  const q = S.nb ? `?notebook=${encodeURIComponent(S.nb)}` : "";
+  S.threads = (await api(`/api/threads${q}`)).threads || [];
+  $("tCnt").textContent = S.threads.length;
+  $("recLbl").textContent = S.nb ? `Notebook: ${S.nb}` : "Recent";
+  renderList();
+  if (!S.tid) { S.threads.length ? openThread(S.threads[0].thread_id) : renderWelcome(); }
+}
+
+function renderList() {
+  $("tList").innerHTML = S.threads.length ? S.threads.map(t => `<div class="t-item ${t.thread_id===S.tid?"active":""}" data-tid="${esc(t.thread_id)}"><span class="t-title">${esc(t.title||t.thread_id)}</span><span style="font-size:11px;opacity:.7;">${t.activity_count||0}</span></div>`).join("") : `<div style="padding:10px;color:var(--muted);font-size:12px;">No chats yet.</div>`;
+  $("tList").querySelectorAll(".t-item").forEach(e => e.onclick = () => openThread(e.dataset.tid));
+}
+
+function renderWelcome() {
+  S.tid = null; renderList(); $("cDraw").classList.remove("open"); $("tidBadge").style.display = "none"; $("nbBadge").style.display = "none";
+  const st = (S.sum && S.sum.stats) || {};
+  $("root").innerHTML = `<div class="welcome"><h1>Hello, Andy</h1><p style="color:var(--muted);font-size:18px;">Where should we start?</p><div class="banner"><strong>PostgreSQL <code>gemini</code> schema:</strong> ${st.thread_count||0} threads · ${st.activity_count||0} activities · ${st.vector_count||0} vectors · ${st.attachment_count||0} attachments.</div></div>`;
+}
+
+async function openThread(tid, hl=null) {
+  S.tid = tid; renderList(); $("cDraw").classList.remove("open");
+  const data = await api(`/api/threads/${encodeURIComponent(tid)}`);
+  const turns = data.turns || [];
+  $("tidBadge").textContent = tid; $("tidBadge").style.display = "inline-block";
+  if (!turns.length) return renderWelcome();
+  $("root").innerHTML = `<div class="inner">` + turns.map(t => {
+    const files = (t.attached_files||[]).map(f => f.is_image && f.available ? `<img class="thumb" src="/api/files/${encodeURIComponent(f.filename)}" />` : `<span class="chip">📎 ${esc(f.filename)}</span>`).join("");
+    const canvases = (t.canvases||[]).map(c => `<div class="canvas-card" data-c="${t.activity_id}:${c.position}"><span>◫ ${esc(c.title)}</span><span style="color:var(--accent);">Open →</span></div>`).join("");
+    const body = t.response_html || (t.response_text ? `<p>${esc(t.response_text)}</p>` : "");
+    return `<article class="turn" id="a-${t.activity_id}"><div class="u-row">${files?`<div style="display:flex;gap:8px;flex-wrap:wrap;">${files}</div>`:""}<div class="u-bub">${esc(t.prompt_text||t.title)}</div></div>${(body||canvases)?`<div class="m-row">${SPARK}<div class="m-body">${body}${canvases}</div></div>`:""}</article>`;
+  }).join("") + `</div>`;
+  $("root").querySelectorAll("[data-c]").forEach(el => el.onclick = () => {
+    const [aid, pos] = el.dataset.c.split(":");
+    const t = turns.find(x => String(x.activity_id)===aid);
+    const c = t && (t.canvases||[]).find(x => String(x.position)===pos);
+    if (c) { $("cTitle").textContent = c.title; $("cBody").textContent = c.content; $("cDraw").classList.add("open"); }
+  });
+  if (hl && document.getElementById(`a-${hl}`)) {
+    const el = document.getElementById(`a-${hl}`); el.classList.add("hl"); el.scrollIntoView({behavior:"smooth",block:"center"});
+  } else { $("scroll").scrollTop = $("scroll").scrollHeight; }
+}
+
+async function send() {
+  const prompt = $("pIn").value.trim(); if (!prompt || S.busy) return;
+  S.busy = true; $("sendBtn").disabled = true; $("pIn").value = "";
+  const attached = [...S.files]; S.files = []; $("pendFiles").innerHTML = "";
+  try {
+    const r = await api("/api/chat", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({prompt, thread_id:S.tid, attachments:attached}) });
+    S.tid = r.thread_id; await loadAll(); await openThread(r.thread_id, r.activity_id);
+  } catch (e) { alert(e.message); }
+  finally { S.busy = false; $("sendBtn").disabled = false; }
+}
+
+let stmr = null;
+$("qIn").oninput = () => {
+  const q = $("qIn").value.trim(); clearTimeout(stmr);
+  if (!q) { $("hitBox").style.display="none"; $("browse").style.display="block"; return; }
+  stmr = setTimeout(async () => {
+    const hits = (await api(`/api/recall?q=${encodeURIComponent(q)}`)).hits || [];
+    $("hitCnt").textContent = hits.length; $("hitBox").style.display="block"; $("browse").style.display="none";
+    $("hits").innerHTML = hits.map(h => `<div class="hit" data-tid="${esc(h.thread_id||"__unthreaded__")}" data-aid="${h.activity_id}"><div style="font-weight:500;font-size:12.5px;">${esc(h.prompt_text)}</div><div style="font-size:11.5px;color:var(--muted);">${esc(h.snippet)}</div></div>`).join("") || `<div style="padding:8px;color:var(--muted);">No hits</div>`;
+    $("hits").querySelectorAll(".hit").forEach(e => e.onclick = () => openThread(e.dataset.tid, Number(e.dataset.aid)));
+  }, 200);
+};
+$("togSb").onclick = () => $("sb").classList.toggle("collapsed");
+$("refBtn").onclick = loadAll;
+$("newBtn").onclick = renderWelcome;
+$("themeBtn").onclick = () => { document.documentElement.dataset.theme = document.documentElement.dataset.theme==="dark" ? "light" : "dark"; };
+$("cClose").onclick = () => $("cDraw").classList.remove("open");
+$("attBtn").onclick = () => $("fPick").click();
+$("fPick").onchange = (e) => { for (const f of e.target.files) S.files.push(f.name); $("pendFiles").innerHTML = S.files.map(n => `<span class="chip">📎 ${esc(n)}</span>`).join(""); };
+$("micBtn").onclick = async () => {
+  if (S.mic) { S.mic.getTracks().forEach(t => t.stop()); S.mic = null; $("micBtn").classList.remove("rec"); return; }
+  S.mic = await navigator.mediaDevices.getUserMedia({audio:true}); $("micBtn").classList.add("rec");
+};
+$("sendBtn").onclick = send;
+$("pIn").onkeydown = (e) => { if (e.key==="Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+document.addEventListener("contextmenu", (e) => {
+  if (e.target && e.target.closest && e.target.closest("textarea, input, [contenteditable='true'], .m-body")) {
+    return;
+  }
+  e.preventDefault();
+});
+loadAll();
+</script>
+</body>
+</html>
+"""
+
+
+def _make_handler(backend: GeminiArchiveBackend) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, default=_json_default, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            p = urlparse(self.path)
+            qs = parse_qs(p.query)
+            try:
+                if p.path in ("/", "/index.html"):
+                    b = GEMINI_UI_HTML.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                elif p.path == "/api/summary":
+                    self._json(backend.get_summary())
+                elif p.path == "/api/threads":
+                    self._json({"threads": backend.list_threads(notebook=(qs.get("notebook") or [None])[0])})
+                elif p.path.startswith("/api/threads/"):
+                    self._json(backend.get_thread(unquote(p.path.removeprefix("/api/threads/"))))
+                elif p.path == "/api/recall":
+                    self._json({"hits": backend.recall((qs.get("q") or [""])[0], notebook=(qs.get("notebook") or [None])[0])})
+                elif p.path.startswith("/api/files/"):
+                    fp = backend.resolve_attachment(unquote(p.path.removeprefix("/api/files/")))
+                    if not fp:
+                        self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    data = fp.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", mimetypes.guess_type(fp.name)[0] or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except Exception as exc:
+                self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_POST(self) -> None:
+            if urlparse(self.path).path != "/api/chat":
+                self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                return
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                self._json(backend.send_live_prompt(
+                    prompt=str(body.get("prompt") or ""),
+                    thread_id=body.get("thread_id"),
+                    attachments=body.get("attachments") or [],
+                ))
+            except Exception as exc:
+                self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return Handler
+
+
+class GeminiWebPage(QWebEnginePage):
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.featurePermissionRequested.connect(self._on_perm)
+
+    def _on_perm(self, origin: QUrl, feature: QWebEnginePage.Feature) -> None:
+        policy = (
+            QWebEnginePage.PermissionPolicy.PermissionGrantedByUser
+            if feature == QWebEnginePage.Feature.MediaAudioCapture
+            else QWebEnginePage.PermissionPolicy.PermissionDeniedByUser
+        )
+        self.setFeaturePermission(origin, feature, policy)
+
+
+class GeminiVulkanWindow(QMainWindow):
+    def __init__(self, url: str, backend: GeminiArchiveBackend, *, maximized: bool = False) -> None:
+        super().__init__()
+        self._url, self._backend = url, backend
+        self.setWindowTitle("Gemini — Local Archive & Pro UI (Vulkan)")
+        self.resize(1380, 880)
+        self.setStyleSheet("background-color: #131314;")
+        self.web = QWebEngineView(self)
+        self.web.setPage(GeminiWebPage(self.web))
+        self.web.page().setBackgroundColor(QColor("#131314"))
+        self.web.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
+        self.web.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanPaste, True)
+        self.web.renderProcessTerminated.connect(lambda *_: QTimer.singleShot(250, lambda: self.web.setUrl(QUrl(self._url))))
+        self.web.setUrl(QUrl(self._url))
+        self.setCentralWidget(self.web)
+        QShortcut(QKeySequence("F5"), self, activated=self.web.reload)
+        QShortcut(QKeySequence.StandardKey.Cut, self, activated=lambda: self.web.page().triggerAction(QWebEnginePage.WebAction.Cut))
+        QShortcut(QKeySequence.StandardKey.Copy, self, activated=lambda: self.web.page().triggerAction(QWebEnginePage.WebAction.Copy))
+        QShortcut(QKeySequence.StandardKey.Paste, self, activated=lambda: self.web.page().triggerAction(QWebEnginePage.WebAction.Paste))
+        if maximized:
+            self.showMaximized()
+
+    def closeEvent(self, event: Any) -> None:
+        self._backend.close()
+        super().closeEvent(event)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="carbon4_gemini_ui")
+    ap.add_argument("--dsn", default=DEFAULT_DSN)
+    ap.add_argument("--takeout-dir", default=str(DEFAULT_TAKEOUT_DIR))
+    ap.add_argument("-m", "--model", default=DEFAULT_MODEL)
+    ap.add_argument("--mcp", action="append", default=[])
+    ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--maximized", action="store_true")
+    args = ap.parse_args()
+
+    backend = GeminiArchiveBackend(
+        dsn=args.dsn, takeout_dir=Path(args.takeout_dir),
+        model=args.model, offline=args.offline, mcp_servers=args.mcp,
+    )
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(backend))
+    url = f"http://localhost:{srv.server_address[1]}/"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+    app = QApplication(sys.argv)
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    win = GeminiVulkanWindow(url, backend, maximized=args.maximized)
+    win.show()
+    try:
+        return app.exec()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        backend.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,963 @@
+#!/python/.venv/bin/python
+"""Standalone Gemini Neon dashboard based on /python/bin/v7_dashboard,
+preserving the dashboard layout, tabs, browser/Selenium hooks, and
+AI Studio Gemini Neon inference features WITHOUT the talking head (no 3D
+avatar, facekit, wireframe/replay/zoom controls, or TTS/STT audio).
+
+Scoped strictly to the active in-memory chat session (`gemini-4-neon` by default)
+— no PostgreSQL or long-term memory database writes/reads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html as html_lib
+import json
+import mimetypes
+import os
+import re
+import signal
+import sys
+import threading
+import time
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+_BIN_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _BIN_DIR.parent
+_CUSTOM_LIBS = _REPO_ROOT / "custom_libs"
+for _p in (str(_BIN_DIR), str(_CUSTOM_LIBS)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+os.environ.setdefault(
+    "QTWEBENGINE_CHROMIUM_FLAGS",
+    "--enable-features=Vulkan --ignore-gpu-blocklist --no-sandbox",
+)
+os.environ.setdefault("QTWEBENGINE_REMOTE_DEBUGGING", "localhost:9222")
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QUrl
+from PySide6.QtGui import (
+    QColor,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QShortcut,
+)
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication, QMainWindow
+
+from browser_panel import BrowserPanel
+from browser_service import BrowserControlServer
+
+DEFAULT_MODEL = os.environ.get("GEMINI_NEON_MODEL", "gemini-4-neon")
+DEFAULT_THINKING = os.environ.get("GEMINI_NEON_THINKING", "high")
+DEFAULT_CWD = Path("/python/gemini") if Path("/python/gemini").is_dir() else _REPO_ROOT
+
+TABS = ("Dashboard", "Filesystem", "Instruction Sets", "Settings", "MCP Chat", "Browser")
+TITLEBAR_HEIGHT = 32
+TITLEBAR_BTN_DIAM = 12
+TITLEBAR_BTN_GAP = 8
+TITLEBAR_RIGHT_MARGIN = 14
+IMAX_BAR_RATIO = 1.0 / 16.0
+IMAX_BAR_COLOR = QColor(0, 0, 0, 255)
+IMAX_EDGE_COLOR = QColor(255, 255, 255, 22)
+TAB_RAIL_WIDTH = 298
+
+
+def _plain_to_html(text: str) -> str:
+    if not text:
+        return ""
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    out: list[str] = []
+    for part in parts:
+        if part.startswith("```") and part.endswith("```"):
+            inner = part[3:-3]
+            nl = inner.find("\n")
+            if nl != -1 and len(inner[:nl].strip()) <= 24:
+                lang = html_lib.escape(inner[:nl].strip())
+                code = html_lib.escape(inner[nl + 1 :])
+            else:
+                lang = ""
+                code = html_lib.escape(inner)
+            cls = f' class="language-{lang}"' if lang else ""
+            out.append(f"<pre><code{cls}>{code}</code></pre>")
+        else:
+            esc = html_lib.escape(part)
+            esc = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", esc)
+            esc = re.sub(r"\*\*([^\*\n]+)\*\*", r"<strong>\1</strong>", esc)
+            for block in (x.strip() for x in re.split(r"\n{2,}", esc) if x.strip()):
+                if block.startswith("### "):
+                    out.append(f"<h3>{block[4:]}</h3>")
+                elif block.startswith("## "):
+                    out.append(f"<h2>{block[3:]}</h2>")
+                elif block.startswith("# "):
+                    out.append(f"<h1>{block[2:]}</h1>")
+                else:
+                    out.append(f"<p>{block.replace(chr(10), '<br>')}</p>")
+    return "\n".join(out)
+
+
+class SessionOnlyNeonBackend:
+    """In-memory, current-chat-only Gemini Neon (AI Studio) inference backend.
+
+    Never reads or writes PostgreSQL or external memory banks. Keeps conversation
+    turns solely in memory for the current session.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str = DEFAULT_MODEL,
+        thinking: str = DEFAULT_THINKING,
+        cwd: Path = DEFAULT_CWD,
+        enable_shell: bool = True,
+        enable_tools: bool = True,
+        enable_search: bool = True,
+        remote_mcp_url: str | None = None,
+        mcp_servers: list[str] | None = None,
+        offline: bool = False,
+    ) -> None:
+        self.model = model
+        self.thinking = thinking
+        self.cwd = cwd
+        self.enable_shell = enable_shell
+        self.enable_tools = enable_tools
+        self.enable_search = enable_search
+        self.remote_mcp_url = remote_mcp_url
+        self.mcp_servers = list(mcp_servers or [])
+        self.offline = offline
+
+        self._lock = threading.Lock()
+        self._engine: Any = None
+        self._threads: dict[str, dict[str, Any]] = {}
+        self._thread_order: list[str] = []
+
+    def _ensure_engine(self) -> Any:
+        if self.offline:
+            raise RuntimeError("Offline UI mode (--offline) is active; live Neon calls are disabled.")
+        with self._lock:
+            if self._engine is not None:
+                return self._engine
+            from aiStudio_service import AIStudioEngine, EngineConfig, GenerationConfig
+
+            env_map = dict(os.environ)
+            if env_map.get("AI_STUDIO_KEY") and not env_map.get("AI_STUDIO_API_KEY"):
+                env_map["AI_STUDIO_API_KEY"] = env_map["AI_STUDIO_KEY"]
+
+            gen_cfg = GenerationConfig(thinking_level=self.thinking)
+            cfg = EngineConfig(
+                model=self.model,
+                generation_config=gen_cfg,
+                env=env_map,
+                enable_shell=self.enable_shell,
+                enable_tools=self.enable_tools,
+                enable_google_search=self.enable_search,
+                shell_root=str(self.cwd),
+                remote_mcp_url=self.remote_mcp_url,
+                mcp_servers=self.mcp_servers or None,
+                use_memory_bank=False,
+                persist_history=False,
+            )
+            self._engine = AIStudioEngine(cfg)
+            return self._engine
+
+    def _ensure_session(self, thread_id: str | None) -> tuple[str, Any]:
+        engine = self._ensure_engine()
+        with self._lock:
+            tid = thread_id if (thread_id and thread_id in self._threads) else None
+            if tid is None:
+                tid = f"neon-{uuid.uuid4().hex[:10]}"
+                sess = engine.create_session(model=self.model)
+                self._threads[tid] = {
+                    "thread_id": tid,
+                    "title": f"Neon Session ({tid[-6:]})",
+                    "created_at": time.time(),
+                    "updated_at": time.time(),
+                    "session": sess,
+                    "turns": [],
+                }
+                self._thread_order.insert(0, tid)
+            return tid, self._threads[tid]["session"]
+
+    def reset_session(self, thread_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if thread_id and thread_id in self._threads:
+                rec = self._threads[thread_id]
+                rec["turns"] = []
+                rec["updated_at"] = time.time()
+                if self._engine is not None:
+                    rec["session"] = self._engine.create_session(model=self.model)
+                return {"ok": True, "thread_id": thread_id, "cleared": True}
+            self._threads.clear()
+            self._thread_order.clear()
+            return {"ok": True, "thread_id": None, "cleared_all": True}
+
+    def get_summary(self) -> dict[str, Any]:
+        with self._lock:
+            total_turns = sum(len(self._threads[t]["turns"]) for t in self._thread_order)
+            thread_count = len(self._thread_order)
+        return {
+            "model": self.model,
+            "thinking": self.thinking,
+            "offline": self.offline,
+            "memory_mode": "session_only_no_db",
+            "stats": {
+                "thread_count": thread_count,
+                "activity_count": total_turns,
+            },
+        }
+
+    def list_threads(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "thread_id": tid,
+                    "title": self._threads[tid]["title"],
+                    "updated_at": self._threads[tid]["updated_at"],
+                    "activity_count": len(self._threads[tid]["turns"]),
+                }
+                for tid in self._thread_order
+            ]
+
+    def get_thread(self, thread_id: str) -> dict[str, Any]:
+        with self._lock:
+            t = self._threads.get(thread_id)
+            if not t:
+                return {
+                    "thread": {"thread_id": thread_id, "title": thread_id, "activity_count": 0},
+                    "turns": [],
+                }
+            return {
+                "thread": {
+                    "thread_id": t["thread_id"],
+                    "title": t["title"],
+                    "activity_count": len(t["turns"]),
+                },
+                "turns": list(t["turns"]),
+            }
+
+    def ask(
+        self,
+        prompt: str,
+        *,
+        thread_id: str | None = None,
+        attachments: list[str] | None = None,
+        browser_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean = (prompt or "").strip()
+        if not clean:
+            raise ValueError("Prompt cannot be empty.")
+
+        tid, session = self._ensure_session(thread_id)
+        parts: list[str] = [clean]
+        if attachments:
+            parts.append("[Attached files: " + ", ".join(attachments) + "]")
+        if browser_context:
+            ctx_json = json.dumps(browser_context, ensure_ascii=False)[:4000]
+            parts.append(f"[Current browser view context (session only): {ctx_json}]")
+        full_prompt = "\n\n".join(parts)
+
+        result = session.send(full_prompt)
+        reply_text = (getattr(result, "text", None) or str(result)).strip()
+        reply_html = _plain_to_html(reply_text)
+
+        turn = {
+            "turn_id": uuid.uuid4().hex[:12],
+            "prompt_text": clean,
+            "attachments": list(attachments or []),
+            "response_text": reply_text,
+            "response_html": reply_html,
+            "model": self.model,
+            "thinking": self.thinking,
+            "timestamp": time.time(),
+        }
+
+        with self._lock:
+            rec = self._threads[tid]
+            rec["turns"].append(turn)
+            rec["updated_at"] = time.time()
+            if len(rec["turns"]) == 1:
+                rec["title"] = clean[:72]
+
+        return {"thread_id": tid, "turn": turn}
+
+    def resolve_file(self, rel_or_name: str) -> Path | None:
+        if not rel_or_name:
+            return None
+        cand = Path(rel_or_name)
+        if not cand.is_absolute():
+            cand = self.cwd / cand
+        resolved = cand.resolve()
+        try:
+            resolved.relative_to(self.cwd.resolve())
+        except ValueError:
+            return None
+        return resolved if resolved.is_file() else None
+
+    def close(self) -> None:
+        with self._lock:
+            eng = self._engine
+            self._engine = None
+        if eng is not None:
+            for meth in ("close", "shutdown"):
+                fn = getattr(eng, meth, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+
+
+NEON_UI_HTML = r"""<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Gemini Neon — Session Chat</title>
+<style>
+  :root[data-theme="dark"] {
+    --bg:#131314; --rail:#1e1f20; --surface:#1e1f20; --hover:#282a2c;
+    --active:#004a77; --active-fg:#c2e7ff; --user:#282a2c; --border:#333537;
+    --fg:#e3e3e3; --muted:#9aa0a6; --accent:#8ab4f8; --accent-bg:rgba(138,180,248,.14);
+    --code:#1b1c1d; --chip:#2a2b2e;
+  }
+  :root[data-theme="light"] {
+    --bg:#f8fafd; --rail:#eef2f7; --surface:#ffffff; --hover:#e4eaf2;
+    --active:#d3e3fd; --active-fg:#041e49; --user:#e8eef6; --border:#d7dde6;
+    --fg:#1f1f1f; --muted:#5f6368; --accent:#1a73e8; --accent-bg:rgba(26,115,232,.11);
+    --code:#f1f5f9; --chip:#e6ecf5;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.6 "Google Sans","Noto Sans",system-ui,sans-serif; overflow:hidden; }
+  .app { display:flex; height:100vh; width:100vw; }
+  .rail { width:256px; min-width:256px; background:var(--rail); border-right:1px solid var(--border); display:flex; flex-direction:column; transition:width .18s; }
+  .rail.collapsed { width:60px; min-width:60px; }
+  .rail.collapsed .hide-c { display:none!important; }
+  .rail-top { padding:10px; display:flex; flex-direction:column; gap:8px; }
+  .icon-btn { width:34px; height:34px; border-radius:50%; border:none; background:transparent; color:var(--fg); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+  .icon-btn:hover { background:var(--hover); }
+  .new-btn { display:flex; align-items:center; gap:8px; padding:9px 13px; border-radius:22px; border:1px solid var(--border); background:var(--surface); color:var(--fg); font-weight:500; cursor:pointer; }
+  .new-btn:hover { background:var(--accent-bg); color:var(--accent); border-color:var(--accent); }
+  .rail-list { flex:1; overflow-y:auto; padding:4px 8px 12px; }
+  .sec-lbl { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); padding:8px 10px 4px; display:flex; justify-content:space-between; }
+  .t-item { padding:8px 11px; border-radius:16px; cursor:pointer; font-size:13px; display:flex; justify-content:space-between; gap:6px; margin-bottom:2px; }
+  .t-item:hover { background:var(--hover); }
+  .t-item.active { background:var(--active); color:var(--active-fg); font-weight:500; }
+  .t-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+  .rail-foot { border-top:1px solid var(--border); padding:8px 10px; display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--muted); }
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .topbar { height:52px; padding:0 18px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); flex-shrink:0; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:12px; background:var(--surface); color:var(--muted); border:1px solid var(--border); }
+  .scroll { flex:1; overflow-y:auto; padding:18px 24px 28px; }
+  .inner { max-width:780px; margin:0 auto; display:flex; flex-direction:column; gap:22px; }
+  .welcome { max-width:700px; margin:8vh auto 0; }
+  .welcome h1 { font-size:38px; font-weight:500; margin:0 0 6px; background:linear-gradient(90deg,#4285f4,#9b72cb,#d96570); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
+  .banner { padding:12px 15px; border-radius:14px; background:var(--surface); border:1px solid var(--border); font-size:12.5px; color:var(--muted); margin-top:14px; }
+  .turn { display:flex; flex-direction:column; gap:12px; }
+  .u-row { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+  .u-bub { max-width:82%; padding:11px 16px; border-radius:20px 20px 6px 20px; background:var(--user); white-space:pre-wrap; word-break:break-word; -webkit-user-select:text; user-select:text; }
+  .m-row { display:flex; align-items:flex-start; gap:12px; }
+  .m-body { flex:1; min-width:0; -webkit-user-select:text; user-select:text; }
+  .m-body p { margin:0 0 10px; }
+  .m-body p:last-child { margin-bottom:0; }
+  .m-body pre { background:var(--code); border:1px solid var(--border); border-radius:12px; padding:12px; overflow-x:auto; font:12.5px/1.5 monospace; }
+  .m-body code { background:var(--code); padding:1px 5px; border-radius:5px; font:12.5px monospace; }
+  .m-body pre code { background:transparent; padding:0; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:12px; background:var(--chip); border:1px solid var(--border); font-size:12px; }
+  .comp-wrap { padding:8px 24px 16px; flex-shrink:0; }
+  .comp { max-width:780px; margin:0 auto; background:var(--surface); border:1px solid var(--border); border-radius:24px; padding:10px 14px; display:flex; flex-direction:column; gap:8px; -webkit-user-select:text; user-select:text; }
+  .comp:focus-within { border-color:var(--accent); }
+  .comp textarea { width:100%; border:none; background:transparent; color:var(--fg); font:14.5px/1.5 inherit; resize:none; outline:none; max-height:160px; -webkit-user-select:text; user-select:text; }
+  .comp-bar { display:flex; justify-content:space-between; align-items:center; }
+  .send { width:34px; height:34px; border-radius:50%; border:none; background:var(--accent); color:#0b192c; font-weight:700; cursor:pointer; }
+  .send:disabled { opacity:.45; cursor:not-allowed; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail" id="rail">
+    <div class="rail-top">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <button class="icon-btn" id="togRail" title="Toggle sessions">☰</button>
+        <button class="icon-btn hide-c" id="clearBtn" title="Clear current session">🗑</button>
+      </div>
+      <button class="new-btn" id="newBtn"><span>＋</span><span class="hide-c">New session</span></button>
+    </div>
+    <div class="rail-list hide-c">
+      <div class="sec-lbl"><span>Current Sessions</span><span id="sCnt">0</span></div>
+      <div id="sList"></div>
+    </div>
+    <div class="rail-foot">
+      <span class="hide-c" id="scopeFoot">Session-only · No DB</span>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:18px;font-weight:500;">Gemini Neon</span>
+        <span class="pill" id="modelBadge">gemini-4-neon</span>
+        <span class="pill" id="thinkBadge">high</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="pill" id="ctxBadge">Current chat only</span>
+      </div>
+    </header>
+    <div class="scroll" id="scroll"><div id="root"></div></div>
+    <div class="comp-wrap">
+      <div class="comp">
+        <div id="pendFiles" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+        <textarea id="pIn" rows="1" placeholder="Ask Gemini Neon (current session only)..."></textarea>
+        <div class="comp-bar">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <input type="file" id="fPick" multiple style="display:none;" />
+            <button class="icon-btn" id="attBtn" title="Attach file">＋</button>
+            <span class="pill" id="modePill">AI Studio · Neon</span>
+          </div>
+          <button class="send" id="sendBtn" title="Send">↑</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<script>
+const SPARK = `<svg width="22" height="22" viewBox="0 0 28 28" style="flex-shrink:0;margin-top:2px;"><defs><linearGradient id="gN" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285f4"/><stop offset="55%" stop-color="#9b72cb"/><stop offset="100%" stop-color="#d96570"/></linearGradient></defs><path d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z" fill="url(#gN)"/></svg>`;
+const S = { sum:null, threads:[], tid:null, files:[], busy:false };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(p, o={}) { const r = await fetch(p, o); const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d; }
+
+window.setTheme = function(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+};
+
+async function refreshSummaryAndThreads() {
+  S.sum = await api("/api/summary");
+  $("modelBadge").textContent = S.sum.model || "gemini-4-neon";
+  $("thinkBadge").textContent = S.sum.thinking || "high";
+  $("modePill").textContent = S.sum.offline ? "Offline UI" : `AI Studio · ${S.sum.model}`;
+  S.threads = (await api("/api/threads")).threads || [];
+  $("sCnt").textContent = S.threads.length;
+  renderThreads();
+  if (!S.tid && S.threads.length) {
+    await openThread(S.threads[0].thread_id);
+  } else if (!S.tid) {
+    renderWelcome();
+  }
+}
+
+function renderThreads() {
+  $("sList").innerHTML = S.threads.length
+    ? S.threads.map(t => `<div class="t-item ${t.thread_id===S.tid?"active":""}" data-tid="${esc(t.thread_id)}"><span class="t-title">${esc(t.title||t.thread_id)}</span><span style="font-size:11px;opacity:.7;">${t.activity_count||0}</span></div>`).join("")
+    : `<div style="padding:10px;color:var(--muted);font-size:12px;">No turns in current session yet.</div>`;
+  $("sList").querySelectorAll(".t-item").forEach(el => { el.onclick = () => openThread(el.dataset.tid); });
+}
+
+function renderWelcome() {
+  S.tid = null;
+  renderThreads();
+  const m = (S.sum && S.sum.model) || "gemini-4-neon";
+  const th = (S.sum && S.sum.thinking) || "high";
+  $("root").innerHTML = `<div class="welcome"><h1>Hello, Andy</h1><p style="color:var(--muted);font-size:17px;">Gemini Neon (${esc(m)} · thinking: ${esc(th)})</p><div class="banner"><strong>Current chat context only:</strong> No database or external memory bank is read or written. Conversations exist solely in this active session.</div></div>`;
+}
+
+async function openThread(tid) {
+  S.tid = tid;
+  renderThreads();
+  const data = await api(`/api/threads/${encodeURIComponent(tid)}`);
+  const turns = data.turns || [];
+  if (!turns.length) return renderWelcome();
+  $("root").innerHTML = `<div class="inner">` + turns.map(t => {
+    const chips = (t.attachments||[]).map(f => `<span class="chip">📎 ${esc(f)}</span>`).join("");
+    const body = t.response_html || (t.response_text ? `<p>${esc(t.response_text)}</p>` : "");
+    return `<article class="turn"><div class="u-row">${chips?`<div style="display:flex;gap:6px;flex-wrap:wrap;">${chips}</div>`:""}<div class="u-bub">${esc(t.prompt_text||"")}</div></div><div class="m-row">${SPARK}<div class="m-body">${body}</div></div></article>`;
+  }).join("") + `</div>`;
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+}
+
+async function send() {
+  const prompt = $("pIn").value.trim();
+  if (!prompt || S.busy) return;
+  S.busy = true;
+  $("sendBtn").disabled = true;
+  $("pIn").value = "";
+  const attached = [...S.files];
+  S.files = [];
+  $("pendFiles").innerHTML = "";
+  try {
+    const res = await api("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, thread_id: S.tid, attachments: attached }),
+    });
+    S.tid = res.thread_id;
+    await refreshSummaryAndThreads();
+    await openThread(res.thread_id);
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    S.busy = false;
+    $("sendBtn").disabled = false;
+  }
+}
+
+$("togRail").onclick = () => $("rail").classList.toggle("collapsed");
+$("newBtn").onclick = renderWelcome;
+$("clearBtn").onclick = async () => {
+  await api("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ thread_id: S.tid }) });
+  renderWelcome();
+  await refreshSummaryAndThreads();
+};
+$("attBtn").onclick = () => $("fPick").click();
+$("fPick").onchange = (e) => {
+  for (const f of e.target.files) { if (!S.files.includes(f.name)) S.files.push(f.name); }
+  e.target.value = "";
+  $("pendFiles").innerHTML = S.files.map(n => `<span class="chip">📎 ${esc(n)}</span>`).join("");
+};
+$("sendBtn").onclick = send;
+$("pIn").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+refreshSummaryAndThreads();
+</script>
+</body>
+</html>
+"""
+
+
+def _make_handler(backend: SessionOnlyNeonBackend) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            p = urlparse(self.path)
+            try:
+                if p.path in ("/", "/index.html"):
+                    b = NEON_UI_HTML.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(b)))
+                    self.end_headers()
+                    self.wfile.write(b)
+                elif p.path == "/api/health":
+                    self._json({"ok": True, "mode": "session_only_no_db"})
+                elif p.path == "/api/summary":
+                    self._json(backend.get_summary())
+                elif p.path == "/api/threads":
+                    self._json({"threads": backend.list_threads()})
+                elif p.path.startswith("/api/threads/"):
+                    self._json(backend.get_thread(unquote(p.path.removeprefix("/api/threads/"))))
+                elif p.path == "/api/files/":
+                    fp = backend.resolve_file(unquote(p.path.removeprefix("/api/files/")))
+                    if not fp:
+                        self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    data = fp.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", mimetypes.guess_type(fp.name)[0] or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except Exception as exc:
+                self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_POST(self) -> None:
+            p = urlparse(self.path).path
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                if p == "/api/chat":
+                    self._json(
+                        backend.ask(
+                            prompt=str(body.get("prompt") or ""),
+                            thread_id=body.get("thread_id"),
+                            attachments=body.get("attachments") or [],
+                            browser_context=body.get("browser_context"),
+                        )
+                    )
+                elif p == "/api/reset":
+                    self._json(backend.reset_session(body.get("thread_id")))
+                else:
+                    self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except Exception as exc:
+                self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return Handler
+
+
+class NeonDashboardWebPage(QWebEnginePage):
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.featurePermissionRequested.connect(self._on_perm)
+
+    def _on_perm(self, origin: QUrl, feature: QWebEnginePage.Feature) -> None:
+        self.setFeaturePermission(
+            origin, feature, QWebEnginePage.PermissionPolicy.PermissionDeniedByUser
+        )
+
+
+class InstanceGeminiUIWindow(QMainWindow):
+    """v7_dashboard-styled Gemini Neon window without talking-head rendering or audio."""
+
+    def __init__(
+        self,
+        ui_url: str,
+        backend: SessionOnlyNeonBackend,
+        *,
+        maximized: bool = True,
+    ) -> None:
+        super().__init__()
+        self._ui_url = ui_url
+        self._backend = backend
+        self.dark_theme = True
+        self.active_tab = 0
+        self.hovered_tab: int | None = None
+        self.hovered_btn: str | None = None
+        self.pressed_btn: str | None = None
+        self._drag_pos: Any = None
+        self._restore_geom: QRect | None = None
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.resize(1600, 960)
+        self.setMouseTracking(True)
+
+        self.panel_bg = QColor(19, 19, 20, 232)
+
+        self.chat_view = QWebEngineView(self)
+        self.chat_view.setPage(NeonDashboardWebPage(self.chat_view))
+        self.chat_view.page().setBackgroundColor(QColor(0, 0, 0, 0))
+        self.chat_view.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True
+        )
+        self.chat_view.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.JavascriptCanPaste, True
+        )
+        self.chat_view.loadFinished.connect(lambda _ok: self._sync_theme())
+        self.chat_view.setUrl(QUrl(self._ui_url))
+
+        self.browser_panel = BrowserPanel(self)
+        self.browser_panel.set_dark_theme(self.dark_theme)
+        self.browser_panel.hide()
+
+        self.browser_api = BrowserControlServer(self, self.browser_panel)
+        self.browser_api.start()
+
+        self._layout_panels()
+        QShortcut(QKeySequence("F5"), self, activated=self.chat_view.reload)
+        QShortcut(
+            QKeySequence.StandardKey.Cut,
+            self,
+            activated=lambda: self.chat_view.page().triggerAction(QWebEnginePage.WebAction.Cut),
+        )
+        QShortcut(
+            QKeySequence.StandardKey.Copy,
+            self,
+            activated=lambda: self.chat_view.page().triggerAction(QWebEnginePage.WebAction.Copy),
+        )
+        QShortcut(
+            QKeySequence.StandardKey.Paste,
+            self,
+            activated=lambda: self.chat_view.page().triggerAction(QWebEnginePage.WebAction.Paste),
+        )
+
+        if maximized:
+            self.showMaximized()
+
+    def _imax_band(self) -> tuple[int, int, int]:
+        h = max(1, self.height())
+        usable = max(1, h - TITLEBAR_HEIGHT)
+        bar_h = max(12, int(round(usable * IMAX_BAR_RATIO)))
+        mid_y = TITLEBAR_HEIGHT + bar_h
+        mid_h = max(1, h - mid_y - bar_h)
+        return bar_h, mid_y, mid_h
+
+    def _layout_panels(self) -> None:
+        _bar_h, mid_y, mid_h = self._imax_band()
+        left_x = TAB_RAIL_WIDTH
+        right_w = max(200, self.width() - left_x)
+        if self.active_tab == 5:
+            self.chat_view.hide()
+            self.browser_panel.setGeometry(left_x, mid_y, right_w, mid_h)
+            self.browser_panel.show()
+        else:
+            self.browser_panel.hide()
+            self.chat_view.setGeometry(left_x, mid_y, right_w, mid_h)
+            self.chat_view.show()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._layout_panels()
+
+    def _sync_theme(self) -> None:
+        js = f"window.setTheme && window.setTheme({'true' if self.dark_theme else 'false'});"
+        self.chat_view.page().runJavaScript(js)
+        self.browser_panel.set_dark_theme(self.dark_theme)
+
+    def _tab_rects(self) -> list[QRect]:
+        _bar_h, mid_y, _mid_h = self._imax_band()
+        rects: list[QRect] = []
+        y = mid_y + 18
+        row_h = 36
+        gap = 4
+        for _ in TABS:
+            rects.append(QRect(8, y, TAB_RAIL_WIDTH - 16, row_h))
+            y += row_h + gap
+        return rects
+
+    def _button_rects(self) -> dict[str, QRect]:
+        top = (TITLEBAR_HEIGHT - TITLEBAR_BTN_DIAM) // 2
+        x = self.width() - TITLEBAR_RIGHT_MARGIN - TITLEBAR_BTN_DIAM
+        out: dict[str, QRect] = {}
+        for name in ("close", "maximize", "minimize"):
+            out[name] = QRect(x, top, TITLEBAR_BTN_DIAM, TITLEBAR_BTN_DIAM)
+            x -= TITLEBAR_BTN_DIAM + TITLEBAR_BTN_GAP
+        return out
+
+    def _draw_tab_icon(self, p: QPainter, idx: int, cx: float, cy: float, fg: QColor) -> None:
+        pen = QPen(fg, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if idx == 0:
+            p.drawRoundedRect(QRectF(cx - 6.0, cy - 5.0, 12.0, 9.5), 2.5, 2.5)
+        elif idx == 1:
+            path = QPainterPath()
+            path.moveTo(cx - 6.0, cy - 3.5)
+            path.lineTo(cx - 1.5, cy - 3.5)
+            path.lineTo(cx, cy - 1.5)
+            path.lineTo(cx + 6.0, cy - 1.5)
+            path.lineTo(cx + 6.0, cy + 4.5)
+            path.lineTo(cx - 6.0, cy + 4.5)
+            path.closeSubpath()
+            p.drawPath(path)
+        elif idx == 2:
+            p.drawLine(QPointF(cx - 5.5, cy - 3.5), QPointF(cx + 5.5, cy - 3.5))
+            p.drawLine(QPointF(cx - 5.5, cy), QPointF(cx + 5.5, cy))
+            p.drawLine(QPointF(cx - 5.5, cy + 3.5), QPointF(cx + 3.0, cy + 3.5))
+        elif idx == 3:
+            p.drawEllipse(QPointF(cx, cy), 3.0, 3.0)
+            p.drawEllipse(QPointF(cx, cy), 5.6, 5.6)
+        elif idx == 4:
+            p.drawEllipse(QPointF(cx - 4.0, cy), 2.2, 2.2)
+            p.drawEllipse(QPointF(cx + 4.0, cy - 3.5), 2.2, 2.2)
+            p.drawEllipse(QPointF(cx + 4.0, cy + 3.5), 2.2, 2.2)
+            p.drawLine(QPointF(cx - 2.0, cy - 0.8), QPointF(cx + 2.0, cy - 2.8))
+            p.drawLine(QPointF(cx - 2.0, cy + 0.8), QPointF(cx + 2.0, cy + 2.8))
+        else:
+            p.drawEllipse(QPointF(cx, cy), 5.8, 5.8)
+            p.drawLine(QPointF(cx - 5.6, cy), QPointF(cx + 5.6, cy))
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        bar_h, mid_y, mid_h = self._imax_band()
+
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(0, mid_y, w, mid_h, self.panel_bg)
+
+        active_bg = QColor(0, 74, 119, 235) if self.dark_theme else QColor(211, 227, 253, 245)
+        active_fg = QColor(194, 231, 255, 255) if self.dark_theme else QColor(4, 30, 73, 255)
+        idle_fg = QColor(227, 227, 227, 215) if self.dark_theme else QColor(31, 31, 31, 215)
+        hover_bg = QColor(40, 42, 44, 190) if self.dark_theme else QColor(228, 234, 242, 200)
+        accent_col = QColor(138, 180, 248, 255) if self.dark_theme else QColor(26, 115, 232, 255)
+
+        for idx, (label, rect) in enumerate(zip(TABS, self._tab_rects())):
+            is_act = idx == self.active_tab
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            if is_act:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(active_bg)
+                p.drawRoundedRect(QRectF(rect), 16.0, 16.0)
+                p.fillRect(QRectF(rect.x(), rect.y() + 6, 3.0, rect.height() - 12), accent_col)
+                fg = active_fg
+            else:
+                if idx == self.hovered_tab:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(hover_bg)
+                    p.drawRoundedRect(QRectF(rect), 16.0, 16.0)
+                fg = idle_fg
+
+            self._draw_tab_icon(p, idx, rect.x() + 20.0, rect.y() + rect.height() / 2.0, fg)
+            p.setPen(fg)
+            p.drawText(
+                QRect(rect.x() + 36, rect.y(), rect.width() - 44, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                label,
+            )
+
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(0, TITLEBAR_HEIGHT, w, bar_h, IMAX_BAR_COLOR)
+        p.fillRect(0, h - bar_h, w, bar_h, IMAX_BAR_COLOR)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.fillRect(0, mid_y, w, 1, IMAX_EDGE_COLOR)
+        p.fillRect(0, mid_y + mid_h - 1, w, 1, IMAX_EDGE_COLOR)
+
+        grad = QLinearGradient(0.0, 0.0, 0.0, float(TITLEBAR_HEIGHT))
+        grad.setColorAt(0.0, QColor(58, 58, 60, 255))
+        grad.setColorAt(1.0, QColor(42, 42, 44, 255))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(0, 0, w, TITLEBAR_HEIGHT, grad)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        palette = {
+            "minimize": QColor(254, 188, 46),
+            "maximize": QColor(40, 200, 64),
+            "close": QColor(255, 95, 87),
+        }
+        for name, rect in self._button_rects().items():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(palette[name])
+            p.drawEllipse(QRectF(rect))
+
+        p.end()
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        pos = event.position().toPoint()
+        new_hover_tab = next((i for i, r in enumerate(self._tab_rects()) if r.contains(pos)), None)
+        new_hover_btn = next((k for k, r in self._button_rects().items() if r.contains(pos)), None)
+        if new_hover_tab != self.hovered_tab or new_hover_btn != self.hovered_btn:
+            self.hovered_tab = new_hover_tab
+            self.hovered_btn = new_hover_btn
+            self.update()
+        if self._drag_pos is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            if self.windowHandle() and hasattr(self.windowHandle(), "startSystemMove"):
+                self.windowHandle().startSystemMove()
+                self._drag_pos = None
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            for name, rect in self._button_rects().items():
+                if rect.contains(pos):
+                    self.pressed_btn = name
+                    self.update()
+                    return
+            for idx, rect in enumerate(self._tab_rects()):
+                if rect.contains(pos):
+                    if idx == 3:
+                        self.dark_theme = not self.dark_theme
+                        self.panel_bg = (
+                            QColor(19, 19, 20, 232)
+                            if self.dark_theme
+                            else QColor(248, 250, 253, 236)
+                        )
+                        self._sync_theme()
+                    else:
+                        self.active_tab = idx
+                        self._layout_panels()
+                    self.update()
+                    return
+            if pos.y() < TITLEBAR_HEIGHT:
+                self._drag_pos = pos
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.pressed_btn:
+            pos = event.position().toPoint()
+            btn = self.pressed_btn
+            self.pressed_btn = None
+            if self._button_rects().get(btn, QRect()).contains(pos):
+                if btn == "close":
+                    self.close()
+                elif btn == "minimize":
+                    self.showMinimized()
+                elif btn == "maximize":
+                    if self.isMaximized():
+                        self.showNormal()
+                        if self._restore_geom is not None:
+                            self.setGeometry(self._restore_geom)
+                    else:
+                        self._restore_geom = self.geometry()
+                        self.showMaximized()
+            self.update()
+            return
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        for fn in (
+            lambda: self.browser_api.stop(),
+            lambda: self.browser_panel.cleanup(),
+            lambda: self._backend.close(),
+        ):
+            try:
+                fn()
+            except Exception:
+                pass
+        super().closeEvent(event)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="instance-gemini-ui",
+        description="v7_dashboard-style Gemini Neon UI without talking-head rendering or audio, scoped to current chat only.",
+    )
+    ap.add_argument("-m", "--model", default=DEFAULT_MODEL, help=f"Gemini Neon model (default: {DEFAULT_MODEL})")
+    ap.add_argument("-t", "--thinking", default=DEFAULT_THINKING, help=f"Thinking level (default: {DEFAULT_THINKING})")
+    ap.add_argument("--cwd", default=str(DEFAULT_CWD), help="Workspace root for optional shell/file tools.")
+    ap.add_argument("--remote-mcp", default=None, help="Optional remote MCP URL for current session.")
+    ap.add_argument("--mcp", action="append", default=[], help="Optional local MCP server spec (repeatable).")
+    ap.add_argument("--no-shell", action="store_true", help="Disable workspace shell tools.")
+    ap.add_argument("--no-tools", action="store_true", help="Disable extra function tools.")
+    ap.add_argument("--no-search", action="store_true", help="Disable Google Search grounding.")
+    ap.add_argument("--offline", action="store_true", help="Run UI without calling live AI Studio API.")
+    ap.add_argument("--windowed", action="store_true", help="Start non-maximized.")
+    args = ap.parse_args()
+
+    backend = SessionOnlyNeonBackend(
+        model=args.model,
+        thinking=args.thinking,
+        cwd=Path(args.cwd),
+        enable_shell=not args.no_shell,
+        enable_tools=not args.no_tools,
+        enable_search=not args.no_search,
+        remote_mcp_url=args.remote_mcp,
+        mcp_servers=args.mcp,
+        offline=args.offline,
+    )
+
+    srv = ThreadingHTTPServer(("localhost", 0), _make_handler(backend))
+    ui_url = f"http://localhost:{srv.server_address[1]}/"
+    threading.Thread(target=srv.serve_forever, daemon=True, name="neon-ui-http").start()
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("instance-gemini-ui")
+    app.setDesktopFileName("instance-gemini-ui")
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+
+    win = InstanceGeminiUIWindow(ui_url, backend, maximized=not args.windowed)
+    win.show()
+
+    try:
+        return app.exec()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        backend.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
