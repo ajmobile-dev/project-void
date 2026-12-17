@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, "/python/custom_libs")
-from gemma_engine import (MODES, free_models, Engine, EngineError, Session, SqliteStore,  # noqa: E402
-                          Waiter, replay, system_text)
+from gemma_engine import (DEFAULT_MODEL, MODES, free_models, Engine, EngineError, Session, SqliteStore,  # noqa: E402
+                          Waiter, replay, system_text, thinking_levels)
 
 WHERE = ("You are talking directly with Andy in his desktop app. Each tool call shows him a card; actions with side "
          "effects run only when he clicks Allow. Your final text is shown to him as your reply.")
@@ -50,7 +50,15 @@ class Server:
     def info(self, s: Session) -> dict[str, Any]:
         return {"sessionId": s.id,
                 "models": {"availableModels": self.models, "currentModelId": s.model},
-                "modes": {"availableModes": MODES, "currentModeId": s.mode}}
+                "modes": {"availableModes": MODES, "currentModeId": s.mode},
+                "configOptions": self.config_options(s)}
+
+    @staticmethod
+    def config_options(s: Session) -> list[dict[str, Any]]:
+        """ACP session config options: the thinking level, as agy offers it (category thought_level)."""
+        levels = thinking_levels(s.model or DEFAULT_MODEL)
+        return [{"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select",
+                 "currentValue": s.thinking or "high", "options": [{"value": v, "name": n} for v, n in levels]}]
 
     # ---- requests ---------------------------------------------------------
     def handle(self, msg: dict[str, Any]) -> None:
@@ -91,6 +99,9 @@ class Server:
             return self.info(s)
         if method == "session/list":
             return {"sessions": self.store.list()}
+        if method == "_v8/set_cwd":   # the v8 dashboard's folder chip: the working folder changes in place
+            self.session(p["sessionId"]).cwd = str(p["cwd"])
+            return {}
         if method == "session/load":
             s = self.session(p["sessionId"])
             for u in replay(s):
@@ -99,8 +110,18 @@ class Server:
         if method == "session/set_model":
             if not any(m["modelId"] == p.get("modelId") for m in self.models):
                 raise EngineError("unknown model")
-            self.session(p["sessionId"]).model = p["modelId"]
+            s = self.session(p["sessionId"])
+            s.model = p["modelId"]
+            if s.thinking and s.thinking not in dict(thinking_levels(s.model)):
+                s.thinking = ""                  # e.g. medium on Gemini, then a Gemma model: back to its default
+            self.update(s.id, {"sessionUpdate": "config_option_update", "configOptions": self.config_options(s)})
             return {}
+        if method == "session/set_config_option":
+            s = self.session(p["sessionId"])
+            if p.get("configId") != "thought_level" or p.get("value") not in dict(thinking_levels(s.model or DEFAULT_MODEL)):
+                raise EngineError("unknown config option or value")
+            s.thinking = "" if p["value"] == "high" else p["value"]
+            return {"configOptions": self.config_options(s)}
         if method == "session/set_mode":
             if not any(m["id"] == p.get("modeId") for m in MODES):
                 raise EngineError("unknown mode")

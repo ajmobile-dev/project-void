@@ -7,31 +7,47 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body data-pickers="panel">
+<!-- Void desktop only: one tab per connection (docs/references/v8-connections/connection-tabs-mockup.svg) -->
+<div id="connBar" class="conn-bar">
+  <div id="connTabs" class="conn-tabs"></div>
+  <button id="connAdd" class="conn-add" title="Add a new connection">+</button>
+</div>
 <div id="app" class="empty">
   <nav id="tabs" class="tabs" aria-label="Sections">
     <button class="tab active" data-tab="dashboard"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span>Dashboard</span></button>
+    <!-- Dashboard's children (Andy's reference docs/references/v8-tabs/, 12-17): they slide down and fade in when
+         Dashboard is chosen, and fold away when another tab is. -->
+    <div id="dashKids" class="tree open">
+      <button class="tree-node" data-node="chat"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2Z"/></svg><span>Chats</span></button>
+      <div class="tree-kids">
+        <button id="newChatBtn" class="new-chat" title="New chat">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="label">New chat</span>
+        </button>
+        <div class="nav-label label">History</div>
+        <div class="chat-search label">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+          <input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false">
+          <button id="chatSearchClear" class="hidden" title="Clear search">✕</button>
+        </div>
+        <nav id="recent"></nav>
+      </div>
+      <button class="tree-node last" data-node="inbox"><svg viewBox="0 0 16 16"><path d="M2 9.5 4 3.5h8l2 6v3H2Z"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg><span>MCP Chat/Inbox</span></button>
+      <div class="tree-kids">
+        <label class="tree-check"><input type="checkbox" id="inboxToggle"><span>Show/hide inboxes</span></label>
+      </div>
+    </div>
     <button class="tab" data-tab="instructions"><svg viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="12" rx="1.8"/><path d="M5.5 5.6h5M5.5 8.4h5M5.5 11.2h3.3"/></svg><span>Instruction Sets</span></button>
-    <!-- v8: the dash's panels (Qt widgets beside the page) -->
+    <!-- v8: v7's tabs. Each opens its view in this middle column, like Instruction Sets. -->
     <button class="tab" data-tab="files"><svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2Z"/></svg><span>Filesystem</span></button>
     <button class="tab" data-tab="browser"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14M8 2C6.2 3.7 5.4 5.7 5.4 8s.8 4.3 2.6 6"/></svg><span>Browser</span></button>
-    <button class="tab" data-tab="hub"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2Z"/></svg><span>MCP Chat</span></button>
     <button class="tab" data-tab="settings"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/></svg><span>Settings</span></button>
   </nav>
-  <aside id="sidebar">
+  <!-- the desk's sidebar: its chat list is under Dashboard now; kept (hidden) for the menu button and renderer line -->
+  <aside id="sidebar" hidden>
     <div class="logo">
       <button id="menuBtn" class="icon-btn" title="Collapse menu"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
       <span class="mark"></span><span class="label" data-agent>Gemma</span><span class="label tag">Studio</span>
     </div>
-    <button id="newChatBtn" class="new-chat" title="New chat">
-      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="label">New chat</span>
-    </button>
-    <div class="nav-label label">History</div>
-    <div class="chat-search label">
-      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
-      <input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false">
-      <button id="chatSearchClear" class="hidden" title="Clear search">✕</button>
-    </div>
-    <nav id="recent"></nav>
     <div class="side-foot label"><div id="backend" class="backend"></div></div>
   </aside>
 
@@ -58,44 +74,37 @@
           </div>
           <div id="chat"></div>
         </section>
-
-        <footer id="composer">
-          <div class="pill" id="pill" data-autosend-pause="1.5">
-            <textarea id="input" rows="1" placeholder="Type something" data-placeholder="Type something for {agent}" spellcheck="true"></textarea>
-            <canvas id="voiceWave" class="voice-wave" aria-hidden="true"></canvas>
-            <div class="pill-row">
-              <div class="pill-left">
-                <button id="modeBtn" class="chip" title="Approval mode">
-                  <svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/></svg>
-                  <span id="modeName">Ask first</span>
-                </button>
-                <div class="picker up hidden" id="voicePicker">
-                  <button id="voiceBtn" class="chip" title="Spoken replies">
-                    <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9Z"/><path class="wave1" d="M16 9a4 4 0 0 1 0 6"/><path class="wave2" d="M18.5 6.5a8 8 0 0 1 0 11"/></svg>
-                    <span id="voiceName">Voice off</span>
-                  </button>
-                  <div id="voiceMenu" class="menu hidden"></div>
-                </div>
-                <div class="echo-ctl hidden" id="echoCtl" title="Echo on the spoken voice: 0 is dry, higher is a longer echo">
-                  <label class="echo-toggle"><input type="checkbox" id="echoOn"><span class="sw"></span><span>Echo</span></label>
-                  <input type="range" id="echoAmt" min="0" max="0.25" step="0.005" value="0" aria-label="Echo amount">
-                  <span id="echoVal" class="echo-val">0.00</span>
-                </div>
+        <!-- MCP Chat/Inbox under the chat (Show/hide inboxes): it slides up from the bottom; the dash lays the hub
+             panel over #inboxSlot -->
+        <div id="inboxPane" class="inbox-pane">
+          <div class="instr-handle" id="inboxHandle" title="Drag to resize"></div>
+          <div id="inboxSlot" class="inbox-slot">
+            <!-- the MCP Chat/Inbox (Andy's reference docs/references/v8-tabs/mcp-inbox-20261217.png); moved into
+                 #inboxFull when MCP Chat/Inbox is opened full height -->
+            <section id="mx" class="mx">
+              <header class="mx-head">
+                <button id="mxCompose" class="mx-compose"><span class="mx-plus">+</span>Compose</button>
+                <div class="mx-title"><div><b>MCP Message Exchange</b><span id="mxDot" class="mx-dot"></span></div>
+                  <div id="mxStatus" class="mx-sub">Loading…</div></div>
+                <span class="grow"></span>
+                <button id="mxClear" class="mx-btn">Clear view</button>
+                <button id="mxNewer" class="mx-btn" disabled>‹&nbsp; Newer</button>
+                <button id="mxOlder" class="mx-btn" disabled>Older &nbsp;›</button>
+              </header>
+              <div id="mxBody" class="mx-body">
+                <div id="mxList" class="mx-list"></div>
+                <div id="mxHandle" class="mx-handle hidden" title="Drag to resize"></div>
+                <div id="mxRead" class="mx-read hidden"></div>
               </div>
-              <div class="pill-right">
-                <button id="micBtn" class="icon-btn mic" title="Speak">
-                  <span class="ring" id="micRing"></span>
-                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-                </button>
-                <button id="sendBtn" class="run" title="Run (Enter)" disabled>
-                  <span class="i-send">Run <kbd>↵</kbd></span>
-                  <span class="i-stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>Stop</span>
-                </button>
+              <div id="mxComposer" class="mx-composer hidden">
+                <div class="mx-row"><span class="mx-k">From</span><span id="mxFrom" class="mx-v"></span></div>
+                <div class="mx-row"><span class="mx-k">To</span><select id="mxTo"></select><span id="mxKind" class="mx-kind"></span></div>
+                <textarea id="mxText" rows="4" placeholder="Write a message"></textarea>
+                <div class="mx-row end"><button id="mxCancel" class="mx-btn">Cancel</button><button id="mxSend" class="mx-btn primary">Send</button></div>
               </div>
-            </div>
+            </section>
           </div>
-          <div class="disclaimer"><span data-agent>Gemma</span> runs real tools on this machine. Read each card before you allow it.</div>
-        </footer>
+        </div>
       </section>
 
       <aside id="panel">
@@ -164,6 +173,139 @@
       </div>
     </div>
   </section>
+
+  <!-- v8: the view of the Filesystem, Browser or MCP Chat tab. The dash lays v7's panel over #panelSlot. -->
+  <section id="panelView" class="instr hidden">
+    <header class="instr-head"><h2 id="panelTitle">Filesystem</h2><span id="panelSub" class="instr-applies"></span></header>
+    <div id="panelSlot" class="panel-slot"></div>
+  </section>
+
+  <!-- MCP Chat/Inbox opened full height (the Dashboard child); #mx moves in here -->
+  <section id="inboxFull" class="instr hidden"></section>
+
+  <section id="settingsView" class="instr hidden">
+    <header class="instr-head"><h2>Settings</h2><span class="instr-applies">Saved for the next start.</span></header>
+    <div class="set-body">
+      <div class="set-group conn-group" id="connGroup">
+        <div class="instr-bar"><span class="instr-title">Connection</span><span class="grow"></span><span id="connStateTag" class="pill-count"></span></div>
+        <div class="conn-row">
+          <div class="conn-file"><input id="connPath" type="text" readonly placeholder="path to connection.json"><button id="connBrowse" class="conn-browse">Browse...</button></div>
+          <button id="connGo" class="conn-go" disabled>Connect</button>
+        </div>
+        <div id="connHint" class="instr-hint">Load a valid connection configuration profile to activate the dashboard.</div>
+        <div id="connData" class="set-info hidden"></div>
+      </div>
+      <div class="set-group lockable">
+        <div class="instr-bar"><span class="instr-title">Theme</span></div>
+        <div class="set-seg" id="setTheme">
+          <button data-theme="light">Light</button><button data-theme="dark">Dark</button>
+        </div>
+      </div>
+      <div class="set-group lockable">
+        <div class="instr-bar"><span class="instr-title">Window opacity</span><span class="grow"></span><span id="setOpacityVal" class="pill-count">100%</span></div>
+        <input id="setOpacity" type="range" min="50" max="100" step="1" value="100">
+      </div>
+      <div class="set-group lockable">
+        <div class="instr-bar"><span class="instr-title">Where v8 keeps its data</span></div>
+        <div id="setInfo" class="set-info"></div>
+        <div class="instr-hint">Approvals, Full autonomy, the model and the voice are in the chat's Run settings.</div>
+      </div>
+    </div>
+  </section>
+  <!-- v8 (Andy, 12-17): the prompt box lives in the right-hand column, at its foot; it acts on the chat that is
+       highlighted under Dashboard. The rest of the column stays blank for the head. -->
+  <!-- a connection other than the first: its chat, driven by the first model -->
+  <section id="connView" class="instr hidden">
+    <header class="instr-head"><h2 id="connViewTitle">Connection</h2><span id="connViewSub" class="instr-applies"></span></header>
+    <div id="connChat" class="conn-chat"></div>
+  </section>
+  <aside id="stage">
+    <div id="lockNote" class="lock-note">
+      <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15v2"/></svg>
+      <div class="lock-title" id="lockTitle">Console Unconfigured</div>
+      <div class="lock-sub" id="lockSub">Connect a profile to unlock agent controls</div>
+    </div>
+        <footer id="composer">
+          <!-- Prompt box laid out from Andy's reference (docs/references/v8-prompt/, 12-16): context and voice on top,
+               the text in the middle, model, thinking and Run underneath -->
+          <div class="pill" id="pill" data-autosend-pause="1.5">
+            <div class="pill-row pill-top">
+              <div class="pill-left">
+                <span class="chip ghost" id="hostChip" title="Tools run on this machine">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>
+                  <span id="hostName">This computer</span>
+                </span>
+                <span class="chip-sep"></span>
+                <button class="chip ghost" id="dirChip" title="Working folder: click to change">
+                  <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                  <span id="dirName">python</span>
+                </button>
+                <span class="chip-sep"></span>
+                <button id="modeBtn" class="chip mode" title="Approval mode">
+                  <svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span id="modeName">Ask first</span>
+                </button>
+                <button id="moreBtn" class="chip ghost dots" title="Run settings">
+                  <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
+                </button>
+              </div>
+              <div class="pill-right">
+                <button id="micBtn" class="sq mic" title="Turn on live listening">
+                  <span class="ring" id="micRing"></span>
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                </button>
+                <div class="picker up hidden" id="voicePicker">
+                  <button id="voiceBtn" class="chip boxed" title="Spoken replies">
+                    <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9Z"/><path class="wave1" d="M16 9a4 4 0 0 1 0 6"/><path class="wave2" d="M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+                    <span id="voiceName">Voice off</span>
+                  </button>
+                  <div id="voiceMenu" class="menu hidden"></div>
+                </div>
+                <div class="echo-ctl hidden" id="echoCtl" title="Echo on the spoken voice: click Echo to turn it on or off; 0 is dry, higher is a longer echo">
+                  <label class="echo-toggle"><input type="checkbox" id="echoOn"><span class="sw"></span>
+                    <svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg><span>Echo</span></label>
+                  <input type="range" id="echoAmt" min="0" max="0.25" step="0.005" value="0" aria-label="Echo amount">
+                  <span id="echoVal" class="echo-val">0.00</span>
+                </div>
+              </div>
+            </div>
+            <div class="pill-mid">
+              <div id="stagedRow" class="staged hidden" title="These go to the model with your next message (once per chat)"></div>
+              <textarea id="input" rows="1" placeholder="Type something" data-placeholder="Type something for {agent}" spellcheck="true"></textarea>
+              <canvas id="voiceWave" class="voice-wave" aria-hidden="true"></canvas>
+            </div>
+            <div class="pill-row pill-bottom">
+              <div class="pill-left">
+                <button id="attachBtn" class="sq" title="Add files">
+                  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+                <div class="picker up" id="promptModelPicker">
+                  <button id="promptModelBtn" class="chip boxed" title="Model">
+                    <span id="promptModelName">Model</span>
+                    <svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="promptModelMenu" class="menu hidden"></div>
+                </div>
+                <div class="picker up" id="thinkPicker">
+                  <button id="thinkBtn" class="chip boxed" title="Thinking level">
+                    <svg viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 0V5a2 2 0 0 0-3-1Z"/><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 0"/></svg>
+                    <span id="thinkName">Thinking</span>
+                    <svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="thinkMenu" class="menu hidden"></div>
+                </div>
+              </div>
+              <div class="pill-right">
+                <button id="sendBtn" class="run" title="Run (Enter)" disabled>
+                  <span class="i-send">Run <svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+                  <span class="i-stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>Stop</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="disclaimer"><span data-agent>Gemma</span> runs real tools on this machine. Read each card before you allow it.</div>
+        </footer>
+  </aside>
 </div>
 <div id="toast" class="toast hidden"></div>
 <script src="qrc:///qtwebchannel/qwebchannel.js"></script>

@@ -31,6 +31,22 @@ import requests
 ROOT = Path("/python")
 CONFIG = Path(os.environ.get("VOID_DESK_CONFIG") or ROOT / "configs" / "init.void-desk.json")
 STATE = Path.home() / ".local/state/gideon-desk"
+THINKING_FILE = STATE / "void-thinking.json"     # {"budget": N}: the Void desk's thinking level, kept across starts
+
+
+def load_thinking_budget() -> int:
+    try:
+        return int(json.loads(THINKING_FILE.read_text()).get("budget", -1))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return -1
+
+
+def save_thinking_budget(budget: int) -> None:
+    try:
+        THINKING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        THINKING_FILE.write_text(json.dumps({"budget": int(budget)}))
+    except OSError:
+        pass
 BUNDLED_LLAMA = Path("/ajmobile/android-studio/plugins/gemini/resources/llamacpp/llama-server")
 SKIP = ("mmproj", "mtp-", "imatrix")      # GGUF files that are not chat models
 
@@ -73,6 +89,9 @@ class Runtime:
         self.broker: subprocess.Popen | None = None
         self.adopted = False          # a llama-server we did not start: never stopped or switched by us
         self.remote = bool(self.desk.get("remote"))   # llama-server on another machine (void_desk.remote)
+        # llama-server's --reasoning-budget: tokens of thinking per reply, -1 for no limit. The broker asks for
+        # thinking on every request and its interface is frozen, so the level is set here, server-wide (12-16).
+        self.thinking_budget = load_thinking_budget()
         self.lock = threading.RLock()
         self._spawns: queue.Queue = queue.Queue()
         threading.Thread(target=self._spawner, name="void-runtime-spawner", daemon=True).start()
@@ -180,6 +199,21 @@ class Runtime:
             self.model = model
             self._start_llama(progress, timeout)
 
+    def set_thinking_budget(self, budget: int, progress: Progress = lambda _: None, timeout: float = 900) -> None:
+        """Restart llama-server with another thinking budget (the model reloads; the broker stays)."""
+        with self.lock:
+            budget = int(budget)
+            if budget == self.thinking_budget and self.healthy():
+                return
+            if self.adopted or self.remote:
+                raise RuntimeError_("llama-server was started outside the desk; set its --reasoning-budget there")
+            self.thinking_budget = budget
+            save_thinking_budget(budget)
+            if self.llama:
+                self._stop(self.llama)
+                self.llama = None
+                self._start_llama(progress, timeout)
+
     def stop(self) -> None:
         with self.lock:
             self._stop(self.broker)
@@ -202,6 +236,8 @@ class Runtime:
         mmproj = self.desk.get("mmproj")
         cmd += ["--mmproj", mmproj] if mmproj else ["--no-mmproj"]
         cmd += [str(a) for a in self.desk.get("extra_args") or []]
+        if self.thinking_budget >= 0:
+            cmd += ["--reasoning-budget", str(self.thinking_budget)]
         progress(f"Loading {model_name(path.name)} in llama-server…")
         self.llama = self._spawn(cmd, "void-llama.log")
         self._wait(lambda: self.healthy(), self.llama, "llama-server", timeout, progress)

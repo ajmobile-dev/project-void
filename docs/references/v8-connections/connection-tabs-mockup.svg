@@ -1,0 +1,245 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1020" width="100%" height="100%" style="background:#111215; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <defs>
+    <!-- Gradients & Filters -->
+    <linearGradient id="sliderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4a5568" />
+      <stop offset="100%" stop-color="#4a5568" />
+    </linearGradient>
+    <filter id="lockGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#000000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <!-- ==================== TOP TAB STRIP ==================== -->
+  <rect x="0" y="0" width="1920" height="42" fill="#111215" />
+
+  <!-- Active Manila Folder Tab: <new connection> -->
+  <path d="
+    M 0,42 
+    L 16,42 
+    Q 24,42 28,34 
+    L 38,14 
+    Q 42,8 50,8 
+    L 214,8 
+    Q 222,8 226,14 
+    L 236,34 
+    Q 240,42 248,42 
+    L 1920,42
+  " fill="none" stroke="#2c2e36" stroke-width="1.5" />
+
+  <!-- Tab Interior Fill (merges into window) -->
+  <path d="
+    M 16,42 
+    Q 24,42 28,34 
+    L 38,14 
+    Q 42,8 50,8 
+    L 214,8 
+    Q 222,8 226,14 
+    L 236,34 
+    Q 240,42 248,42 
+    L 248,46
+    L 16,46 
+    Z
+  " fill="#18191e" />
+
+  <!-- Tab Label -->
+  <g transform="translate(48, 17)">
+    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A.5.5 0 0 0 9.414 5H14.5A1.5 1.5 0 0 1 16 6.5v6a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 2 12.5v-8z" fill="#717684" />
+    <text x="24" y="13" fill="#e1e3e8" font-size="12.5" font-family="'JetBrains Mono', monospace" font-weight="500">&lt;new connection&gt;</text>
+  </g>
+
+  <!-- ==================== MAIN PAGE CONTAINER ==================== -->
+  <g transform="translate(0, 42)">
+
+    <!-- ========== 1. LEFT SIDEBAR (LOCKED / GREYED OUT TABS) ========== -->
+    <rect x="0" y="0" width="180" height="978" fill="#18191e" />
+    <line x1="180" y1="0" x2="180" y2="978" stroke="#25272e" stroke-width="1" />
+
+    <g transform="translate(16, 24)">
+      <!-- Dashboard (Disabled) -->
+      <g transform="translate(0, 0)" opacity="0.25">
+        <rect x="2" y="2" width="6" height="6" rx="1" fill="#7d828f" />
+        <rect x="10" y="2" width="6" height="6" rx="1" fill="#7d828f" />
+        <rect x="2" y="10" width="6" height="6" rx="1" fill="#7d828f" />
+        <rect x="10" y="10" width="6" height="6" rx="1" fill="#7d828f" />
+        <text x="28" y="14" fill="#8e93a0" font-size="13">Dashboard</text>
+      </g>
+
+      <!-- Instruction Sets (Disabled) -->
+      <g transform="translate(0, 36)" opacity="0.25">
+        <rect x="2" y="2" width="14" height="14" rx="2" fill="none" stroke="#7d828f" stroke-width="1.5" />
+        <line x1="5" y1="6" x2="13" y2="6" stroke="#7d828f" stroke-width="1.5" />
+        <line x1="5" y1="10" x2="10" y2="10" stroke="#7d828f" stroke-width="1.5" />
+        <text x="28" y="14" fill="#8e93a0" font-size="13">Instruction Sets</text>
+      </g>
+
+      <!-- Filesystem (Disabled) -->
+      <g transform="translate(0, 72)" opacity="0.25">
+        <path d="M2 4a2 2 0 0 1 2-2h3.172a2 2 0 0 1 1.414.586L9.414 3.414A1 1 0 0 0 10.121 4H14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4z" fill="none" stroke="#7d828f" stroke-width="1.5" />
+        <text x="28" y="14" fill="#8e93a0" font-size="13">Filesystem</text>
+      </g>
+
+      <!-- Browser (Disabled) -->
+      <g transform="translate(0, 108)" opacity="0.25">
+        <circle cx="9" cy="9" r="7" fill="none" stroke="#7d828f" stroke-width="1.5" />
+        <ellipse cx="9" cy="9" rx="3.5" ry="7" fill="none" stroke="#7d828f" stroke-width="1.2" />
+        <line x1="2" y1="9" x2="16" y2="9" stroke="#7d828f" stroke-width="1.2" />
+        <text x="28" y="14" fill="#8e93a0" font-size="13">Browser</text>
+      </g>
+
+      <!-- Settings (Active Target View) -->
+      <g transform="translate(0, 144)">
+        <circle cx="9" cy="9" r="6" fill="none" stroke="#7096e8" stroke-width="1.5" />
+        <path d="M9 1v2M9 15v2M1 9h2M15 9h2M3.3 3.3l1.4 1.4M13.3 13.3l1.4 1.4M3.3 14.7l1.4-1.4M13.3 4.7l1.4-1.4" stroke="#7096e8" stroke-width="1.5" stroke-linecap="round"/>
+        <text x="28" y="14" fill="#93b1f8" font-size="13" font-weight="500">Settings</text>
+      </g>
+    </g>
+
+    <!-- ========== 2. SETTINGS PANEL ========== -->
+    <rect x="180" y="0" width="700" height="978" fill="#1b1c21" />
+    <line x1="880" y1="0" x2="880" y2="978" stroke="#25272e" stroke-width="1" />
+
+    <g transform="translate(204, 28)">
+      <!-- Header -->
+      <text x="0" y="20" fill="#ffffff" font-size="20" font-weight="600">Settings</text>
+      <text x="86" y="19" fill="#656976" font-size="12">Saved for the next start.</text>
+      <line x1="0" y1="36" x2="650" y2="36" stroke="#25272e" stroke-width="1" />
+
+      <!-- ================= ACTIVE ROW: CONNECTION ================= -->
+      <g transform="translate(0, 52)">
+        <text x="0" y="14" fill="#e5e7eb" font-size="13.5" font-weight="600">Connection</text>
+        
+        <!-- Filechooser Input Container -->
+        <g transform="translate(0, 26)">
+          <rect x="0" y="0" width="510" height="36" rx="6" fill="#141518" stroke="#3b404d" stroke-width="1.2" />
+          
+          <!-- Path / Placeholder text -->
+          <text x="14" y="22.5" fill="#848995" font-size="12.5" font-family="'JetBrains Mono', monospace">path to connection.json</text>
+          
+          <!-- Browse Button inside/adjacent -->
+          <g transform="translate(422, 4)">
+            <rect x="0" y="0" width="80" height="28" rx="4" fill="#24262d" stroke="#373a45" stroke-width="1" />
+            <text x="16" y="18" fill="#ced2db" font-size="11.5" font-weight="500">Browse...</text>
+          </g>
+        </g>
+
+        <!-- Inactive Connect Button -->
+        <g transform="translate(522, 26)">
+          <rect x="0" y="0" width="128" height="36" rx="6" fill="#1e2026" stroke="#2a2d36" stroke-width="1" />
+          <text x="39" y="22.5" fill="#4d515e" font-size="13" font-weight="600">Connect</text>
+        </g>
+        
+        <!-- Hint -->
+        <text x="0" y="78" fill="#525765" font-size="11.5">Load a valid connection configuration profile to activate the dashboard.</text>
+      </g>
+
+      <line x1="0" y1="148" x2="650" y2="148" stroke="#23252c" stroke-width="1" />
+
+      <!-- ================= LOCKED/GREYED OUT SUB-CONTROLS ================= -->
+      <g transform="translate(0, 164)" opacity="0.22">
+        <!-- Theme Control -->
+        <text x="0" y="16" fill="#9498a4" font-size="13" font-weight="500">Theme</text>
+        <rect x="0" y="28" width="108" height="28" rx="14" fill="#202228" stroke="#2b2d35" stroke-width="1" />
+        <text x="18" y="46" fill="#848997" font-size="12">Light</text>
+        <rect x="52" y="30" width="54" height="24" rx="12" fill="#2d313a" />
+        <text x="67" y="46" fill="#757984" font-size="12" font-weight="500">Dark</text>
+
+        <!-- Window Opacity -->
+        <text x="0" y="86" fill="#9498a4" font-size="13" font-weight="500">Window opacity</text>
+        <text x="618" y="86" fill="#848997" font-size="12">100%</text>
+        <rect x="0" y="100" width="648" height="6" rx="3" fill="#25272e" />
+        <rect x="0" y="100" width="220" height="6" rx="3" fill="#3b3f4a" />
+        <circle cx="220" cy="103" r="6" fill="#4e5361" />
+
+        <!-- Where v8 keeps its data -->
+        <text x="0" y="142" fill="#d1d5db" font-size="13" font-weight="600">Where v8 keeps its data</text>
+
+        <!-- Data Table Card -->
+        <g transform="translate(0, 156)">
+          <rect x="0" y="0" width="648" height="145" rx="6" fill="#16171b" stroke="#262830" stroke-width="1" />
+
+          <!-- Row 1 -->
+          <text x="12" y="20" fill="#7d828f" font-size="12">Back end</text>
+          <text x="120" y="20" fill="#ced2db" font-size="12">void (Void)</text>
+          <line x1="0" y1="29" x2="648" y2="29" stroke="#21232a" stroke-width="1" />
+
+          <!-- Row 2 -->
+          <text x="12" y="49" fill="#7d828f" font-size="12">Chats</text>
+          <text x="120" y="49" fill="#ced2db" font-size="12" font-family="'JetBrains Mono', monospace">/python/databases/sqlite/void.db</text>
+          <line x1="0" y1="58" x2="648" y2="58" stroke="#21232a" stroke-width="1" />
+
+          <!-- Row 3 -->
+          <text x="12" y="78" fill="#7d828f" font-size="12">Settings</text>
+          <text x="120" y="78" fill="#ced2db" font-size="12" font-family="'JetBrains Mono', monospace">/python/.local/state/v8-dashboard</text>
+          <line x1="0" y1="87" x2="648" y2="87" stroke="#21232a" stroke-width="1" />
+
+          <!-- Row 4 -->
+          <text x="12" y="107" fill="#7d828f" font-size="12">Browser profile</text>
+          <text x="120" y="107" fill="#ced2db" font-size="12" font-family="'JetBrains Mono', monospace">/python/.local/state/v8-dashboard/browser</text>
+          <line x1="0" y1="116" x2="648" y2="116" stroke="#21232a" stroke-width="1" />
+
+          <!-- Row 5 -->
+          <text x="12" y="136" fill="#7d828f" font-size="12">Browser CDP</text>
+          <text x="120" y="136" fill="#ced2db" font-size="12">off</text>
+        </g>
+
+        <text x="0" y="322" fill="#585c69" font-size="11.5">Approvals, Full autonomy, the model and the voice are in the chat's Run settings.</text>
+      </g>
+    </g>
+
+    <!-- ========== 3. RIGHT PANEL (LOCKED CONSOLE) ========== -->
+    <rect x="880" y="0" width="1040" height="978" fill="#15161a" />
+
+    <!-- Center Lock Indicator -->
+    <g transform="translate(1350, 380)" opacity="0.35">
+      <rect x="30" y="24" width="40" height="32" rx="6" fill="#25272e" stroke="#3b3f4a" stroke-width="2" />
+      <path d="M40 24V16a10 10 0 0 1 20 0v8" fill="none" stroke="#3b3f4a" stroke-width="2.5" />
+      <circle cx="50" cy="38" r="3" fill="#606470" />
+      <line x1="50" y1="41" x2="50" y2="47" stroke="#606470" stroke-width="2" />
+      <text x="50" y="76" text-anchor="middle" fill="#686d7c" font-size="13" font-weight="500">Console Unconfigured</text>
+      <text x="50" y="94" text-anchor="middle" fill="#4d515e" font-size="11.5">Connect a profile to unlock agent controls</text>
+    </g>
+
+    <!-- Chat Control Box (Disabled / Greyed Out) -->
+    <g transform="translate(896, 750)" opacity="0.22">
+      <rect x="0" y="0" width="1008" height="152" rx="10" fill="#1c1d22" stroke="#24262d" stroke-width="1" />
+
+      <!-- Top Row Badges -->
+      <g transform="translate(14, 14)">
+        <rect x="0" y="2" width="12" height="9" rx="1" fill="none" stroke="#5a5e6b" stroke-width="1.2" />
+        <line x1="3" y1="13" x2="9" y2="13" stroke="#5a5e6b" stroke-width="1.2" />
+        <text x="18" y="10" fill="#5a5e6b" font-size="12">This computer</text>
+
+        <line x1="108" y1="1" x2="108" y2="13" stroke="#25272e" stroke-width="1" />
+
+        <path d="M120 2.5a1 1 0 0 1 1-1h2.5l1 1H131a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-6z" fill="none" stroke="#5a5e6b" stroke-width="1.2" />
+        <text x="138" y="10" fill="#5a5e6b" font-size="12">python</text>
+
+        <!-- Autonomy badge muted -->
+        <g transform="translate(186, -4)">
+          <rect x="0" y="0" width="106" height="22" rx="11" fill="#1e1f24" stroke="#383a42" stroke-width="1" />
+          <text x="20" y="15" fill="#5a5e6b" font-size="11.5">Full autonomy</text>
+        </g>
+      </g>
+
+      <!-- Input Placeholder -->
+      <text x="16" y="70" fill="#3b3f4a" font-size="14.5">Type something for Void</text>
+
+      <!-- Bottom Row Buttons -->
+      <g transform="translate(14, 102)">
+        <rect x="0" y="0" width="28" height="28" rx="6" fill="#202227" stroke="#2a2d35" stroke-width="1" />
+        <rect x="36" y="0" width="168" height="28" rx="6" fill="#202227" stroke="#2a2d35" stroke-width="1" />
+        <text x="46" y="18" fill="#5a5e6b" font-size="12">Gemma 4 E4B_q4_0</text>
+        
+        <rect x="212" y="0" width="145" height="28" rx="6" fill="#202227" stroke="#2a2d35" stroke-width="1" />
+        <text x="236" y="18" fill="#5a5e6b" font-size="12">Thinking: High</text>
+
+        <!-- Disabled Run button -->
+        <rect x="918" y="0" width="64" height="28" rx="6" fill="#25272e" stroke="#32353e" stroke-width="1" />
+        <text x="930" y="18" fill="#4d515e" font-size="12.5" font-weight="600">Run</text>
+      </g>
+    </g>
+
+    <text x="1400" y="930" text-anchor="middle" fill="#2d3039" font-size="11">Void runs real tools on this machine. Read each card before you allow it.</text>
+  </g>
+</svg>

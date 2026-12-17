@@ -1,13 +1,14 @@
 #!/python/.venv/bin/python
 """v8 dashboard: the Gideon desk's chat with v7_dashboard's Filesystem, Browser, MCP Chat and Settings tabs.
 
-One window. Left: the desk's chat page (saved chats, tool cards, approval modes, voice) on an ACP back end:
-agy (Gemini through agy), gemma (AI Studio Gemma) or void (local GGUFs). Right, while one of the page's dash tabs is
-open: v7's Filesystem, Browser or MCP Chat panel, or the Settings panel.
+One window, three columns as in v7: the tabs; the chosen tab's view; the rendering column (blank until the head is
+ported; nothing else goes there). Dashboard is the desk's chat (saved chats, tool cards, approval modes, voice) on
+an ACP back end: agy (Gemini through agy), gemma (AI Studio Gemma) or void (local GGUFs). Filesystem, Browser and
+MCP Chat show v7's panels in the middle column; Instruction Sets and Settings are page views.
 
   - Filesystem: staged files and folders go to the model with the next message (hidden in the chat).
-  - Browser: while the tab is open the model sees the current page and may propose one browser action per reply
-    (v7's protocol); the chat shows a card to approve it (Full autonomy runs it without asking).
+  - Browser: the model never reads pages by itself. The PDF check mark beside DevTools marks the current tab;
+    while it is checked, each message carries that page, printed to PDF at send time, as text.
   - MCP Chat: the hub. "@name text" in the chat box goes to that hub member instead of the model.
 
 Built from copies (custom_libs/v8_dashboard); bin/v7_dashboard and bin/gideon_desk are not changed.
@@ -28,34 +29,37 @@ from pathlib import Path
 sys.path.insert(0, "/python/custom_libs")
 
 # Chromium draws in software: the Quadro M600M loses the Vulkan device under Chromium's GPU process (desk notes).
-# CDP for the Browser tab's page maps (browser_axtree) on its own loopback port, so v7 (9222) can run alongside.
-CDP_PORT = int(os.environ.get("V8_CDP_PORT", "9229"))
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
-os.environ.setdefault("QTWEBENGINE_REMOTE_DEBUGGING", f"127.0.0.1:{CDP_PORT}")
+# No remote debugging by default: nothing outside the window reads its pages. V8_CDP_PORT=<port> turns it on, on
+# loopback only, for testing.
+CDP_PORT = int(os.environ.get("V8_CDP_PORT", "0") or 0)
+if CDP_PORT:
+    os.environ.setdefault("QTWEBENGINE_REMOTE_DEBUGGING", f"127.0.0.1:{CDP_PORT}")
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Slot  # noqa: E402
+from PySide6.QtCore import QRect, QTimer, QUrl, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QColor, QIcon  # noqa: E402
 from PySide6.QtWebChannel import QWebChannel  # noqa: E402
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission, QWebEngineSettings  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QLabel, QMainWindow,  # noqa: E402
-                               QRadioButton, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QMainWindow, QStackedWidget,  # noqa: E402
+                               QWidget)
 
 from v8_dashboard import desk  # noqa: E402
 
 log = logging.getLogger("v8_dashboard")
 
 BRANDING = {
-    "agy": {"tag": "Gemini", "tools": False,
+    "agy": {"tag": "gemini", "tools": False,
             "sub": "Gemini with tools on this machine. Commands and file changes wait for your OK."},
-    "gemma": {"tag": "Studio", "tools": True,
+    "gemma": {"tag": "ai_studio", "tools": True,
               "sub": "Free-tier Gemma and Gemini models with tools on this machine. Commands, file writes and "
                      "fetches wait for your OK."},
-    "void": {"tag": "Local", "tools": True,
+    "void": {"tag": "void", "tools": True,
              "sub": "Gemma 4 GGUF models on this machine through llama-server and the Void broker. No key, no "
                     "quota. Commands, file writes and fetches wait for your OK."},
 }
-PANELS = ("files", "browser", "hub", "settings")
+PANELS = ("files", "browser", "hub", "settings")     # the dash's tabs (the page's Dashboard and Instruction Sets are its own)
+QT_PANELS = ("files", "browser", "hub")                 # v7's Qt panels; Settings is a page view
 HUB_NAME = re.compile(r"@([A-Za-z0-9][\w.-]*)\s+(\S[\s\S]*)")
 
 
@@ -121,18 +125,41 @@ class DeskView(QWebEngineView):
 
 
 class V8Bridge(desk.Bridge):
-    """The desk's bridge with v8's start-up events (back end texts, theme)."""
+    """The desk's bridge with v8's start-up events (back end texts, theme, settings), where the page's panel slot
+    is, and the Settings view's choices."""
+
+    panelPlaced = Signal(float, float, float, float)     # the middle column's panel slot, in CSS px
+    themeChosen = Signal(str)
+    opacityChosen = Signal(int)
 
     def __init__(self, command, branding: dict, settings: dict) -> None:
         super().__init__(command)
         self.branding = branding
         self.settings = settings
+        self.info: list = []            # [label, value] rows for the Settings view (the window fills it in)
 
     @Slot()
     def ready(self) -> None:
         self.emit("branding", **self.branding)
         self.emit("theme", dark=self.settings.get("theme") == "dark")
+        self.emit_settings()
         super().ready()
+
+    def emit_settings(self) -> None:
+        self.emit("settings", theme=self.settings.get("theme", "light"),
+                  opacity=int(self.settings.get("opacity", 100)), info=self.info)
+
+    @Slot(float, float, float, float)
+    def panel_rect(self, x: float, y: float, w: float, h: float) -> None:
+        self.panelPlaced.emit(x, y, w, h)
+
+    @Slot(str)
+    def set_theme(self, theme: str) -> None:
+        self.themeChosen.emit(theme)
+
+    @Slot(int)
+    def set_opacity(self, value: int) -> None:
+        self.opacityChosen.emit(int(value))
 
 
 # ---- Settings ---------------------------------------------------------------------------------------------------
@@ -156,53 +183,6 @@ def save_settings(data: dict) -> None:
     tmp.replace(f)
 
 
-class SettingsPanel(QFrame):
-    """v8's Settings tab: theme and window opacity (v7's panel colour picker is not ported), and where v8 keeps
-    its data."""
-
-    def __init__(self, win: "DashWindow") -> None:
-        super().__init__(win)
-        self.win = win
-        self.setObjectName("V8Settings")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 18)
-        lay.setSpacing(10)
-        title = QLabel("<b>Settings</b>")
-        title.setStyleSheet("font-size: 16px;")
-        lay.addWidget(title)
-        lay.addWidget(QLabel("Theme"))
-        self.group = QButtonGroup(self)
-        for i, (key, label) in enumerate((("light", "Light"), ("dark", "Dark"))):
-            b = QRadioButton(label)
-            b.setChecked(win.settings.get("theme", "light") == key)
-            self.group.addButton(b, i)
-            lay.addWidget(b)
-        self.group.idClicked.connect(lambda i: win.set_theme("dark" if i == 1 else "light"))
-        lay.addSpacing(8)
-        lay.addWidget(QLabel("Window opacity"))
-        self.opacity = QSlider(Qt.Orientation.Horizontal)
-        self.opacity.setRange(50, 100)
-        self.opacity.setValue(int(win.settings.get("opacity", 100)))
-        self.opacity.valueChanged.connect(win.set_opacity)
-        lay.addWidget(self.opacity)
-        lay.addSpacing(8)
-        info = QLabel(
-            f"<b>Back end:</b> {desk.BACKEND} ({desk.AGENT})<br>"
-            f"<b>Chats:</b> {desk.DB_DIR / f'v8_{desk.BACKEND}.db'}<br>"
-            f"<b>Settings:</b> {desk.STATE}<br>"
-            f"<b>Browser profile:</b> {win.browser_storage}<br>"
-            f"<b>Browser CDP:</b> 127.0.0.1:{CDP_PORT} (loopback only)<br><br>"
-            "Approvals, Full autonomy, the model and the voice are in the chat's Run settings.")
-        info.setWordWrap(True)
-        info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        lay.addWidget(info)
-        lay.addStretch(1)
-
-    def set_dark_theme(self, dark: bool) -> None:
-        self.setStyleSheet("#V8Settings { background: %s; } #V8Settings QLabel, #V8Settings QRadioButton { color: %s; }"
-                           % (("#1d2024", "#e3e5e8") if dark else ("#f8fafd", "#1f1f1f")))
-
-
 # ---- the window -------------------------------------------------------------------------------------------------
 class DashWindow(QMainWindow):
     def __init__(self, bridge: V8Bridge, args, settings: dict, browser_storage: Path) -> None:
@@ -210,17 +190,20 @@ class DashWindow(QMainWindow):
         self.bridge = bridge
         self.settings = settings
         self.browser_storage = browser_storage
-        self.setWindowTitle(f"v8 dashboard · {desk.AGENT}")
+        self.setWindowTitle(f"v8 dashboard · {BRANDING[desk.BACKEND]['tag']}")   # gemini, ai_studio or void
         self.resize(1680, 980)
 
-        self.split = QSplitter(Qt.Orientation.Horizontal, self)
-        self.split.setChildrenCollapsible(False)
-        self.split.setHandleWidth(4)
-        self.setCentralWidget(self.split)
+        # Three columns, as in v7: the tabs and the chosen tab's view are the page (left half plus one inch); the rest
+        # is the rendering column, kept blank until the head is ported. Nothing else goes there.
+        central = QWidget(self)
+        row = QHBoxLayout(central)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.setCentralWidget(central)
 
-        # Left: the desk page, wired exactly as in the desk (QWebChannel object "bridge")
+        # The desk page, wired exactly as in the desk (QWebChannel object "bridge")
         page_url = QUrl.fromLocalFile(str(desk.ASSETS / "index.html"))
-        self.web = DeskView(bridge, self.split)
+        self.web = DeskView(bridge, central)
         self.page = DeskPage(page_url, self.web)
         self.page.setBackgroundColor(QColor("#ffffff"))
         s = self.page.settings()
@@ -232,13 +215,22 @@ class DashWindow(QMainWindow):
         self.channel.registerObject("bridge", bridge)
         self.page.setWebChannel(self.channel)
         self.web.setPage(self.page)
-        self.web.setMinimumWidth(640)
+        self.stage = QWidget(central)
+        self.stage.setObjectName("V8Stage")
+        # 12-17 (Andy): the page spans the window; its right-hand column (width from _size_columns) holds the prompt
+        # box at its foot and is otherwise blank for the head. The Qt stage stays out of the layout.
+        row.addWidget(self.web, 1)
+        self.stage.hide()
         bridge.pickFiles.connect(self._pick_instruction_files)
         bridge.panelRequested.connect(self.open_panel)
+        bridge.tabChosen.connect(self._tab_chosen)
+        bridge.panelPlaced.connect(self._place)
+        bridge.themeChosen.connect(self.set_theme)
+        bridge.opacityChosen.connect(self.set_opacity)
 
-        # Right: v7's panels, one at a time
-        self.dock = QStackedWidget(self.split)
-        self.dock.setMinimumWidth(420)
+        # v7's panels, one at a time, laid over the page's panel slot in the middle column
+        self.dock = QStackedWidget(self.web)
+        self.dock.setObjectName("V8Dock")
         self.dock.hide()
         self.panel = ""
         self.panels: dict[str, QWidget] = {}
@@ -250,15 +242,20 @@ class DashWindow(QMainWindow):
         files.drop_tree.pathsAdded.connect(self.share.add)
         files.drop_tree.pathsRemoved.connect(self.share.remove)
         self.panels["files"] = files
+        # the prompt box's + stages files here too, and shows what is staged (QTimer: after share has the change)
+        files.drop_tree.itemsChanged.connect(lambda _n: QTimer.singleShot(0, self._staged_changed))
+        bridge.attachRequested.connect(self._attach_files)
+        bridge.folderRequested.connect(self._pick_folder)
+        bridge.unstageRequested.connect(self._unstage)
+        bridge.pageReady.connect(self._staged_changed)       # files staged before the page loaded (--share)
+        bridge.pageReady.connect(self._size_columns)         # the page lays out its right-hand column
 
-        import browser_axtree
-        import browser_panel
-        browser_axtree.PORT = CDP_PORT                   # page maps over v8's own CDP port
+        from v8_dashboard import browser_panel          # v8's copy: no page-reading hooks, the PDF mark
         browser_panel.PROFILE_STORAGE_DIR = browser_storage
         browser = browser_panel.BrowserPanel(self.dock)
         self.panels["browser"] = browser
-        from v8_dashboard.browser_actions import BrowserActions
-        self.actions = BrowserActions(bridge, browser, lambda: self.panel == "browser", self)
+        from v8_dashboard.page_pdf import MarkedPages
+        self.marked = MarkedPages(browser, self)
 
         from mcp_chat_panel import McpChatPanel
         hub = McpChatPanel(self.dock, args.user or "")
@@ -267,13 +264,18 @@ class DashWindow(QMainWindow):
         self.panels["hub"] = hub
         self.hub_problem = "the hub roster has not loaded yet"
         hub.manager.rosterChanged.connect(self._roster)
-        self.panels["settings"] = SettingsPanel(self)
-        for name in PANELS:
+        for name in QT_PANELS:
             self.dock.addWidget(self.panels[name])
+        bridge.info = [
+            ["Back end", f"{desk.BACKEND} ({desk.AGENT})"],
+            ["Chats", str(desk.DB_FILES[desk.BACKEND])],
+            ["Settings", str(desk.STATE)],
+            ["Browser profile", str(browser_storage)],
+            ["Browser CDP", f"127.0.0.1:{CDP_PORT} (loopback only, V8_CDP_PORT)" if CDP_PORT else "off"],
+        ]
 
         bridge.context_hook = self._context
         bridge.route_hook = self._route
-        self._sized = False
         self.set_theme(settings.get("theme", "light"), save=False)
         self.set_opacity(int(settings.get("opacity", 100)), save=False)
         QTimer.singleShot(1500, hub.manager.refresh)    # the hub roster, for @name in the chat box
@@ -286,18 +288,45 @@ class DashWindow(QMainWindow):
         if self.panel == "hub" and name != "hub":
             self.panels["hub"].manager.set_visible(False)
         self.panel = name
-        if not name:
-            self.dock.hide()
-        else:
+        if name in QT_PANELS:
             self.dock.setCurrentWidget(self.panels[name])
             self.dock.show()
-            if not self._sized:
-                w = self.split.width()
-                self.split.setSizes([int(w * 0.56), w - int(w * 0.56)])
-                self._sized = True
+            self.dock.raise_()
             if name == "hub":
                 self.panels["hub"].manager.set_visible(True)
+        else:
+            self.dock.hide()
         self.bridge.emit("panel", name=name)
+
+    @Slot(float, float, float, float)
+    def _place(self, x: float, y: float, w: float, h: float) -> None:
+        """Lay the open panel over the page's panel slot (inside its 1 px border)."""
+        z = self.web.zoomFactor()
+        self.dock.setGeometry(QRect(round(x * z) + 1, round(y * z) + 1, max(0, round(w * z) - 2),
+                                    max(0, round(h * z) - 2)))
+        self.dock.raise_()
+
+    def _attach_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add files to the next message", desk.WORKDIR, "All Files (*)")
+        for p in paths:
+            self.panels["files"].drop_tree.add_path(p)
+
+    def _pick_folder(self) -> None:
+        """The prompt box's folder chip: the model works in the folder picked here, from now on."""
+        path = QFileDialog.getExistingDirectory(self, "Working folder for the model", desk.WORKDIR)
+        if path:
+            self.bridge.set_cwd(path)
+
+    def _unstage(self, path: str) -> None:
+        tree = self.panels["files"].drop_tree
+        from v8_dashboard.files_panel import ITEM_PATH_ROLE
+        for i in range(tree.topLevelItemCount()):
+            if tree.topLevelItem(i).data(0, ITEM_PATH_ROLE) == path:
+                tree._remove_item(tree.topLevelItem(i))
+                return
+
+    def _staged_changed(self) -> None:
+        self.bridge.emit("staged", paths=list(self.share.staged))
 
     def _pick_instruction_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -307,6 +336,31 @@ class DashWindow(QMainWindow):
             self.bridge.add_instruction_urls([QUrl.fromLocalFile(p).toString() for p in paths])
 
     # ---- settings ----
+    EXTRA_INCHES = 1.0       # the middle column is this much wider than in v7's even split (Andy, 12-16)
+    DASH_EXTRA_INCHES = 2.0  # on the Dashboard (chat) tab only: one more inch (Andy, 12-16)
+    tab = "dashboard"
+
+    def _tab_chosen(self, name: str) -> None:
+        if name != self.tab:
+            self.tab = name
+            self._size_columns()
+
+    def _inch_px(self) -> float:
+        scr = self.screen()
+        dpi = scr.physicalDotsPerInchX() / max(scr.devicePixelRatio(), 1.0) if scr else 0.0
+        return dpi if 60.0 <= dpi <= 400.0 else 96.0   # a real inch; 96 if the screen reports no usable size
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._size_columns()
+
+    def _size_columns(self) -> None:
+        w = self.centralWidget().width()
+        extra = self.DASH_EXTRA_INCHES if self.tab == "dashboard" else self.EXTRA_INCHES
+        left = max(300, min(w - 120, w // 2 + round(extra * self._inch_px())))
+        z = self.web.zoomFactor() or 1.0
+        self.bridge.emit("columns", stage=round((w - left) / z))   # the page's right-hand column, in CSS px
+
     def set_theme(self, theme: str, save: bool = True) -> None:
         dark = theme == "dark"
         self.settings["theme"] = "dark" if dark else "light"
@@ -314,7 +368,10 @@ class DashWindow(QMainWindow):
             if hasattr(p, "set_dark_theme"):
                 p.set_dark_theme(dark)
         self.page.setBackgroundColor(QColor("#17191c" if dark else "#ffffff"))
+        self.stage.setStyleSheet("#V8Stage { background: %s; border-left: 1px solid %s; }"
+                                 % (("#17191c", "#353a41") if dark else ("#ffffff", "#dde3ea")))
         self.bridge.emit("theme", dark=dark)
+        self.bridge.emit_settings()
         if save:
             save_settings(self.settings)
 
@@ -326,8 +383,11 @@ class DashWindow(QMainWindow):
             save_settings(self.settings)
 
     # ---- what goes with a message ----
-    def _context(self, sid: str, _text: str) -> str:
-        return "\n\n".join(filter(None, [self.share.context(sid), self.actions.context(user_turn=True)]))
+    def _context(self, sid: str, _text: str, done) -> None:
+        """Staged files, then every marked browser page (printed to PDF now); done(text) when ready."""
+        files = self.share.context(sid)
+        conns = self.connections.context("c1") if getattr(self, "connections", None) else ""
+        self.marked.collect(lambda pages: done("\n\n".join(filter(None, [files, pages, conns]))))
 
     def _roster(self, members: list, reason: str) -> None:
         self.hub_problem = reason if not members else ""
@@ -395,6 +455,7 @@ def main() -> int:
     ap.add_argument("--share", metavar="PATH", action="append", default=[],
                     help="stage this file or folder on the Filesystem tab at start (it goes with the next message)")
     ap.add_argument("--panel", choices=PANELS, help="open this dash tab at start")
+    ap.add_argument("--mark", metavar="URL", help="open URL in the Browser tab and mark it (PDF checked) at start")
     ap.add_argument("--screenshot", help="save a PNG of the window after a few seconds, then quit")
     ap.add_argument("--screenshot-delay", type=float, default=8.0)
     args = ap.parse_args()
@@ -414,8 +475,10 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon)))
 
     settings = load_settings()
+    settings["theme"] = "dark"   # for now (parity testing): every back end starts dark; Settings can still switch it
     children = desk.Children()
-    if not args.no_hub and not args.screenshot and Path(spec["hub"]["command"][1]).exists():
+    # the Void desktop starts its hub agent when its first connection is made (connections.py), as that file says
+    if args.backend != "void" and not args.no_hub and not args.screenshot and Path(spec["hub"]["command"][1]).exists():
         children.start_hub(spec["hub"], args.backend)
     bridge = V8Bridge(command, BRANDING[args.backend], settings)
     bridge.autoprompt = args.prompt or ""
@@ -430,11 +493,57 @@ def main() -> int:
 
     storage = Path("/python/void-chrome-cache") if args.share_v7_browser else desk.STATE / "browser"
     win = DashWindow(bridge, args, settings, storage)
-    win.show()
+    if args.screenshot:
+        win.resize(1920, 1040)       # a fixed size for comparable shots
+        win.show()
+    else:
+        win.showMaximized()          # as v7
+    if args.backend == "void":     # tabs of connections (connections.py)
+        from v8_dashboard import connections
+
+        def apply_primary(data: dict) -> None:
+            """The first tab's connect.json: the desk's own settings, then its back end starts."""
+            desk.configure("void", str(data.get("name") or ""), str(data.get("user") or ""))
+            cfg = connections.write_config("c1", 0, data)
+            bridge.acp.command = ["env", f"VOID_DESK_CONFIG={cfg}", *spec["command"], "--name", desk.AGENT]
+            if data.get("cwd") and Path(str(data["cwd"])).is_dir():
+                desk.WORKDIR = str(Path(str(data["cwd"])).resolve())
+                bridge.acp.cwd = desk.WORKDIR
+                bridge.emit("cwd", cwd=desk.WORKDIR)
+            files = [Path(str(f)).expanduser().resolve() for f in data.get("persona") or []]
+            missing = [str(f) for f in files if not f.is_file()]
+            if missing:
+                raise ValueError(f"persona: no such file: {', '.join(missing)}")
+            if files:
+                bridge.add_instruction_urls([QUrl.fromLocalFile(str(f)).toString() for f in files])
+                for f in files:
+                    bridge.set_instruction_enabled(str(f), True)
+            for f in data.get("share") or []:
+                win.panels["files"].drop_tree.add_path(str(Path(str(f)).expanduser().resolve()))
+            bridge.autoprompt = str(data.get("prompt") or "")
+            if data.get("voice"):
+                bridge.set_voice(bridge.voice["enabled"], bridge.voice["handsfree"], str(data["voice"]))
+            if not data.get("no_hub") and children.hub is None and Path(spec["hub"]["command"][1]).exists():
+                children.start_hub(spec["hub"], "void")
+            if data.get("mark"):
+                browser = win.panels["browser"]
+                browser.open_url(str(data["mark"]))
+                QTimer.singleShot(800, lambda: browser.pdf_btn.setChecked(True))
+            bridge.unlock()
+            if data.get("panel") in PANELS:
+                QTimer.singleShot(1200, lambda: win.open_panel(data["panel"]))
+
+        win.connections = connections.ConnectionManager(win, bridge, apply_primary)
+        app.aboutToQuit.connect(win.connections.close)
+
     for p in args.share:
         win.panels["files"].drop_tree.add_path(str(Path(p).expanduser().resolve()))
     if args.panel:
         QTimer.singleShot(1200, lambda: win.open_panel(args.panel))
+    if args.mark:
+        browser = win.panels["browser"]
+        browser.open_url(args.mark)
+        QTimer.singleShot(800, lambda: browser.pdf_btn.setChecked(True))
 
     if args.screenshot:
         def shoot() -> None:

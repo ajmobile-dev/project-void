@@ -44,6 +44,14 @@ MODELS = FREE_MODELS
 DEFAULT_MODEL = "gemma-4-31b-it"
 
 
+def thinking_levels(model: str) -> list[tuple[str, str]]:
+    """The thinking levels AI Studio takes for this model (tested 12-16: Gemma 4 takes only minimal and high,
+    Gemini 4 takes low, medium and high, not minimal). '' (the model's own default) is high for both."""
+    if model.startswith("gemma"):
+        return [("minimal", "Off"), ("high", "High")]
+    return [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+
+
 def free_models(client) -> list[dict[str, str]]:
     """The free-tier chat models this key can see, in FREE_MODELS order (all of them if the listing fails)."""
     try:
@@ -298,6 +306,7 @@ class Session:
     model: str = DEFAULT_MODEL
     mode: str = "default"
     history: list[types.Content] = field(default_factory=list)
+    thinking: str = ""            # a thinking_levels() value; '' leaves the model's default (high)
 
 
 class Store:
@@ -311,6 +320,7 @@ class Store:
     def save(self, s: Session) -> None:
         s.updated = now_iso()
         data = {"id": s.id, "cwd": s.cwd, "title": s.title, "updated": s.updated, "model": s.model, "mode": s.mode,
+                "thinking": s.thinking,
                 "history": [c.model_dump(mode="json", exclude_none=True) for c in s.history]}
         tmp = self.root / f".{s.id}.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False))
@@ -322,6 +332,7 @@ class Store:
         data = json.loads((self.root / f"{sid}.json").read_text())
         return Session(id=data["id"], cwd=data["cwd"], title=data.get("title", ""), updated=data.get("updated", ""),
                        model=data.get("model", DEFAULT_MODEL), mode=data.get("mode", "default"),
+                       thinking=data.get("thinking", ""),
                        history=[types.Content.model_validate(c) for c in data.get("history", [])])
 
     def delete(self, sid: str) -> None:
@@ -387,7 +398,8 @@ class Engine:
         note = (f"\n\nWorking directory: {s.cwd}. Today is {datetime.now().strftime('%A %d %B %Y')}. "
                 f"Approval mode: {s.mode}.")
         return types.GenerateContentConfig(system_instruction=self.system_text + note, tools=[self.declarations],
-                                           thinking_config=types.ThinkingConfig(include_thoughts=True))
+                                           thinking_config=types.ThinkingConfig(
+                                               include_thoughts=True, thinking_level=s.thinking.upper() or None))
 
     def _stream(self, s: Session):
         for attempt in range(4):
@@ -544,7 +556,8 @@ class SqliteStore(Store):
 
     def save(self, s: Session) -> None:
         s.updated = now_iso()
-        state = {"mode": s.mode, "history": [c.model_dump(mode="json", exclude_none=True) for c in s.history]}
+        state = {"mode": s.mode, "thinking": s.thinking,
+                 "history": [c.model_dump(mode="json", exclude_none=True) for c in s.history]}
         self.db.save_state(s.id, state, cwd=s.cwd, model=s.model, title=s.title)
 
     def load(self, sid: str) -> Session:
@@ -555,7 +568,7 @@ class SqliteStore(Store):
             raise EngineError("no such chat")
         state = json.loads(row["state"]) if row["state"] else {}
         return Session(id=row["id"], cwd=row["cwd"], title=row["title"], updated=row["updated"],
-                       model=row["model"], mode=state.get("mode", "default"),
+                       model=row["model"], mode=state.get("mode", "default"), thinking=state.get("thinking", ""),
                        history=[types.Content.model_validate(c) for c in state.get("history", [])])
 
     def delete(self, sid: str) -> None:

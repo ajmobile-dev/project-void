@@ -8,8 +8,8 @@
   "llama_server_url": "http://127.0.0.1:8090",
   "void_desk": {
     "llama_server": "",
-    "models_dir": "/gguf_models",
-    "model": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+    "models_dir": "/python/core_models/gguf/gemma-4-e4b-it-qat-q4_0-gguf",
+    "model": "gemma-4-E4B_q4_0-it.gguf",
     "mmproj": "",
     "ctx": 32768,
     "threads": 4,

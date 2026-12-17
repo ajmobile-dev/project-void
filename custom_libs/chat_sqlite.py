@@ -157,6 +157,11 @@ class ChatDB:
             c.execute("INSERT OR IGNORE INTO chats(id, backend, cwd, user, agent, model, created, updated) "
                       "VALUES (?,?,?,?,?,?,?,?)", (chat_id, self.backend, cwd, user or "user", agent, model, t, t))
 
+    def set_cwd(self, chat_id: str, cwd: str) -> None:
+        """The chat moved to another working folder (v8's folder chip); it lists under that folder from now on."""
+        with self._conn() as c:
+            c.execute("UPDATE chats SET cwd=? WHERE id=?", (cwd, chat_id))
+
     def chat(self, chat_id: str) -> dict[str, Any] | None:
         rows = self.q("SELECT * FROM chats WHERE id=?", (chat_id,))
         return dict(rows[0]) if rows else None

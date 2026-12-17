@@ -1,0 +1,20 @@
+{
+  "_about": "Connection to the llama-server at http://ec2instance:3180. Open it from a new tab: Settings > Connection > Browse.",
+  "label": "ec2-12b",
+  "llama_server_url": "http://ec2instance:3180",
+  "cwd": "/python",
+  "voice": null,
+  "backend": "void",
+  "name": "ec2-12b",
+  "user": null,
+  "no_hub": true,
+  "persona": [],
+  "share_v7_browser": false,
+  "ai_studio_key": null,
+  "prompt": null,
+  "share": [],
+  "panel": null,
+  "mark": null,
+  "screenshot": null,
+  "screenshot_delay": 8.0
+}

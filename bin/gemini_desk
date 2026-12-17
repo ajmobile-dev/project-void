@@ -1,0 +1,6 @@
+#!/bin/sh
+# The Gemini desk (Gideon), now the v8 dashboard on Gemini through agy: the chat plus Filesystem, Browser, MCP Chat
+# and Settings. Chats stay in /python/databases/sqlite/gemini.db.
+#   gemini_desk [--name NAME] [other v8_dashboard options]
+# The previous desk window is still there: bin/gideon_desk (its default back end is agy)
+exec /python/bin/v8_dashboard --backend agy "$@"

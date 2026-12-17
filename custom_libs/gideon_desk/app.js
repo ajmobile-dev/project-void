@@ -190,10 +190,45 @@ function queueRender(block) {
   renderQueued.add(block);
   if (renderQueued.size === 1) requestAnimationFrame(() => {
     const stick = nearBottom();
-    for (const b of renderQueued) b.node.innerHTML = MD.render(b.raw);
+    for (const b of renderQueued) { b.node.innerHTML = MD.render(b.raw); fadeWords(b); }
     renderQueued = new Set();
     if (stick) scrollDown(true);
   });
+}
+
+/* Reply and thought words fade in one by one (blur to sharp, as v7 did). The block is redrawn from its markdown as
+   chunks arrive, so each word keeps a fixed start time: a redraw resumes its fade where it was (negative delay)
+   instead of restarting it, and words whose fade has finished go back to plain text. Loaded chats show at once. */
+const FADE_MS = 460;
+function fadeStep(backlog) { return backlog > 1500 ? 12 : backlog > 600 ? 25 : 45; }   // catch up on fast streams
+function fadeWords(b) {
+  const now = performance.now();
+  const starts = b.starts || (b.starts = []);
+  const walk = document.createTreeWalker(b.node, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walk.nextNode()) texts.push(walk.currentNode);
+  let i = 0;
+  for (const tn of texts) {
+    const parts = tn.nodeValue.split(/(\s+)/);
+    if (!parts.some(x => x && !/^\s+$/.test(x))) continue;
+    const frag = document.createDocumentFragment();
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) { frag.appendChild(document.createTextNode(part)); continue; }
+      if (starts[i] === undefined) {
+        const last = starts.length ? starts[starts.length - 1] : -Infinity;
+        starts[i] = S.replay ? -Infinity : Math.max(now, last + fadeStep(last - now));
+      }
+      const age = now - starts[i++];
+      if (age >= FADE_MS) { frag.appendChild(document.createTextNode(part)); continue; }
+      const sp = document.createElement('span');
+      sp.className = 'sw';
+      sp.style.animationDelay = (-age) + 'ms';
+      sp.textContent = part;
+      frag.appendChild(sp);
+    }
+    tn.parentNode.replaceChild(frag, tn);
+  }
 }
 
 function textBlock(key, cls) {
@@ -201,8 +236,9 @@ function textBlock(key, cls) {
   if (!b) {
     b = { raw: '', node: el('div', 'md') };
     if (cls === 'thought') {
-      const d = el('details', 'thoughts');
-      d.innerHTML = '<summary>Show thinking</summary>';
+      const d = el('details', 'thoughts');   // open by default: the thoughts show misunderstandings early
+      d.open = true;
+      d.innerHTML = '<summary>Thinking</summary>';
       d.appendChild(b.node);
       append(d);
     } else {
@@ -1076,9 +1112,14 @@ var L = (() => {
     while (ring.length && ringLen - ring[0].length > PREROLL_S * ctx.sampleRate) ringLen -= ring.shift().length;
   }
 
+  /* The loop reschedules itself first: an error in one frame is logged, and the mic keeps listening. */
   function frame(now) {
-    now = now || performance.now();
     if (!an) return;
+    raf = requestAnimationFrame(frame);
+    try { step(now || performance.now()); }
+    catch (e) { console.error(e); try { bridge.voice_debug('listener error: ' + e.message); } catch (e2) {} }
+  }
+  function step(now) {
     const dt = Math.min(now - vad.prev, 100); vad.prev = now;
     const wave = new Float32Array(an.fftSize), freq = new Uint8Array(an.frequencyBinCount);
     an.getFloatTimeDomainData(wave); an.getByteFrequencyData(freq);
@@ -1096,7 +1137,6 @@ var L = (() => {
       if (quiet >= 1) finish();
       draw(wave, freq, rms, loud, quiet);
     }
-    raf = requestAnimationFrame(frame);
   }
 
   function begin(now) {

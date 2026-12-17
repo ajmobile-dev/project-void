@@ -30,17 +30,31 @@ bin/v8_dashboard --backend gemma
 
 ## What it is
 
-One Qt Widgets window (v7 is Widgets; the desk is QML).
+One Qt Widgets window (v7 is Widgets; the desk is QML), opened maximized as v7 is. **Three columns, as in v7:**
 
-- **Left: the desk's chat page.** A copy of it, in `custom_libs/v8_dashboard/web`, wired to the desk's bridge
+| Column | What it holds |
+| --- | --- |
+| 1, left (298 px) | The tabs: Dashboard, Instruction Sets, Filesystem, Browser, MCP Chat, Settings |
+| 2, middle (to half the window) | The view of the chosen tab, and nothing else |
+| 3, right half | The rendering column. Only the head goes here; until the head is ported it stays blank |
+
+**Nothing but the head goes in column 3.** The first build opened the panels there, beside the chat; that was
+wrong and was changed on 12-15 at Andy's word.
+
+- **Dashboard** is the desk's chat page: a copy in `custom_libs/v8_dashboard/web`, wired to the desk's bridge
   over QWebChannel. Everything in the desk works as it does there:
   - saved chats, search, rename, archive;
   - tool cards and approval modes, Full autonomy;
-  - model picker, voice and microphone, Instruction Sets.
-- **The page's left tab column** gains Filesystem, Browser, MCP Chat and Settings.
-  - Clicking one opens that panel on the right, beside the chat.
-  - Clicking it again closes the panel.
-  - The chat stays visible, so you can watch the Browser tab and the chat at once.
+  - model picker, voice and microphone.
+  - The chat history list starts folded to its icons, since the middle column is narrow; the menu button opens it.
+- **Instruction Sets** and **Settings** are page views in the desk's style.
+- **Filesystem, Browser and MCP Chat** are v7's Qt panels. The page shows a view with the tab's title and a
+  frame (`#panelSlot`) and tells the window where the frame is (`bridge.panel_rect`); the window lays the panel
+  over it. While one is open, the chat is not on screen (as in v7: one tab's view at a time). A marked browser
+  page goes with your messages whichever tab is open.
+- **Run settings** (the model picker, approvals, Full autonomy, tools, voice) opens over the chat when you press
+  **Select model**, inside the middle column. Press it again to close it. (The desk hid this panel on pages under
+  1400 px, so for a while v8 had no model picker; fixed 12-15.)
 
 ### Filesystem (v7's panel, copied)
 
@@ -57,32 +71,32 @@ One Qt Widgets window (v7 is Widgets; the desk is QML).
 - **In the chat**, your message shows "Shared files / browser page attached" above it. The block itself is
   hidden.
 
-### Browser (v7's panel, imported as is)
+### Browser (v8's copy of v7's panel: no page reading; the PDF mark)
 
-v7's action protocol is ported onto the desk's bridge (`custom_libs/v8_dashboard/browser_actions.py`).
+Changed at Andy's word on 12-15 (13:00): everything that read pages for the model is gone, and pages reach the
+model only when you mark them.
 
-- **What the model sees.** While the Browser tab is open, each message carries the current page's title and
-  address, plus the action rules. With the tab closed, the model is not told about the browser.
-- **How a step runs:**
-  1. The model ends a reply with one `[[browser-action]] {...} [[/browser-action]]` block. The block is held
-     back from the chat and from the voice.
-  2. The dash reads the page with `page_map`.
-  3. The chat shows a card: **Approve** or **Cancel**. In Full autonomy the step runs at once, and the card
-     records what was done.
-  4. The dash sends the result back as its own turn, shown as "↻ …".
-- **Rules copied from v7:**
-  - one action per reply;
-  - refs only from the latest map;
-  - password, card and one-time-code fields are refused;
-  - at most 8 automatic steps per message of yours (30 in Full autonomy).
-- **Own profile and port.** v8 has its own browser profile, `~/.local/state/v8-dashboard/browser`, so v7's
-  sign-ins are not shared unless you pass `--share-v7-browser`. Page maps use CDP on `127.0.0.1:9229`
-  (loopback only), so v7 can keep 9222 at the same time.
-- **AI Studio rate limit.**
-  - The free tier allows 16,000 input tokens per minute per model, and each browser step resends the whole
-    chat with its page maps. Two steps inside a minute usually hit 429.
-  - When the dash's own step hits it, v8 waits at least 60 s and asks again, up to twice in a row.
-  - The 429 is shown as one line, not the whole JSON.
+- **The PDF check mark** sits beside DevTools on the browser's top bar. Checking it marks the tab you are on;
+  each tab keeps its own mark, and the check mark follows the tab you switch to.
+- **What the model sees.** Only marked pages. While a tab is marked, each message you send carries that page as
+  it is at that moment: v8 prints it to PDF (Chromium's own print, no script in the page), reads the PDF's text
+  and puts it in the hidden context block, wrapped as untrusted web content with the page's title and address
+  (no query string). Unmarked pages and a closed Browser tab tell the model nothing.
+- **Size.** At most 30,000 characters per page (`V8_PAGE_MAX`); more is cut, and the cut is marked.
+- **Images.** None of the back ends takes images or files, so the PDF goes as its text. A page that is all
+  images gives "(the PDF has no text)".
+- **AI Studio free tier.** 16,000 input tokens per minute per model; a marked page is up to ~7,500 tokens and goes
+  with every message, so two messages inside a minute can hit 429. Unmark the page once you have what you need.
+- **Taken out:** the browser action protocol (the model proposing clicks and typing, the Approve cards, the
+  dash's own turns and their retries), page maps over CDP, and v7's page script (pins, "Ask about this" in the
+  right-click menu, selection notes). `custom_libs/v8_dashboard/browser_panel.py` is v8's copy of
+  `custom_libs/browser_panel.py` without them; the shared file is unchanged. v8's `browser_actions.py` was
+  deleted at Andy's word (12-15); it is in git history at 76d635dcb8.
+- **No remote debugging by default.** Nothing outside the window can read its pages. `V8_CDP_PORT=<port>` turns
+  CDP on, on loopback only, for testing.
+- **Own profile.** `~/.local/state/v8-dashboard/browser`, so v7's sign-ins are not shared unless you pass
+  `--share-v7-browser`.
+- **`--mark URL`** opens URL in the Browser tab and marks it at start.
 
 ### MCP Chat (v7's panel, imported as is)
 
@@ -114,10 +128,11 @@ v7's action protocol is ported onto the desk's bridge (`custom_libs/v8_dashboard
 | File | From |
 |---|---|
 | `bin/v8_dashboard` | new: the window, panels, @name routing, settings |
-| `custom_libs/v8_dashboard/desk.py` | copy of `bin/gideon_desk` minus the QML window, plus v8 hooks (context block, action holdback, turn-end signal, dash turns, action card and panel slots) |
-| `custom_libs/v8_dashboard/web/` | copy of the desk page (`app.js`, `markdown.js`, `icon.svg` from gideon_desk; `app.css`, `index.html` from gemma_desk) with the dash tabs, action cards, hub notices, dark theme and shorter 429 notices added |
+| `custom_libs/v8_dashboard/desk.py` | copy of `bin/gideon_desk` minus the QML window, plus v8 hooks (context block gathered before each send, @name routing, turn-end signal, panel slot) |
+| `custom_libs/v8_dashboard/web/` | copy of the desk page (`app.js`, `markdown.js`, `icon.svg` from gideon_desk; `app.css`, `index.html` from gemma_desk) with the dash tabs, the panel and Settings views, hub notices, dark theme and shorter 429 notices added |
 | `custom_libs/v8_dashboard/files_panel.py` | copy of v7's `FilesystemPanel`, `DropStagingTree`, `ThumbnailIconProvider` and file readers |
-| `custom_libs/v8_dashboard/browser_actions.py` | v7's action protocol helpers (copied), with v7's dash-side flow moved onto the bridge |
+| `custom_libs/v8_dashboard/browser_panel.py` | copy of v7's `BrowserPanel` without the page-reading hooks, with the PDF mark |
+| `custom_libs/v8_dashboard/page_pdf.py` | new: marked pages printed to PDF, as text for the context block |
 | `custom_libs/v8_dashboard/share.py` | new: staged files to prompt text |
 
 ## Not ported (yet)
@@ -157,3 +172,13 @@ The test chats are in `databases/sqlite/v8_gemma.db`. Delete them from the chat 
 - 04:30: staged-file test passed.
 - 04:35–05:05: browser action tests; the rate-limit retry added, and later made to wait at least 60 s.
 - 05:10: @name to the hub works; a roster problem is now reported; dark-theme fixes; titles fixed.
+- 12-15 13:00: Andy: "nothing appears in the third column except for the head, or else it remains blank". The
+  panels moved into the middle column as tab views (desk-styled title and frame); Settings became a page view;
+  the right half is a blank rendering column; the window opens maximized; the chat history starts folded and the
+  composer's controls wrap. Checked by screenshot: Dashboard, Filesystem (light and dark), Browser, MCP Chat,
+  Settings, and switching from Filesystem back to Dashboard.
+- 12-15 13:06–14:20: the Browser tab's page reading for the model is taken out (action protocol, page maps, v7's
+  page script, CDP by default). The PDF check mark beside DevTools marks a tab; marked pages go with each
+  message as PDF text. Tested on Gemma 4 26B: with the Brown pelican article marked, it named the page and
+  summed it up from the PDF text (30,439-character prompt). Run settings (the model picker) was hidden on
+  v8's narrow page; it now opens over the chat in the middle column.

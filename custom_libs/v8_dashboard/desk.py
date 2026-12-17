@@ -4,8 +4,10 @@ The desk page (custom_libs/v8_dashboard/web) talks to this Bridge over QWebChann
 end (agy, gemma_acp or void_acp) and keeps chats in SQLite. Changes from the desk's copy, for v8:
   - no QML window or main(): bin/v8_dashboard builds a Qt Widgets window around the page;
   - v8's own state folder and chat databases, so the desk's chats and settings are not touched;
-  - hooks for the dash (bin/v8_dashboard): a hidden context block on each prompt (staged files, the Browser tab),
-    browser action blocks held back from the chat and the voice, a turn-end signal, and dash-originated turns.
+  - hooks for the dash (bin/v8_dashboard): a hidden context block on each prompt (staged files, the marked
+    browser page as PDF text), @name routing to the hub, and a turn-end signal.
+  - (12-15: the browser action protocol, its hold-back filter and dash-sent turns were taken out at Andy's word.
+    DASH_OPEN/CLOSE stay so the page can hide the label in chats saved before that.)
 """
 
 from __future__ import annotations
@@ -17,7 +19,6 @@ import json
 import logging
 import os
 import shutil
-import re
 import signal
 import subprocess
 import sys
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]   # /python
 sys.path.insert(0, str(ROOT / "custom_libs"))
 
 from agy_acp import AcpClient  # noqa: E402
-from chat_sqlite import DB_DIR, ChatDB  # noqa: E402
+from chat_sqlite import DB_FILES, ChatDB  # noqa: E402
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot  # noqa: E402
 from PySide6.QtGui import QDesktopServices, QGuiApplication  # noqa: E402
@@ -43,7 +44,7 @@ BACKENDS = {
             "hub": {"command": [sys.executable, str(ROOT / "bin" / "gideon_agent")], "cwd": "/python/gemini"},
             "model": os.environ.get("GIDEON_DESK_MODEL", "gemini-4-hydrogen-high"), "command": None},
     "gemma": {"name": "Gemma", "assets": "gemma_desk", "background": "#ffffff",
-              "model": os.environ.get("GEMMA_DESK_MODEL", ""),   # empty: start on <select model>
+              "model": os.environ.get("GEMMA_DESK_MODEL", "gemma-4-31b-it"),   # GEMMA_DESK_MODEL= (empty) starts on <select model>
               "command": [str(ROOT / "bin" / "gemma_acp")],
               "hub": {"command": [sys.executable, str(ROOT / "bin" / "gemma_agent"),
                                   "--name", os.environ.get("GEMMA_NAME", "gemma")], "cwd": "/python"}},
@@ -79,9 +80,23 @@ class Bridge(QObject):
     pickFiles = Signal()          # the window opens its file dialog
     dropTarget = Signal(bool)     # the window takes file drops while the Instruction Sets tab is open
     # v8: for the dash (bin/v8_dashboard)
-    turnEnded = Signal(str, str, str)   # session id, the reply's whole text (action block included), stop reason
-    actionAnswered = Signal(int, bool)  # a browser action card: approved or not
+    turnEnded = Signal(str, str, str)   # session id, the reply's whole text, stop reason
     panelRequested = Signal(str)        # a nav tab of the dash: files, browser, hub, settings ('' closes the dock)
+    tabChosen = Signal(str)             # every nav tab, by name (dashboard, instructions, files, ...): column widths
+    attachRequested = Signal()          # the prompt box's +: the window picks files and stages them
+    unstageRequested = Signal(str)      # a staged file's x in the prompt box
+    pageReady = Signal()                # the page has loaded: the window re-sends what it already holds (staged files)
+    folderRequested = Signal()          # the prompt box's folder chip: the window picks the model's working folder
+    # Void desktop connections (connections.py, 12-17)
+    connBrowse = Signal(str)            # tab id: the window picks a connect.json
+    connConnect = Signal(str, str)      # tab id, path
+    connClose = Signal(str)             # tab id: end that connection
+    connSend = Signal(str, str)         # tab id, text: typed in a tab other than the first
+    connActive = Signal(str)            # tab id: the selected tab (it owns the mic and the speakers)
+    connStop = Signal(str)              # tab id: Stop pressed in a tab other than the first
+    connFolder = Signal(str)            # tab id: its folder chip
+    connVoice = Signal(str, str)        # tab id, voice
+    userSent = Signal(str)              # every message sent on this bridge's chat (typed, or from the dash)
 
     def __init__(self, command: list[str] | None = None) -> None:
         super().__init__()
@@ -102,11 +117,19 @@ class Bridge(QObject):
             self.instr = {}
         self.instr = {"files": [f for f in self.instr.get("files", []) if isinstance(f, dict) and f.get("path")],
                       "supplemental_text": str(self.instr.get("supplemental_text", ""))}
-        self.db = ChatDB(DB_DIR / f"v8_{BACKEND}.db", backend=BACKEND)   # chats, entries, vectors
+        # each back end shares its desk's chat file (gemini.db, ai_studio.db, void.db), so the desks' chats show here
+        self.db = ChatDB(DB_FILES[BACKEND], backend=BACKEND)   # chats, entries, vectors
         self.db.start_embedder()
         self.model_id = ""
+        self.thinking: dict[str, Any] = {}   # the back end's thinking-level option: id, value, options
         self.turn: dict[str, Any] | None = None   # the turn being recorded: {"sid", "updates"}
         self.replaying = ""   # a session/load in flight: its replay is dropped, the page draws the chat from SQLite
+        self.cwd_note: dict[str, str] = {}   # session id -> the folder it moved to; told to the model with the next message
+        self._cwd_restart = ""               # agy, mid-turn: the chat to restart in the new folder once the turn ends
+        self._restarting: threading.Event | None = None   # agy is being restarted on purpose: its exit is not a failure
+        self.speak_ok = lambda: True         # the Void desk's tabs: False while another tab is selected
+        self.before_speak = lambda: None     # the Void desk's tabs: put this tab's voice back on the speaker
+        self.locked = BACKEND == "void"      # the Void desktop starts on a <new connection> tab: no back end until Connect
         # Spoken replies (docs/gideon-desk-voice.md). desk_voice.Speaker does the TTS; the page plays the audio,
         # so Chromium's echo canceller has the reference and barge-in can listen while Gideon speaks.
         try:
@@ -122,7 +145,7 @@ class Bridge(QObject):
         self.speaker = None          # created when voice is on (warms the TTS client before the first reply)
         self._speaker_lock = threading.Lock()
         self.speaking: dict[int, dict[str, Any]] = {}   # utterance -> {"sid", "turn"}
-        # v8 hooks, set by the dash. context_hook(sid, text) -> hidden context for this prompt ('' for none);
+        # v8 hooks, set by the dash. context_hook(sid, text, done): done(hidden context for this prompt, '' for none);
         # route_hook(text) -> True when the dash took the message itself (@name to the hub).
         self.context_hook = None
         self.route_hook = None
@@ -138,6 +161,9 @@ class Bridge(QObject):
 
     # ---- agy ---------------------------------------------------------------
     def _on_exit(self, rc: int | None, stderr: str) -> None:
+        if self._restarting is not None:   # set_cwd closed it to start it again in the new folder
+            self._restarting.set()
+            return
         log.warning("agy acp exited rc=%s %s", rc, stderr[-500:])
         self.busy = False
         self.session_id = ""
@@ -153,17 +179,14 @@ class Bridge(QObject):
                 return
             if update.get("sessionUpdate") == "session_info_update" and sid and update.get("title"):
                 self.db.set_title(sid, update["title"])          # never over a rename
+            if update.get("sessionUpdate") == "config_option_update" and sid == self.session_id:
+                self._take_config(update.get("configOptions"))   # e.g. another model: other thinking levels
             turn = self.turn
             if turn and sid == turn["sid"] and update.get("sessionUpdate") != "user_message_chunk":
                 turn["updates"].append(update)
-                if update.get("sessionUpdate") != "agent_message_chunk" and sid == self.session_id:
-                    self._flush_hold(turn)       # a held "[" or "{" was plain text after all
                 if update.get("sessionUpdate") == "agent_message_chunk":
                     turn["last_chunk"] = update
-                    raw = (update.get("content") or {}).get("text") or ""
-                    text = turn["hold"].feed(raw)          # v8: an action block is held back (ActionHoldback)
-                    if text != raw:
-                        update = {**update, "content": {**(update.get("content") or {}), "text": text}}
+                    text = (update.get("content") or {}).get("text") or ""
                     if turn.get("utt") and text:
                         _vlog("feed", len(text))
                         self.speaker.feed(turn["utt"], text)
@@ -237,6 +260,7 @@ class Bridge(QObject):
         self.model_id = current_model or ""
         self.emit("session", sessionId=self.session_id, models=self.models, modes=self.modes,
                   model=current_model, mode=modes.get("currentModeId", "default"), replay=replay)
+        self._take_config(result.get("configOptions"), apply_saved=not replay)
         if self.autoprompt and not replay:
             self.emit("autoprompt", text=self.autoprompt)
             self.autoprompt = ""
@@ -362,7 +386,62 @@ class Bridge(QObject):
         if self.voice["enabled"]:
             self._warm_speaker()
         self._emit_instr()
+        self.emit("conn_mode", on=BACKEND == "void", locked=self.locked)
+        self.pageReady.emit()
+        if not self.locked:
+            self._start_agent(self.new_chat)
+
+    # ---- Void desktop connections: the first tab is this bridge's own back end ----------------------------------
+    def unlock(self) -> None:
+        """Connect pressed on the first tab (the window has applied its connect.json): start the back end."""
+        self.locked = False
+        self.emit("hello", user=USER, cwd=WORKDIR, agent=AGENT)
         self._start_agent(self.new_chat)
+
+    def lock(self) -> None:
+        """The first tab was closed: end its back end; the tab is a <new connection> again."""
+        self._deny_pending()
+        self._silence()
+        self.locked = True
+        self.busy = False
+        self.session_id = ""
+        if self.acp.alive:
+            self._restarting = threading.Event()   # its exit is on purpose, not a failure
+            self.acp.close()
+            self._restarting.wait(8)
+            self._restarting = None
+
+    @Slot(str)
+    def conn_browse(self, cid: str) -> None:
+        self.connBrowse.emit(cid)
+
+    @Slot(str, str)
+    def conn_connect(self, cid: str, path: str) -> None:
+        self.connConnect.emit(cid, path)
+
+    @Slot(str)
+    def conn_close(self, cid: str) -> None:
+        self.connClose.emit(cid)
+
+    @Slot(str, str)
+    def conn_send(self, cid: str, text: str) -> None:
+        self.connSend.emit(cid, text)
+
+    @Slot(str)
+    def conn_active(self, cid: str) -> None:
+        self.connActive.emit(cid)
+
+    @Slot(str)
+    def conn_stop(self, cid: str) -> None:
+        self.connStop.emit(cid)
+
+    @Slot(str)
+    def conn_folder(self, cid: str) -> None:
+        self.connFolder.emit(cid)
+
+    @Slot(str, str)
+    def conn_voice(self, cid: str, voice: str) -> None:
+        self.connVoice.emit(cid, voice)
 
     @Slot()
     def new_chat(self) -> None:
@@ -379,6 +458,7 @@ class Bridge(QObject):
         self._deny_pending()
         self._silence()
         self.session_id = session_id
+        moved = self._follow_chat_cwd(session_id)   # the prompt box shows the chat's own working folder (12-17)
         self.emit("loading", sessionId=session_id)
         for e in self.db.entries(session_id):         # draw the chat from the cache
             if e["role"] == "user":
@@ -390,14 +470,29 @@ class Bridge(QObject):
             for u in updates:
                 self.emit("update", update=u)
         self.replaying = session_id   # the agent restores its own context; its replay is not drawn twice
+        if moved and BACKEND == "agy" and self.acp.alive:   # agy takes its folder from its process
+            self._restart_agent_in(session_id)
+            return
         self._start_agent(lambda: self.acp.request(
             "session/load", {"sessionId": session_id, "cwd": WORKDIR, "mcpServers": []},
             lambda r: self._session_ready(r, replay=True)))
 
+    def _follow_chat_cwd(self, session_id: str) -> bool:
+        """Opening a chat makes its working folder the model's (and the folder chip's). True if it changed."""
+        global WORKDIR
+        c = self.db.chat(session_id) or {}
+        cwd = c.get("cwd") or ""
+        if not cwd or cwd == WORKDIR or not os.path.isdir(cwd):
+            return False
+        WORKDIR = cwd
+        self.acp.cwd = cwd
+        self.emit("cwd", cwd=cwd)
+        return True
+
     @Slot()
     def refresh_sessions(self) -> None:
         mine, archived = [], []
-        for c in self.db.list_chats(cwd=WORKDIR):
+        for c in self.db.list_chats():   # every folder's chats (12-17): opening one moves to its folder
             row = {"id": c["id"], "title": c["title"] or "Untitled", "renamed": bool(c["renamed"]),
                    "updatedAt": c["updated"]}
             (archived if c["archived"] else mine).append(row)
@@ -408,7 +503,7 @@ class Bridge(QObject):
         """Search every saved message by meaning (embedding) and by word; one best hit per chat."""
         def run() -> None:
             try:
-                hits = self.db.search(text, limit=20, cwd=WORKDIR)
+                hits = self.db.search(text, limit=20)
                 self.emit("search_results", query=text, results=hits)
             except Exception as exc:
                 log.exception("search failed")
@@ -463,18 +558,25 @@ class Bridge(QObject):
         text = text.strip()
         if not text or self.busy or not self.session_id:
             return
+        self.userSent.emit(text)
         if self.route_hook and self.route_hook(text):
             return
-        context = self.context_hook(self.session_id, text) if self.context_hook else ""
-        self._prompt(text, context)
+        if not self.context_hook:
+            self._prompt(text)
+            return
+        # v8: the context is gathered asynchronously (a marked browser page is printed to PDF first); the chat
+        # is busy meanwhile, so a second send waits. The chat may have changed by then: it goes to the one
+        # it was sent in, or not at all.
+        sid = self.session_id
+        self.busy = True
 
-    def prompt_from_dash(self, shown: str, text: str, context: str = "") -> bool:
-        """v8: a turn the dash sends by itself (a page map, an action result). The page shows `shown`."""
-        if self.busy or not self.session_id:
-            return False
-        self.emit("dash_turn", text=shown)
-        self._prompt(text, context, dash=shown)
-        return True
+        def ready(context: str) -> None:
+            self.busy = False
+            if self.session_id == sid:
+                self._prompt(text, context)
+            else:
+                self.emit("toast", text="The chat changed while the marked page was printing; nothing was sent.")
+        self.context_hook(sid, text, ready)
 
     def _prompt(self, text: str, context: str = "", dash: str = "") -> None:
         self.busy = True
@@ -483,13 +585,18 @@ class Bridge(QObject):
             text = f"{text}\n\n{CTX_OPEN}\n{context}\n{CTX_CLOSE}"
         if dash:
             text = f"{DASH_OPEN}{dash}{DASH_CLOSE}\n{text}"
+        moved = self.cwd_note.pop(sid, "")
+        if moved:   # after the text, as the context is: the chat's title still comes from its start
+            text = (f"{text}\n\n(The working folder is now {moved}. Run commands and resolve relative paths "
+                    "there from this message on.)")
         prompt = self._with_instructions(sid, text)
         model = self.model_id
         self.db.ensure_chat(sid, cwd=WORKDIR, user=USER or "user", agent=AGENT, model=model)
         self.db.add_entry(sid, "user", USER or "user", prompt, model=model)
-        self.turn = turn = {"sid": sid, "updates": [], "hold": ActionHoldback()}
+        self.turn = turn = {"sid": sid, "updates": []}
         self._silence()
-        if self.voice["enabled"] and self._ensure_speaker():
+        if self.voice["enabled"] and self.speak_ok() and self._ensure_speaker():
+            self.before_speak()
             turn["utt"] = self.speaker.start()
             self.speaking[turn["utt"]] = {"sid": sid, "turn": turn}
             self.emit("tts_start", utterance=turn["utt"])
@@ -497,8 +604,6 @@ class Bridge(QObject):
         def done(resp: dict[str, Any]) -> None:
             if self.turn is turn:
                 self.turn = None
-            if sid == self.session_id:
-                self._flush_hold(turn)
             if turn.get("utt"):
                 self.speaker.finish(turn["utt"])
             self._record_reply(sid, model, turn["updates"], resp)
@@ -515,13 +620,16 @@ class Bridge(QObject):
                 self.emit("turn_end", stopReason=stop, usage=r.get("usage") or {})
             self.refresh_sessions()
             self.turnEnded.emit(sid, _reply_text(turn["updates"]), stop)
+            if self._cwd_restart == sid:   # the folder changed during this turn (agy)
+                self._cwd_restart = ""
+                self._restart_agent_in(sid)
 
         self.acp.request("session/prompt", {
             "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, done)
 
     def _record_reply(self, sid: str, model: str, updates: list[dict[str, Any]], resp: dict[str, Any]) -> None:
         """Save the assistant's side of a turn: its text, and the whole turn as JSON."""
-        text = ActionHoldback.strip(_reply_text(updates))   # v8: saved without the action block (it stays in JSON)
+        text = _reply_text(updates)
         r = resp.get("result") or {}
         response = {"stopReason": r.get("stopReason", "error" if "error" in resp else "end_turn"),
                     "usage": r.get("usage") or {}, "updates": updates}
@@ -534,16 +642,6 @@ class Bridge(QObject):
             self.db.add_entry(sid, "assistant", NAME or name or "assistant", text, model=model, response=response)
         except Exception:
             log.exception("could not save the reply")
-
-    def _flush_hold(self, turn: dict[str, Any]) -> None:
-        """v8: let through text held back as a possible action block that turned out not to be one."""
-        rest = turn["hold"].flush()
-        if not rest:
-            return
-        last = turn.get("last_chunk") or {"sessionUpdate": "agent_message_chunk"}
-        if turn.get("utt"):
-            self.speaker.feed(turn["utt"], rest)
-        self.emit("update", update={**last, "content": {"type": "text", "text": rest}})
 
     @Slot()
     def cancel(self) -> None:
@@ -581,6 +679,45 @@ class Bridge(QObject):
             self.model_id = model_id
         self.emit("model", model=model_id, ok=ok)
 
+    # ---- thinking level: the ACP config option in category thought_level (agy, gemma_acp and void_acp) ----
+    def _take_config(self, options: Any, apply_saved: bool = False) -> None:
+        opt = next((o for o in options or [] if isinstance(o, dict)
+                    and (o.get("category") == "thought_level" or o.get("id") == "thought_level")), None)
+        if opt is None:
+            self.thinking = {}
+            self.emit("thinking", options=[], value="")
+            return
+        self.thinking = {"id": opt.get("id", "thought_level"), "value": opt.get("currentValue", ""),
+                         "options": [{"value": o.get("value"), "name": o.get("name", o.get("value"))}
+                                     for o in opt.get("options") or []]}
+        self.emit("thinking", options=self.thinking["options"], value=self.thinking["value"])
+        saved = _load_thinking()
+        if apply_saved and saved and saved != self.thinking["value"] \
+                and any(o["value"] == saved for o in self.thinking["options"]):
+            self._send_thinking(saved)          # new chats start on the level Andy last picked on this board
+
+    @Slot(str)
+    def set_thinking(self, value: str) -> None:
+        if self.session_id and self.thinking and any(o["value"] == value for o in self.thinking["options"]):
+            _save_thinking(value)
+            self._send_thinking(value)
+
+    def _send_thinking(self, value: str) -> None:
+        def done(r: dict[str, Any]) -> None:
+            if "error" in r:
+                self.emit("thinking", options=self.thinking.get("options", []), value=self.thinking.get("value", ""),
+                          error=(r["error"] or {}).get("message", "not accepted"))
+                return
+            opts = (r.get("result") or {}).get("configOptions")
+            if opts:
+                self._take_config(opts)
+            else:
+                self.thinking["value"] = value
+                self.emit("thinking", options=self.thinking["options"], value=value)
+        self.acp.request("session/set_config_option",
+                         {"sessionId": self.session_id, "configId": self.thinking.get("id", "thought_level"),
+                          "value": value}, done)
+
     @Slot(bool)
     def set_autonomy(self, on: bool) -> None:
         """Full autonomy: every permission request is approved without a card (Andy's choice, per desk)."""
@@ -605,10 +742,131 @@ class Bridge(QObject):
     def copy(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)
 
-    @Slot(int, bool)
-    def answer_action(self, aid: int, approved: bool) -> None:
-        """v8: Approve / Cancel on a browser action card."""
-        self.actionAnswered.emit(int(aid), bool(approved))
+    @Slot()
+    def attach_files(self) -> None:
+        self.attachRequested.emit()
+
+    # ---- MCP Chat/Inbox (12-17): the hub's message queue as a simple mail view (mx_inbox) ----------------------
+    def _mx(self):
+        if getattr(self, "_mx_manager", None) is None:
+            from mcp_chat_manager import ChatManager
+            self._mx_manager = ChatManager(USER or "andy", self)
+            self._mx_manager.rosterChanged.connect(
+                lambda names, reason: self.emit("mx_roster", names=names, reason=reason, me=self._mx_manager.sender))
+        return self._mx_manager
+
+    @Slot()
+    def mx_open(self) -> None:
+        m = self._mx()
+        self.emit("mx_roster", names=m.members, reason="", me=m.sender)
+        m.refresh()
+
+    @Slot(int, int)
+    def mx_fetch(self, floor: int, before: int) -> None:
+        """A page of messages above `floor`; `before` < 0 is the live (newest) page."""
+        from v8_dashboard import mx_inbox
+
+        def run() -> None:
+            try:
+                page = mx_inbox.fetch(floor, None if before < 0 else before)
+                self.emit("mx_page", floor=floor, before=before, **page)
+            except Exception as exc:   # noqa: BLE001  the hub or psql is down: the view says so and retries
+                self.emit("mx_page", floor=floor, before=before, rows=[], older=False, error=str(exc)[:300])
+        threading.Thread(target=run, daemon=True, name="mx-fetch").start()
+
+    @Slot()
+    def mx_clear(self) -> None:
+        from v8_dashboard import mx_inbox
+
+        def run() -> None:
+            try:
+                self.emit("mx_floor", floor=mx_inbox.newest())
+            except Exception as exc:   # noqa: BLE001
+                self.emit("toast", text=f"Could not clear the view: {str(exc)[:160]}")
+        threading.Thread(target=run, daemon=True, name="mx-clear").start()
+
+    @Slot(str)
+    def mx_send(self, spec: str) -> None:
+        """spec: {"to", "text", "parent", "conversation", "kind"}; kind is compose, reply or forward."""
+        from v8_dashboard import mx_inbox
+        d = json.loads(spec or "{}")
+        sender = self._mx().sender
+
+        def run() -> None:
+            try:
+                mx_inbox.send(sender, str(d.get("to", "")), str(d.get("text", "")),
+                              parent_id=str(d.get("parent") or ""), conversation_id=str(d.get("conversation") or ""))
+                self.emit("mx_sent", ok=True, to=d.get("to", ""), kind=d.get("kind", "compose"))
+            except Exception as exc:   # noqa: BLE001
+                self.emit("mx_sent", ok=False, to=d.get("to", ""), error=str(exc)[:300])
+        threading.Thread(target=run, daemon=True, name="mx-send").start()
+
+    # ---- working folder: the prompt box's folder chip -------------------------------------------------
+    @Slot()
+    def pick_folder(self) -> None:
+        self.folderRequested.emit()
+
+    @Slot(str)
+    def set_cwd(self, path: str) -> None:
+        """Change the model's working folder now, in the open chat, as Claude Code's does.
+
+        gemma_acp and void_acp change the session's folder in place (_v8/set_cwd). agy takes its folder from its
+        process, so it is restarted there and the same chat is loaded again (after the turn, if one is running).
+        The chat moves to the new folder in the chat list, and the model is told with the next message."""
+        global WORKDIR
+        path = os.path.realpath(os.path.expanduser(path or ""))
+        if not os.path.isdir(path):
+            self.emit("toast", text=f"Not a folder: {path}")
+            return
+        if path == WORKDIR:
+            return
+        WORKDIR = path
+        self.acp.cwd = path
+        sid = self.session_id
+        has_messages = bool(sid and self.db.entries(sid))
+        if has_messages:
+            self.db.set_cwd(sid, path)
+            self.cwd_note[sid] = path
+        self.emit("cwd", cwd=path)
+        self.emit("toast", text=f"Working folder: {path}")
+        if not sid or not self.acp.alive:
+            self.refresh_sessions()
+            return
+        if not has_messages:   # nothing to keep: a fresh chat in the new folder
+            self.new_chat()
+        elif BACKEND == "agy":
+            if self.busy:
+                self._cwd_restart = sid
+            else:
+                self._restart_agent_in(sid)
+        else:
+            self.acp.request("_v8/set_cwd", {"sessionId": sid, "cwd": path}, lambda r: "error" in r and self.emit(
+                "toast", text=f"The back end did not take the new folder: {r['error'].get('message')}"))
+        self.refresh_sessions()
+
+    def _restart_agent_in(self, sid: str) -> None:
+        """agy: close it, start it again in WORKDIR and load the same chat (its replay is not drawn)."""
+        done = self._restarting = threading.Event()
+
+        def run() -> None:
+            self.acp.close()
+            done.wait(8)            # the old reader has finished, so it cannot touch the new process's requests
+            self._restarting = None
+            if sid != self.session_id:
+                return
+            self.replaying = sid
+            self._start_agent(lambda: self.acp.request(
+                "session/load", {"sessionId": sid, "cwd": WORKDIR, "mcpServers": []},
+                lambda r: self._session_ready(r, replay=True)))
+        threading.Thread(target=run, daemon=True, name="agy-cwd").start()
+
+    @Slot(str)
+    def unstage(self, path: str) -> None:
+        self.unstageRequested.emit(path)
+
+    @Slot(str)
+    def set_tab(self, name: str) -> None:
+        self.tabChosen.emit(name)
 
     @Slot(str)
     def open_panel(self, name: str) -> None:
@@ -701,7 +959,7 @@ class Bridge(QObject):
         info = self.speaking.pop(utt, None)
         if self.speaker:
             self.speaker.cancel()
-        if not info or not interrupted:
+        if not info or not interrupted or info.get("conn"):   # another tab's reply: nothing saved here to note
             return
         turn = info["turn"]
         turn["utt"] = 0
@@ -773,57 +1031,13 @@ class Bridge(QObject):
 _VOICE_MOD: list[Any] = []
 
 # v8: blocks put in front of a prompt; the page hides them in the chat (app.js HIDDEN_RE) like the instruction sets
-CTX_OPEN, CTX_CLOSE = "⟦dash-context⟧", "⟦/dash-context⟧"     # staged files, the Browser tab, action notes
-DASH_OPEN, DASH_CLOSE = "⟦dash-turn⟧", "⟦/dash-turn⟧"         # a turn the dash sent: the page shows its label
+CTX_OPEN, CTX_CLOSE = "⟦dash-context⟧", "⟦/dash-context⟧"     # staged files, the marked browser page
+DASH_OPEN, DASH_CLOSE = "⟦dash-turn⟧", "⟦/dash-turn⟧"         # dash-sent turns (before 12-15): the page hides them
 
 
 def _reply_text(updates: list[dict[str, Any]]) -> str:
     return "".join((u.get("content") or {}).get("text", "") for u in updates
                    if u.get("sessionUpdate") == "agent_message_chunk")
-
-
-class ActionHoldback:
-    """v8: streamed reply text with a browser action block held back, so it is neither shown nor spoken.
-
-    The block starts at [[browser-action]] or at a bare {"op": (the model sometimes drops the marker). Text that
-    could be the start of one is kept until the next chunk shows it is not; after a block starts nothing more
-    is let through (the block must end the reply). The dash parses the whole reply at turn end."""
-
-    START = re.compile(r'\[\[browser-action\]\]|\{\s*"op"\s*:')
-    MARKERS = ("[[browser-action]]", '{"op":')
-
-    def __init__(self) -> None:
-        self.buf = ""
-        self.blocked = False
-
-    def feed(self, chunk: str) -> str:
-        if self.blocked:
-            return ""
-        self.buf += chunk
-        m = self.START.search(self.buf)
-        if m:
-            out, self.buf, self.blocked = self.buf[:m.start()], "", True
-            return out
-        keep = 0                     # the longest tail that could still grow into a marker
-        flat = self.buf
-        for marker in self.MARKERS:
-            for n in range(min(len(marker), len(flat)), 0, -1):
-                tail = flat[-n:]
-                squeezed = re.sub(r"\s+", "", tail)
-                if marker.startswith(squeezed) and squeezed and (tail[0] in "[{"):
-                    keep = max(keep, n)
-                    break
-        out, self.buf = (flat[:-keep], flat[-keep:]) if keep else (flat, "")
-        return out
-
-    def flush(self) -> str:
-        out, self.buf = ("" if self.blocked else self.buf), ""
-        return out
-
-    @classmethod
-    def strip(cls, text: str) -> str:
-        m = cls.START.search(text or "")
-        return (text[:m.start()].rstrip() if m else text or "")
 
 
 def _autonomy_file() -> Path:
@@ -835,6 +1049,25 @@ def _echo_amount(value: Any) -> float:
         return round(min(max(float(value), 0.0), 0.25), 3)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _thinking_file() -> Path:
+    return STATE / f"{BACKEND}-thinking.json"
+
+
+def _load_thinking() -> str:
+    try:
+        return str(json.loads(_thinking_file().read_text()).get("value") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _save_thinking(value: str) -> None:
+    try:
+        _thinking_file().parent.mkdir(parents=True, exist_ok=True)
+        _thinking_file().write_text(json.dumps({"value": value}))
+    except OSError:
+        log.exception("could not save the thinking level")
 
 
 def _load_autonomy() -> bool:

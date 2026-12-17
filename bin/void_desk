@@ -1,5 +1,7 @@
 #!/bin/sh
-# Void's desk: the same window as bin/gideon_desk, on local Gemma 4 GGUFs. bin/void_acp starts llama-server and the
-# gemma4_server broker with the window and stops them with it (docs/void-desk.md, configs/init.void-desk.json).
-#   void_desk [--name NAME] [other gideon_desk options]
-exec /python/bin/gideon_desk --backend void "$@"
+# Void's desk, now the v8 dashboard on local Gemma 4 GGUFs: the chat plus Filesystem, Browser, MCP Chat and Settings.
+# bin/void_acp starts llama-server and the gemma4_server broker with the window and stops them with it
+# (docs/void-desk.md, configs/init.void-desk.json).
+#   void_desk [--name NAME] [other v8_dashboard options]
+# The previous desk window is still there: bin/gideon_desk --backend void
+exec /python/bin/v8_dashboard --backend void "$@"

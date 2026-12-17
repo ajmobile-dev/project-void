@@ -1,0 +1,20 @@
+{
+  "_about": "Connection to the llama-server at http://macbook:8080. Open it from a new tab: Settings > Connection > Browse.",
+  "label": "macbook",
+  "llama_server_url": "http://macbook:8080",
+  "cwd": "/python",
+  "voice": null,
+  "backend": "void",
+  "name": "macbook",
+  "user": null,
+  "no_hub": true,
+  "persona": [],
+  "share_v7_browser": false,
+  "ai_studio_key": null,
+  "prompt": null,
+  "share": [],
+  "panel": null,
+  "mark": null,
+  "screenshot": null,
+  "screenshot_delay": 8.0
+}

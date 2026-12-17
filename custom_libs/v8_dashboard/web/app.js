@@ -1,5 +1,5 @@
 /* v8 dashboard: a copy of the Gideon desk page (custom_libs/gideon_desk/app.js) with the dash's panel tabs,
-   browser action cards, hub notices and hidden context blocks added (search for 'v8'). */
+   hub notices and hidden context blocks added (search for 'v8'). */
 'use strict';
 
 const $ = s => document.querySelector(s);
@@ -27,6 +27,7 @@ const MODE_LABEL = { default: 'Ask first', 'accept-edits': 'Accept edits', auto:
 
 let bridge = null;
 let AGENT = 'Gideon';
+let BACKEND_TAG = '';   // gemini, ai_studio or void (the branding event)
 const PANEL = document.body.dataset.pickers === 'panel';
 const placeholder = () => (input.dataset.placeholder || 'Ask {agent}').replace('{agent}', AGENT);
 const S = {
@@ -53,8 +54,9 @@ function onEvent(ev) {
       $('#helloText').closest('h1').classList.toggle('hidden', !ev.user);
       $('#avatar').textContent = ev.user ? ev.user[0].toUpperCase() : '';
       $('#avatar').classList.toggle('hidden', !ev.user);
-      $('#cwd').textContent = ev.cwd;
+      showCwd(ev.cwd);
       break;
+    case 'cwd': showCwd(ev.cwd); break;   // the folder chip picked a new working folder
     case 'backend': $('#backend').textContent = ev.api === 'Vulkan' ? 'Vulkan renderer' : `${ev.api} renderer`; break;
     case 'agent_up': setStatus(''); break;
     case 'agent_status':   // the Void desk's local model loading (void_acp)
@@ -74,16 +76,21 @@ function onEvent(ev) {
     case 'instructions': renderInstr(ev); break;
     case 'toast': toast(ev.text); break;
     // v8: the dash (bin/v8_dashboard)
-    case 'dash_turn': onDashTurn(ev); break;
-    case 'action_card': onActionCard(ev); break;
-    case 'action_state': onActionState(ev); break;
-    case 'action_notice': notice(ev.text); break;
     case 'hub_sent': onHubSent(ev); break;
     case 'prefill': input.value = ev.text; autosize(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); break;
-    case 'panel': setPanel(ev.name || '', true); break;
+    case 'panel':
+      if ((ev.name || '') !== S.panel) selectTab(ev.name || 'dashboard', true);
+      break;
+    case 'mx_roster': case 'mx_page': case 'mx_floor': case 'mx_sent': mxEvent(ev); break;
+    case 'conn_mode': case 'conn_path': case 'conn_state': case 'conn_closed': case 'conn_transcript': case 'conn_auto': case 'conn_chunk':
+      connEvent(ev); break;
+    case 'columns': $('#app').style.setProperty('--stage-w', `${ev.stage}px`); break;   // the right-hand column's width
+    case 'settings': renderSettings(ev); break;
     case 'theme': document.body.classList.toggle('dark', !!ev.dark); break;
     case 'branding': {   // one page for the three back ends: the dash says which one this is
       $('.logo .tag').textContent = ev.tag || '';
+      BACKEND_TAG = ev.tag || '';
+      if (ev.tag) { const c = $('.crumb .crumb-dim'); c.textContent = ev.tag; c.classList.add('backend-tag'); }   // gemini, ai_studio or void
       $('#welcome .sub').textContent = ev.sub || '';
       const tools = document.querySelector('.tools'); if (tools) tools.closest('.field').classList.toggle('hidden', !ev.tools);
       break;
@@ -100,6 +107,8 @@ function onEvent(ev) {
     case 'tts_done': V.onDone(ev); break;
     case 'tts_error': toast('Voice: ' + ev.error); break;
     case 'model': if (ev.ok) { S.model = ev.model; renderPickers(); } break;
+    case 'thinking': onThinking(ev); break;
+    case 'staged': renderStaged(ev.paths || []); break;
     case 'mode': if (ev.ok) { S.mode = ev.mode; renderPickers(); } break;
     case 'agent_down': setBusy(false); notice(ev.detail, true); setStatus(`${AGENT} stopped`, true); break;
     case 'error': setBusy(false); notice(ev.detail, true); break;
@@ -130,7 +139,7 @@ function setTitle(t) { S.title = t; document.title = t === AGENT ? AGENT : `${t}
 
 function setBusy(on) {
   S.busy = on;
-  setApp('busy', on);
+  setApp('busy', tabBusy());
   $('#newChatBtn').disabled = false;
   updateSend();
 }
@@ -208,10 +217,45 @@ function queueRender(block) {
   renderQueued.add(block);
   if (renderQueued.size === 1) requestAnimationFrame(() => {
     const stick = nearBottom();
-    for (const b of renderQueued) b.node.innerHTML = MD.render(b.raw);
+    for (const b of renderQueued) { b.node.innerHTML = MD.render(b.raw); fadeWords(b); }
     renderQueued = new Set();
     if (stick) scrollDown(true);
   });
+}
+
+/* Reply and thought words fade in one by one (blur to sharp, as v7 did). The block is redrawn from its markdown as
+   chunks arrive, so each word keeps a fixed start time: a redraw resumes its fade where it was (negative delay)
+   instead of restarting it, and words whose fade has finished go back to plain text. Loaded chats show at once. */
+const FADE_MS = 460;
+function fadeStep(backlog) { return backlog > 1500 ? 12 : backlog > 600 ? 25 : 45; }   // catch up on fast streams
+function fadeWords(b) {
+  const now = performance.now();
+  const starts = b.starts || (b.starts = []);
+  const walk = document.createTreeWalker(b.node, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walk.nextNode()) texts.push(walk.currentNode);
+  let i = 0;
+  for (const tn of texts) {
+    const parts = tn.nodeValue.split(/(\s+)/);
+    if (!parts.some(x => x && !/^\s+$/.test(x))) continue;
+    const frag = document.createDocumentFragment();
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) { frag.appendChild(document.createTextNode(part)); continue; }
+      if (starts[i] === undefined) {
+        const last = starts.length ? starts[starts.length - 1] : -Infinity;
+        starts[i] = S.replay ? -Infinity : Math.max(now, last + fadeStep(last - now));
+      }
+      const age = now - starts[i++];
+      if (age >= FADE_MS) { frag.appendChild(document.createTextNode(part)); continue; }
+      const sp = document.createElement('span');
+      sp.className = 'sw';
+      sp.style.animationDelay = (-age) + 'ms';
+      sp.textContent = part;
+      frag.appendChild(sp);
+    }
+    tn.parentNode.replaceChild(frag, tn);
+  }
 }
 
 function textBlock(key, cls) {
@@ -219,8 +263,9 @@ function textBlock(key, cls) {
   if (!b) {
     b = { raw: '', node: el('div', 'md') };
     if (cls === 'thought') {
-      const d = el('details', 'thoughts');
-      d.innerHTML = '<summary>Show thinking</summary>';
+      const d = el('details', 'thoughts');   // open by default: the thoughts show misunderstandings early
+      d.open = true;
+      d.innerHTML = '<summary>Thinking</summary>';
       d.appendChild(b.node);
       append(d);
     } else {
@@ -414,7 +459,7 @@ function threadRow(s, current, archived) {
   b.title = s.title;
   b.dataset.id = s.id;
   if (s.renamed) b.dataset.renamed = '1';
-  b.addEventListener('click', () => { if (!S.busy && s.id !== S.sessionId) bridge.load_chat(s.id); });
+  b.addEventListener('click', () => openChat(s.id));   // turns over like a card (12-17)
   const more = el('button', 'row-more', TICON.more);
   more.title = 'More options';
   more.addEventListener('click', e => { e.stopPropagation(); openThreadMenu(more, s, archived); });
@@ -499,7 +544,46 @@ function modelShort(id) {
   return name.replace(/^Gemini\s*\d*\s*/, '').replace(/[()]/g, '').trim() || name;
 }
 
+/* Thinking level: the back end's ACP option (agy: low/medium/high/extra; AI Studio: per model; Void: llama-server's
+   thinking budget, which reloads the model). The chip shows the level; the menu lists what this model takes. */
+S.thinking = { options: [], value: '' };
+function onThinking(ev) {
+  S.thinking = { options: ev.options || [], value: ev.value || '' };
+  if (ev.error) toast('Thinking level: ' + ev.error);
+  const cur = S.thinking.options.find(o => o.value === S.thinking.value);
+  $('#thinkName').textContent = cur ? `Thinking: ${cur.name}` : (S.thinking.options.length ? 'Thinking' : 'Thinking: default');
+  $('#thinkBtn').classList.toggle('dim', !S.thinking.options.length);
+  const m = $('#thinkMenu'); m.innerHTML = '';
+  m.appendChild(el('div', 'menu-head', 'Thinking level'));
+  for (const o of S.thinking.options) {
+    const it = el('button', 'menu-item' + (o.value === S.thinking.value ? ' on' : ''), `<span class="mi-text"><div class="mi-name">${esc(o.name)}</div></span><span class="check">${ICON.check}</span>`);
+    it.addEventListener('click', e => {
+      e.stopPropagation(); closeMenus();
+      if (o.value === S.thinking.value) return;
+      $('#thinkName').textContent = `Thinking: ${o.name}…`;
+      bridge.set_thinking(o.value);
+    });
+    m.appendChild(it);
+  }
+  if (BACKEND_TAG === 'void') m.appendChild(el('div', 'menu-head', 'Changing it reloads the local model (about a minute)'));
+}
+
+/* Files staged for the model (from + or the Filesystem tab): a chip each, x takes it out again */
+function renderStaged(paths) {
+  const row = $('#stagedRow'); row.innerHTML = '';
+  row.classList.toggle('hidden', !paths.length);
+  for (const p of paths) {
+    const name = p.replace(/\/+$/, '').split('/').pop() || p;
+    const c = el('span', 'staged-chip', `<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/></svg><span class="sc-name"></span><button class="sc-x" title="Take it out">×</button>`);
+    c.title = p;
+    c.querySelector('.sc-name').textContent = name;
+    c.querySelector('.sc-x').addEventListener('click', e => { e.stopPropagation(); bridge.unstage(p); });
+    row.appendChild(c);
+  }
+}
+
 function renderPickers() {
+  if (secondaryActive()) return tabFields();   // the prompt box shows the selected tab's own settings
   $('#modelName').textContent = modelShort(S.model);
   $('#modeName').textContent = S.autonomy ? 'Full autonomy' : (MODE_LABEL[S.mode] || S.mode);
   const mm = $('#modelMenu');
@@ -527,6 +611,17 @@ function renderPickers() {
     }
     sel.onclick = e => { e.stopPropagation(); toggleMenu('#modelList'); };
   }
+  /* the prompt box's own model picker (same list, same call) */
+  const cur = S.models.find(m => m.id === S.model);
+  $('#promptModelName').textContent = cur ? cur.name : (S.model || 'Select model');
+  const pm = $('#promptModelMenu');
+  pm.innerHTML = '';
+  if (!S.models.length) pm.appendChild(el('div', 'menu-head', 'No models yet'));
+  for (const m of S.models) {
+    const it = el('button', 'menu-item' + (m.id === S.model ? ' on' : ''), `<span class="mi-text"><div class="mi-name">${esc(m.name)}</div><div class="mi-desc">${esc(m.id)}</div></span><span class="check">${ICON.check}</span>`);
+    it.addEventListener('click', e => { e.stopPropagation(); closeMenus(); bridge.set_model(m.id); });
+    pm.appendChild(it);
+  }
   const md = $('#modeMenu');
   md.innerHTML = '';
   for (const m of S.modes) {
@@ -549,8 +644,31 @@ function closeMenus() { document.querySelectorAll('.menu').forEach(m => m.classL
 function toggleMenu(id) { const m = $(id); const open = m.classList.contains('hidden'); closeMenus(); if (open) m.classList.remove('hidden'); }
 $('#modelBtn').addEventListener('click', e => { e.stopPropagation(); if (PANEL) $('#app').classList.toggle('panel-closed'); else toggleMenu('#modelMenu'); });
 $('#modeBtn').addEventListener('click', e => { e.stopPropagation(); if (PANEL) $('#app').classList.remove('panel-closed'); else toggleMenu('#modeMenu'); });
+$('#moreBtn').addEventListener('click', e => { e.stopPropagation(); $('#app').classList.toggle('panel-closed'); });
+$('#promptModelBtn').addEventListener('click', e => { e.stopPropagation(); toggleMenu('#promptModelMenu'); });
+// In the reference but not wired to the back ends yet: say so rather than do nothing
+// + picks files (a Qt dialog) and stages them on the Filesystem tab: they go with the next message, once per chat
+$('#attachBtn').addEventListener('click', e => { e.stopPropagation(); bridge.attach_files(); });
+$('#dirChip').addEventListener('click', e => { e.stopPropagation(); bridge.pick_folder(); });
+
+function showCwd(cwd) {
+  S.cwd = cwd;
+  $('#cwd').textContent = cwd;
+  if (secondaryActive()) return;      // the chip shows the selected tab's folder
+  $('#dirName').textContent = String(cwd || '').replace(/\/+$/, '').split('/').pop() || '/';
+  $('#dirChip').title = `Working folder: ${cwd} (click to change)`;
+}
+$('#thinkBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  if (!S.thinking.options.length) { toast('This model has no thinking levels to choose from'); return; }
+  toggleMenu('#thinkMenu');
+});
 document.addEventListener('click', closeMenus);
 $('#menuBtn').addEventListener('click', () => $('#app').classList.toggle('collapsed'));
+// v8: the middle column is narrow, so the chat history starts folded to its icons (the menu button opens it)
+if (window.innerWidth < 1400) $('#app').classList.add('collapsed');   // 12-16: still folded with the Dashboard tab's extra inch
+// v8: Run settings starts closed (it opens over the chat); Select model opens it, and so does sending with no model
+if (window.innerWidth <= 1400) $('#app').classList.add('panel-closed');
 $('#newChatBtn').addEventListener('click', () => { if (S.busy) bridge.cancel(); bridge.new_chat(); });
 
 /* ---------------- links + copy inside messages ---------------- */
@@ -564,26 +682,39 @@ $('#chat').addEventListener('click', e => {
 /* ---------------- composer ---------------- */
 const input = $('#input');
 function autosize() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + 'px'; }
-function updateSend() { $('#sendBtn').disabled = !S.busy && !(typeof V !== 'undefined' && V.speaking()) && (!input.value.trim() || !S.sessionId); }
+function updateSend() { $('#sendBtn').disabled = !tabBusy() && !(typeof V !== 'undefined' && V.speaking()) && (!input.value.trim() || !(secondaryActive() || S.sessionId)); }
 input.addEventListener('input', () => { autosize(); updateSend(); });
 input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
-  if (e.key === 'Escape' && S.busy) { V.stop(true); bridge.cancel(); }
+  if (e.key === 'Escape' && tabBusy()) { V.stop(true); stopTab(); }
   else if (e.key === 'Escape' && V.speaking()) V.stop(true);
 });
 $('#sendBtn').addEventListener('click', () => {
-  if (S.busy) { V.stop(true); bridge.cancel(); }
+  if (tabBusy()) { V.stop(true); stopTab(); }
   else if (V.speaking()) V.stop(true);
   else submit();
 });
 
 function submit() {
   const text = input.value.trim();
+  if (secondaryActive()) {            // Void desk: another tab is selected; the prompt box sends to it
+    const t = connTab(CONN.active);
+    if (!text || !t || t.state !== 'connected' || t.busy) return;
+    input.value = ''; autosize();
+    t.items = (t.items || []).concat([{ role: 'user', who: 'user', text }]); t.busy = true; t.live = '';
+    connRenderChat(); setApp('busy', true); updateSend();
+    bridge.conn_send(t.id, text);
+    return;
+  }
   if (!text || S.busy || !S.sessionId) return;
   if (!S.model) { toast('Select a model first'); const sel = $('#modelSelect'); if (sel) { $('#app').classList.remove('panel-closed'); sel.focus(); } return; }
-  addUser(text);
   input.value = '';
   autosize();
+  sendMain(text);
+}
+/* Send on the first tab's chat: typed there, or a message the dash sends it (another tab's, or @@ results). */
+function sendMain(text) {
+  addUser(text);
   ensureTurn();
   showThinking();
   setBusy(true);
@@ -602,8 +733,9 @@ function micState(s) {
   b.classList.toggle('working', s === 'working');
   $('#pill').classList.toggle('recording', s === 'recording');
   $('#pill').classList.toggle('autosend', s === 'recording' && AUTOSEND_PAUSE > 0);
-  input.placeholder = s === 'recording' ? (AUTOSEND_PAUSE ? 'Listening… pause to send, or click the mic to stop' : 'Listening… click the mic to stop') : s === 'working' ? 'Transcribing…' : placeholder();
-  b.title = s === 'recording' ? 'Stop' : 'Speak';
+  input.placeholder = s === 'recording' ? 'Listening… pause to send (the mic button turns live listening off)' : s === 'working' ? 'Transcribing…' : placeholder();
+  b.title = s === 'recording' ? 'Listening' : s === 'working' ? 'Transcribing' : b.title;
+  if (s === 'idle' && typeof V !== 'undefined') V.syncMic();
   if (s !== 'recording') $('#micRing').style.transform = 'scale(0)';
 }
 
@@ -750,7 +882,9 @@ function waveRenderer() {
     g.globalAlpha = 1;
   };
 }
-$('#micBtn').addEventListener('click', toggleMic);
+// The mic button is the live-listening switch: the same setting as Hands-free in the voice menu (one state, two
+// controls). It shows that state before the click is saved and after the saved settings come back.
+$('#micBtn').addEventListener('click', () => V.setHandsfree(!V.handsfree()));
 
 function onTranscript(ev) {
   micState('idle');
@@ -761,7 +895,7 @@ function onTranscript(ev) {
   autosize(); updateSend(); input.focus();
   const auto = mic.autoSend; mic.autoSend = false;
   if (auto) {
-    if (S.busy) toast('Still answering: press Enter to send when ready');
+    if (tabBusy()) toast('Still answering: press Enter to send when ready');
     else submit();
   }
 }
@@ -776,11 +910,11 @@ function toast(text) { const t = $('#toast'); t.textContent = text; t.classList.
 input.focus();
 
 /* ---------------- tabs + Instruction Sets (the same panel as v7's) ---------------- */
-// v8: blocks in front of a prompt that the chat does not show: the instruction sets, the dash's context (staged
-// files, the Browser tab) and the label of a turn the dash sent by itself (a page map, an action result).
+// v8: blocks in a prompt that the chat does not show: the instruction sets, the dash's context (staged files, the
+// marked browser page) and the label of a turn the dash sent by itself (chats saved before 12-15 13:00 have them).
 const BLOCK_RE = /^⟦(instruction-sets|dash-context|dash-turn)⟧([\s\S]*?)⟦\/\1⟧\s*/;
 const CTX_TAIL_RE = /\s*⟦dash-context⟧[\s\S]*?⟦\/dash-context⟧\s*$/;
-// v8: AI Studio's 429 is a page of JSON; one line is enough (the dash retries its own browser steps).
+// v8: AI Studio's 429 is a page of JSON; one line is enough.
 function shortError(text) {
   const t = String(text || '');
   if (!/\b429\b|RESOURCE_EXHAUSTED/.test(t)) return t;
@@ -802,23 +936,140 @@ function setUserText(msg, raw) {
   msg.classList.toggle('with-ctx', seen.has('dash-context') && !dash);
 }
 
-// v8: Files, Browser, MCP Chat and Settings are the dash's panels (Qt widgets beside the page); a second click closes it.
+// v8: three columns, as in v7. Left: the tabs. Middle: the view of the chosen tab. Right: the dash's rendering
+// area (blank for now). Files, Browser and MCP Chat are v7's Qt panels: the dash lays the chosen one over #panelSlot,
+// and this page tells it where the slot is. Settings is a page view.
 const PANEL_TABS = new Set(['files', 'browser', 'hub', 'settings']);
+const QT_PANELS = new Set(['files', 'browser', 'hub']);
+const PANEL_TEXT = {
+  files: ['Filesystem', 'Files in the Drag & Drop area go with your next message to <b data-agent></b>.'],
+  browser: ['Browser', 'Check <b>PDF</b> beside DevTools to mark a page: while it is marked, each message carries it to <b data-agent></b>.'],
+  hub: ['MCP Chat/Inbox', 'The Zeus hub, as an inbox: open a message and Reply, or write to anyone on the roster.'],
+};
+S.tab = 'dashboard';
 S.panel = '';
-function setPanel(name, fromDash) {
-  S.panel = name;
-  document.querySelectorAll('#tabs .tab').forEach(t => { if (PANEL_TABS.has(t.dataset.tab)) t.classList.toggle('active', t.dataset.tab === name); });
-  if (!fromDash && bridge) bridge.open_panel(name);
+S.dashView = 'chat';    // Dashboard's child on show: 'chat' or 'inbox' (the MCP Chat/Inbox, full height)
+function placePanel() {
+  if (!bridge || !QT_PANELS.has(S.panel)) return;
+  const r = $('#panelSlot').getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) bridge.panel_rect(r.left, r.top, r.width, r.height);
 }
 
-function selectTab(name) {
-  if (PANEL_TABS.has(name)) { setPanel(S.panel === name ? '' : name); return; }
-  document.querySelectorAll('#tabs .tab').forEach(t => { if (!PANEL_TABS.has(t.dataset.tab)) t.classList.toggle('active', t.dataset.tab === name); });
-  $('#app').classList.toggle('tab-instructions', name === 'instructions');
+function selectTab(name, fromDash) {
+  if (!document.querySelector(`#tabs .tab[data-tab="${name}"]`)) name = 'dashboard';
+  if (document.body.classList.contains('locked')) name = 'settings';   // a <new connection> tab: Settings only
+  const secondary = document.body.classList.contains('secondary');
+  if (secondary && !['dashboard', 'settings'].includes(name)) name = 'dashboard';
+  if (name !== 'dashboard') {   // off Dashboard: its children fold away, the inbox closes and is unchecked
+    S.dashView = 'chat';
+    $('#inboxToggle').checked = false;
+    $('#app').classList.remove('inbox-split');
+  }
+  $('#dashKids').classList.toggle('open', name === 'dashboard');
+  S.tab = name;
+  S.panel = PANEL_TABS.has(name) ? name : '';
+  const inboxFull = name === 'dashboard' && S.dashView === 'inbox';
+  const full = PANEL_TABS.has(name) || inboxFull || (secondary && name === 'dashboard');
+  $('#connView').classList.toggle('hidden', !(secondary && name === 'dashboard'));
+  $('#inboxFull').classList.toggle('hidden', !inboxFull);
+  (inboxFull ? $('#inboxFull') : $('#inboxSlot')).appendChild($('#mx'));
+  mxActive(inboxFull || (name === 'dashboard' && $('#inboxToggle').checked));
+  document.querySelectorAll('#tabs .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('#dashKids .tree-node').forEach(n => n.classList.toggle('on', name === 'dashboard' && n.dataset.node === S.dashView));
+  const app = $('#app');
+  app.classList.toggle('tab-instructions', name === 'instructions');
+  app.classList.toggle('tab-panel', full);
   $('#instrView').classList.toggle('hidden', name !== 'instructions');
-  if (bridge) bridge.set_drop_target(name === 'instructions');
-  if (name === 'dashboard') input.focus();
+  $('#panelView').classList.toggle('hidden', !QT_PANELS.has(name));
+  $('#settingsView').classList.toggle('hidden', name !== 'settings');
+  if (PANEL_TEXT[name]) {
+    $('#panelTitle').textContent = PANEL_TEXT[name][0];
+    $('#panelSub').innerHTML = PANEL_TEXT[name][1];
+    $('#panelSub').querySelectorAll('[data-agent]').forEach(n => { n.textContent = AGENT; });
+  }
+  if (bridge) bridge.set_drop_target(S.tab === 'instructions');
+  if (bridge && bridge.set_tab) bridge.set_tab(S.tab);   // the window widens the middle column on the Dashboard tab
+  if (!fromDash && bridge) bridge.open_panel(S.panel);
+  requestAnimationFrame(placePanel);
+  if (S.tab === 'dashboard') input.focus();
 }
+new ResizeObserver(placePanel).observe($('#panelSlot'));
+new ResizeObserver(placePanel).observe($('#inboxSlot'));
+window.addEventListener('resize', placePanel);
+
+// ---- Dashboard's children (12-17) -------------------------------------------------------------------------
+// Sibling views turn over like cards: down the tree flips one way, up the other. `swap` runs at the half-turn.
+function flipView(dir, swap) {
+  const node = S.dashView === 'inbox' ? $('#inboxFull') : $('main');
+  node.style.setProperty('--flip-dir', dir < 0 ? -1 : 1);
+  node.classList.remove('flip-in');
+  node.classList.add('flip-out');
+  setTimeout(() => {
+    node.classList.remove('flip-out');
+    swap();
+    const now = S.dashView === 'inbox' ? $('#inboxFull') : $('main');
+    now.style.setProperty('--flip-dir', dir < 0 ? -1 : 1);
+    now.classList.add('flip-in');
+    setTimeout(() => now.classList.remove('flip-in'), 260);
+  }, 170);
+}
+function setDashView(view) {
+  if (S.tab !== 'dashboard') { S.dashView = view; selectTab('dashboard'); return; }
+  if (view === S.dashView) return;
+  flipView(view === 'inbox' ? 1 : -1, () => { S.dashView = view; selectTab('dashboard'); });
+}
+document.querySelectorAll('#dashKids .tree-node').forEach(n => n.addEventListener('click', () => setDashView(n.dataset.node)));
+// chat to chat: flip, then load the chosen chat (its place in the list sets the direction)
+function openChat(id) {
+  if (S.busy || id === S.sessionId) return;
+  const ids = [...document.querySelectorAll('#recent [data-id]')].map(b => b.dataset.id);
+  const dir = ids.indexOf(id) >= ids.indexOf(S.sessionId) ? 1 : -1;
+  if (S.tab !== 'dashboard' || S.dashView !== 'chat') { S.dashView = 'chat'; selectTab('dashboard'); bridge.load_chat(id); return; }
+  flipView(dir, () => bridge.load_chat(id));
+}
+// Show/hide inboxes: the MCP Chat/Inbox slides up from the bottom of the chat into a vertical split
+$('#inboxToggle').addEventListener('change', e => {
+  $('#app').classList.toggle('inbox-split', e.target.checked);
+  if (S.dashView !== 'chat') S.dashView = 'chat';
+  selectTab('dashboard');
+});
+(() => {   // drag the split's handle
+  const handle = $('#inboxHandle');
+  handle.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const box = $('.center').getBoundingClientRect();
+    const move = ev => {
+      const h = Math.max(120, Math.min(box.height - 160, box.bottom - ev.clientY));
+      $('#app').style.setProperty('--inbox-h', `${h}px`);
+    };
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  });
+})();
+
+// Settings (a page view; the dash applies and saves them)
+function renderSettings(ev) {
+  document.querySelectorAll('#setTheme button').forEach(b => b.classList.toggle('on', b.dataset.theme === (ev.theme || 'light')));
+  const o = Math.max(50, Math.min(100, Number(ev.opacity) || 100));
+  $('#setOpacity').value = o; $('#setOpacityVal').textContent = o + '%';
+  const info = $('#setInfo'); info.innerHTML = '';
+  for (const [k, v] of ev.info || []) {
+    const row = el('div', 'set-row');
+    const key = el('span', 'set-key'); key.textContent = k;
+    const val = el('span', 'set-val'); val.textContent = v;
+    row.append(key, val);
+    info.append(row);
+  }
+}
+document.querySelectorAll('#setTheme button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('#setTheme button').forEach(x => x.classList.toggle('on', x === b));
+  if (bridge) bridge.set_theme(b.dataset.theme);
+}));
+$('#setOpacity').addEventListener('input', e => {
+  $('#setOpacityVal').textContent = e.target.value + '%';
+  if (bridge) bridge.set_opacity(Number(e.target.value));
+});
+
 document.querySelectorAll('#tabs .tab').forEach(t => t.addEventListener('click', () => selectTab(t.dataset.tab)));
 
 function renderInstr(st) {
@@ -897,7 +1148,7 @@ function renderSearch(ev) {
     const sn = el('div', 'search-snip'); sn.textContent = `${r.author}: ${r.snippet}`;
     b.title = `${r.ts.replace('T', ' ').slice(0, 16)} UTC · match ${r.score}`;
     b.append(t, sn);
-    b.addEventListener('click', () => { if (!S.busy && r.chat_id !== S.sessionId) bridge.load_chat(r.chat_id); });
+    b.addEventListener('click', () => openChat(r.chat_id));
     nav.appendChild(b);
   }
 }
@@ -1035,14 +1286,35 @@ var V = (() => {
     $('#voicePicker').classList.toggle('hidden', !st.available);
     setApp('voice-on', st.enabled);
     setApp('handsfree', st.handsfree);
-    $('#voiceName').textContent = st.enabled ? (voiceLabel(st.voice)) : 'Voice off';
+    $('#voiceName').textContent = st.enabled ? (voiceLabel(tabVoice())) : 'Voice off';
     if (!st.enabled && utt) stop(false);
     L.setActive(st.handsfree);
-    renderMenu();
+    syncMic(); renderMenu();
   }
+  function tabVoice() { return secondaryActive() ? (connTab(CONN.active).voice || st.voice) : st.voice; }
+  function refreshName() { $('#voiceName').textContent = st.enabled ? voiceLabel(tabVoice()) : 'Voice off'; renderMenu(); }
   function voiceLabel(id) { const v = (st.voices || []).find(x => x.id === id); return v ? v.name : String(id).charAt(0).toUpperCase() + String(id).slice(1); }
-  function onVoices(ev) { st.voices = ev.voices || []; if (ev.error) toast('Voices: ' + ev.error); renderMenu(); $('#voiceName').textContent = st.enabled ? voiceLabel(st.voice) : 'Voice off'; }
+  function onVoices(ev) { st.voices = ev.voices || []; if (ev.error) toast('Voices: ' + ev.error); renderMenu(); $('#voiceName').textContent = st.enabled ? voiceLabel(tabVoice()) : 'Voice off'; }
   const save = (patch) => { const n = Object.assign({}, st, patch); bridge.set_voice(n.enabled, n.handsfree, n.voice); };
+  /* Live listening (hands-free) on or off, from the mic button or the menu: both controls change at once, then the
+     setting is saved. Turning it on also turns spoken replies on, as the menu always did. */
+  function setHandsfree(onOff) {
+    onOff = !!onOff;
+    if (onOff === st.handsfree) { syncMic(); return; }
+    const patch = { handsfree: onOff, enabled: onOff ? true : st.enabled };
+    Object.assign(st, patch);
+    setApp('handsfree', st.handsfree);
+    L.setActive(st.handsfree);
+    syncMic(); renderMenu();
+    save(patch);
+  }
+  function syncMic() {
+    const b = $('#micBtn'), live = st.handsfree;
+    b.classList.toggle('live', live);
+    b.setAttribute('aria-pressed', live ? 'true' : 'false');
+    if (!b.classList.contains('recording') && !b.classList.contains('working'))
+      b.title = live ? 'Live listening is on: click to turn it off' : 'Turn on live listening';
+  }
   function renderMenu() {
     if (!on) return;
     const m = $('#voiceMenu'); m.innerHTML = '';
@@ -1052,14 +1324,22 @@ var V = (() => {
       m.appendChild(it);
     };
     toggle('Spoken replies', `${AGENT} reads replies aloud`, st.enabled, () => save({ enabled: !st.enabled }));
-    toggle('Hands-free', `Listen all the time: talk to ask, talk over ${AGENT} to interrupt`, st.handsfree, () => save({ handsfree: !st.handsfree, enabled: st.handsfree ? st.enabled : true }));
+    toggle('Hands-free', `Listen all the time: talk to ask, talk over ${AGENT} to interrupt`, st.handsfree, () => setHandsfree(!st.handsfree));
     m.appendChild(el('div', 'menu-sep', ''));
     m.appendChild(el('div', 'menu-head', 'Voice'));
     if (st.voices === null) { m.appendChild(el('div', 'menu-head', 'Loading voices…')); return; }
     for (const v of st.voices) {
-      const it = el('button', 'menu-item' + (v.id === st.voice ? ' on' : ''),
+      const it = el('button', 'menu-item' + (v.id === tabVoice() ? ' on' : ''),
         `<span class="mi-text"><div class="mi-name">${esc(v.name)}</div><div class="mi-desc">${esc([v.gender, v.personality, v.tone].filter(Boolean).join(' · '))}</div></span><span class="check">${ICON.check}</span>`);
-      it.addEventListener('click', e => { e.stopPropagation(); save({ voice: v.id, enabled: true }); });
+      it.addEventListener('click', e => {
+        e.stopPropagation();
+        if (secondaryActive()) {          // this tab's own voice
+          connTab(CONN.active).voice = v.id; bridge.conn_voice(CONN.active, v.id);
+          if (!st.enabled) save({ enabled: true });
+          refreshName(); renderMenu(); return;
+        }
+        save({ voice: v.id, enabled: true });
+      });
       m.appendChild(it);
     }
   }
@@ -1071,7 +1351,8 @@ var V = (() => {
   });
 
   const fxState = () => fx && { delay: +fx.delay.delayTime.value.toFixed(3), wet: +fx.wet.gain.value.toFixed(2), fb: +fx.fb.gain.value.toFixed(2) };
-  return { onSettings, onVoices, onStart, onAudio, onPhraseEnd, onDone, stop, speaking, spokenSoFar, fxState };
+  return { onSettings, onVoices, onStart, onAudio, onPhraseEnd, onDone, stop, speaking, spokenSoFar, fxState, refreshName,
+           setHandsfree, handsfree: () => st.handsfree, syncMic };
 })();
 
 /* Hands-free listener: one open mic (echo-cancelled), a voice detector, and raw PCM capture with 0.6 s of pre-roll,
@@ -1089,7 +1370,7 @@ var L = (() => {
     if (ctx) return;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch (e) { toast('Microphone unavailable: ' + e.message); active = false; return; }
+    } catch (e) { toast('Microphone unavailable: ' + e.message); active = false; V.setHandsfree(false); return; }
     if (!active) { stream.getTracks().forEach(t => t.stop()); stream = null; return; }
     bridge.warm_mic();
     ctx = new AudioContext();
@@ -1122,9 +1403,14 @@ var L = (() => {
     while (ring.length && ringLen - ring[0].length > PREROLL_S * ctx.sampleRate) ringLen -= ring.shift().length;
   }
 
+  /* The loop reschedules itself first: an error in one frame is logged, and the mic keeps listening. */
   function frame(now) {
-    now = now || performance.now();
     if (!an) return;
+    raf = requestAnimationFrame(frame);
+    try { step(now || performance.now()); }
+    catch (e) { console.error(e); try { bridge.voice_debug('listener error: ' + e.message); } catch (e2) {} }
+  }
+  function step(now) {
     const dt = Math.min(now - vad.prev, 100); vad.prev = now;
     const wave = new Float32Array(an.fftSize), freq = new Uint8Array(an.frequencyBinCount);
     an.getFloatTimeDomainData(wave); an.getByteFrequencyData(freq);
@@ -1142,7 +1428,6 @@ var L = (() => {
       if (quiet >= 1) finish();
       draw(wave, freq, rms, loud, quiet);
     }
-    raf = requestAnimationFrame(frame);
   }
 
   function begin(now) {
@@ -1194,54 +1479,339 @@ var L = (() => {
 })();
 
 
-/* ---------------- v8: turns the dash sends, browser action cards, hub messages ---------------- */
-function onDashTurn(ev) {
-  const msg = addUser('');
-  setUserText(msg, `⟦dash-turn⟧${ev.text}⟦/dash-turn⟧`);
-  ensureTurn();
-  showThinking();
-  setBusy(true);
-  setStatus('Thinking…');
-  scrollDown(true);
-}
-
-const actionCards = new Map();
-function onActionCard(ev) {
-  // ev.html is built by the dash with every model- or page-supplied part escaped.
-  const box = el('div', 'perm action-card');
-  box.innerHTML = `<div class="perm-q">${ICON.shield}<span>${ev.html}</span></div><div class="perm-actions"></div>`;
-  const actions = box.querySelector('.perm-actions');
-  if (!ev.auto) {
-    for (const [label, ok] of [['Cancel', false], ['Approve', true]]) {
-      const b = el('button', 'btn ' + (ok ? 'fill' : 'outline'));
-      b.textContent = label;
-      b.addEventListener('click', () => { actions.querySelectorAll('button').forEach(x => { x.disabled = true; }); bridge.answer_action(ev.id, ok); });
-      actions.appendChild(b);
-    }
-    setStatus('Waiting for your OK', true);
-  }
-  const row = el('div', 'action-row');
-  row.appendChild(box);
-  $('#chat').appendChild(row);
-  setApp('empty', false);
-  actionCards.set(ev.id, box);
-  scrollDown(true);
-}
-
-function onActionState(ev) {
-  const box = actionCards.get(ev.id);
-  if (!box) return;
-  const actions = box.querySelector('.perm-actions');
-  actions.innerHTML = '';
-  const ok = /^(Done|Running)/.test(ev.text);
-  actions.appendChild(el('div', 'perm-result ' + (ok ? 'allowed' : 'denied'), esc(ev.text)));
-  if (!/^Running/.test(ev.text)) actionCards.delete(ev.id);
-  if (!S.perms.size) setStatus(S.busy ? 'Working…' : '');
-}
-
+/* ---------------- v8: hub messages ---------------- */
 function onHubSent(ev) {
   if (S.turn) { S.turn.root.remove(); S.turn = null; }
   setBusy(false);
   setStatus('');
   notice(ev.ok ? `Sent to @${ev.name} on the hub.` : `Not sent to @${ev.name}: ${ev.error}`, !ev.ok);
 }
+
+
+// ---- MCP Chat/Inbox (12-17, Andy's reference docs/references/v8-tabs/mcp-inbox-20261217.png) -------------------
+// The hub's message queue as a simple mail view: the list on top, the open message below, Compose / Reply / Forward.
+const MX = { on: false, me: '', names: [], rows: [], floor: 0, pages: [-1], sel: '', checked: new Set(),
+             stars: new Set(JSON.parse(localStorage.getItem('v8.mx.stars') || '[]')), timer: 0, compose: null };
+const MX_COLORS = { david: '#b7791f', stephen: '#0f7a5a', gideon: '#3b6fd8', luther: '#8b5cf6', andy: '#c2410c', void: '#475569' };
+const mxColor = n => MX_COLORS[n] || `hsl(${[...String(n)].reduce((a, c) => a * 31 + c.charCodeAt(0) >>> 0, 7) % 360} 45% 38%)`;
+const mxCap = n => String(n || '?').replace(/^./, c => c.toUpperCase());
+const mxEsc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function mxText(p) {
+  if (p && typeof p === 'object' && typeof p.text === 'string') return p.text;
+  return typeof p === 'string' ? p : JSON.stringify(p);
+}
+function mxTime(t) {
+  const d = new Date(t); if (isNaN(d)) return String(t || '').slice(0, 16);
+  const z = n => String(n).padStart(2, '0');
+  return `${z(d.getMonth() + 1)}/${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+function mxActive(on) {
+  if (on === MX.on) return;
+  MX.on = on;
+  clearInterval(MX.timer);
+  if (!on || !bridge) return;
+  bridge.mx_open();
+  mxLoad();
+  MX.timer = setInterval(() => { if (MX.pages.at(-1) === -1) mxLoad(); }, 5000);   // live page: every 5 s
+}
+const mxLoad = () => bridge && bridge.mx_fetch(MX.floor, MX.pages.at(-1));
+function mxEvent(ev) {
+  if (ev.type === 'mx_roster') {
+    MX.me = ev.me || MX.me; MX.names = (ev.names || []).filter(n => n !== MX.me);
+    $('#mxFrom').textContent = MX.me || '—';
+    if (MX.compose) mxFillTo(MX.compose.to);
+  } else if (ev.type === 'mx_floor') {
+    MX.floor = ev.floor; MX.pages = [-1]; MX.sel = ''; mxLoad();
+  } else if (ev.type === 'mx_sent') {
+    if (ev.ok) { toast(`Sent to ${ev.to}`); mxCloseCompose(); mxLoad(); }
+    else { toast(`Not sent: ${ev.error || 'error'}`); $('#mxSend').disabled = false; }
+  } else if (ev.type === 'mx_page') {
+    if (ev.floor !== MX.floor || ev.before !== MX.pages.at(-1)) return;   // a stale page
+    const live = MX.pages.length === 1;
+    $('#mxDot').className = 'mx-dot ' + (ev.error ? 'off' : live ? 'live' : 'hist');
+    $('#mxStatus').textContent = ev.error ? 'Offline · retrying' : `${live ? 'Live' : 'History'} · ${ev.rows.length ? ev.rows.length + ' messages' : 'no messages'}`;
+    $('#mxStatus').title = ev.error || '';
+    $('#mxNewer').disabled = live; $('#mxOlder').disabled = !ev.older;
+    if (ev.error) return;
+    if (JSON.stringify(ev.rows) === JSON.stringify(MX.rows)) return;
+    MX.rows = ev.rows;
+    mxRenderList();
+    mxRenderRead();
+  }
+}
+function mxWho(r) {
+  return `<b>${mxEsc(mxCap(r.sender))}</b> <span class="mx-route">(${mxEsc(r.sender)} → ${mxEsc(r.recipient)})</span>`;
+}
+function mxAvatar(name) { return `<span class="mx-av" style="background:${mxColor(name)}">${mxEsc(mxCap(name)[0])}</span>`; }
+function mxRenderList() {
+  const list = $('#mxList'); list.innerHTML = '';
+  for (const r of MX.rows) {
+    const row = el('div', 'mx-item' + (r.id === MX.sel ? ' sel' : '') + (MX.checked.has(r.id) ? ' checked' : ''));
+    const text = mxText(r.payload).replace(/\s+/g, ' ');
+    row.innerHTML = `<input type="checkbox" class="mx-check" ${MX.checked.has(r.id) ? 'checked' : ''}>
+      <button class="mx-star${MX.stars.has(r.id) ? ' on' : ''}" title="Star">${MX.stars.has(r.id) ? '★' : '☆'}</button>
+      ${mxAvatar(r.sender)}
+      <div class="mx-main"><div class="mx-from">${mxWho(r)}</div>
+        <div class="mx-snip">${mxEsc(text)} <span class="mx-state">${r.delivered_at ? 'Delivered' : 'Queued'} #${r.send_order}</span></div></div>
+      <span class="mx-time">${mxTime(r.accepted_at)}</span>`;
+    row.querySelector('.mx-check').addEventListener('click', e => {
+      e.stopPropagation(); e.target.checked ? MX.checked.add(r.id) : MX.checked.delete(r.id); row.classList.toggle('checked', e.target.checked);
+    });
+    row.querySelector('.mx-star').addEventListener('click', e => {
+      e.stopPropagation(); MX.stars.has(r.id) ? MX.stars.delete(r.id) : MX.stars.add(r.id);
+      localStorage.setItem('v8.mx.stars', JSON.stringify([...MX.stars])); mxRenderList();
+    });
+    row.addEventListener('click', () => { MX.sel = MX.sel === r.id ? '' : r.id; mxRenderList(); mxRenderRead(); });
+    list.appendChild(row);
+  }
+}
+function mxRenderRead() {
+  const r = MX.rows.find(x => x.id === MX.sel);
+  $('#mxRead').classList.toggle('hidden', !r); $('#mxHandle').classList.toggle('hidden', !r);
+  if (!r) return;
+  const text = mxText(r.payload);
+  const subject = (text.split('\n').find(l => l.trim()) || '(no text)').trim();
+  const body = typeof r.payload === 'string' ? r.payload : JSON.stringify(r.payload, null, 2);
+  $('#mxRead').innerHTML = `<div class="mx-rhead"><h3>${mxEsc(subject)}</h3>
+      <button class="mx-btn" data-act="reply">↩&nbsp; Reply</button><button class="mx-btn icon" data-act="more" title="Copy the message">⋯</button>
+      <span class="mx-vsep"></span><button class="mx-btn icon" data-act="close" title="Close the message">▁</button>
+      <button class="mx-btn icon" data-act="full" title="Open MCP Chat/Inbox full height">↗</button></div>
+    <div class="mx-rfrom">${mxAvatar(r.sender)}<div><div>${mxWho(r)}</div>
+      <div class="mx-meta">${mxTime(r.accepted_at)} • ${r.delivered_at ? 'Delivered' : 'Queued'} #${r.send_order}${r.in_reply_to ? ' • reply' : ''}</div></div></div>
+    <pre class="mx-payload">${mxEsc(body)}</pre>
+    <div class="mx-ract"><button class="mx-btn" data-act="reply">↩&nbsp; Reply</button><button class="mx-btn" data-act="forward">↪&nbsp; Forward</button></div>`;
+  $('#mxRead').querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+    const a = b.dataset.act;
+    if (a === 'reply') mxOpenCompose('reply', r);
+    else if (a === 'forward') mxOpenCompose('forward', r);
+    else if (a === 'more') { bridge.copy(body); toast('Copied the message'); }
+    else if (a === 'close') { MX.sel = ''; mxRenderList(); mxRenderRead(); }
+    else if (a === 'full') setDashView('inbox');
+  }));
+}
+function mxFillTo(want) {
+  const sel = $('#mxTo'); sel.innerHTML = '';
+  const names = [...new Set([...(want ? [want] : []), ...MX.names])];
+  for (const n of names) sel.appendChild(Object.assign(document.createElement('option'), { value: n, textContent: n }));
+  if (want) sel.value = want;
+}
+function mxOpenCompose(kind, r) {
+  const other = r ? (r.sender === MX.me ? r.recipient : r.sender) : '';
+  MX.compose = { kind, to: kind === 'reply' ? other : '', parent: kind === 'reply' ? r.id : '', conversation: kind === 'reply' ? r.conversation_id : '' };
+  mxFillTo(MX.compose.to);
+  $('#mxKind').textContent = kind === 'reply' ? `Reply to #${r.send_order}` : kind === 'forward' ? `Forward #${r.send_order}` : 'New message';
+  $('#mxText').value = kind === 'forward' ? `Forwarded from ${r.sender} (#${r.send_order}):\n${mxText(r.payload)}\n\n` : '';
+  $('#mxComposer').classList.remove('hidden');
+  $('#mxSend').disabled = false;
+  $('#mxText').focus();
+  bridge.mx_open();   // a fresh roster for the To list
+}
+function mxCloseCompose() { MX.compose = null; $('#mxComposer').classList.add('hidden'); }
+$('#mxCompose').addEventListener('click', () => mxOpenCompose('compose', null));
+$('#mxCancel').addEventListener('click', mxCloseCompose);
+$('#mxSend').addEventListener('click', () => {
+  const to = $('#mxTo').value, text = $('#mxText').value.trim();
+  if (!to || !text) { toast(!to ? 'Pick who it goes to' : 'Write something first'); return; }
+  $('#mxSend').disabled = true;
+  bridge.mx_send(JSON.stringify({ ...MX.compose, to, text }));
+});
+$('#mxText').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#mxSend').click(); });
+$('#mxClear').addEventListener('click', () => bridge.mx_clear());
+$('#mxOlder').addEventListener('click', () => { if (MX.rows.length) { MX.pages.push(MX.rows.at(-1).send_order); MX.rows = []; mxLoad(); } });
+$('#mxNewer').addEventListener('click', () => { if (MX.pages.length > 1) { MX.pages.pop(); MX.rows = []; mxLoad(); } });
+(() => {   // the handle between the list and the open message
+  $('#mxHandle').addEventListener('mousedown', e => {
+    e.preventDefault();
+    const box = $('#mxBody').getBoundingClientRect();
+    const move = ev => $('#mx').style.setProperty('--mx-list-h', `${Math.max(80, Math.min(box.height - 120, ev.clientY - box.top))}px`);
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  });
+})();
+
+
+// ---- Void desktop connections (12-17, docs/references/v8-connections/connection-tabs-mockup.svg) ---------------
+// One tab per connection. c1 is the desk's own (the chat and the prompt box); the others are driven by its model.
+var CONN = { on: false, tabs: [], active: 'c1', next: 2 };   // var: read by updateSend before this line runs
+function connTab(id) { return CONN.tabs.find(t => t.id === id); }
+function connIsMain() { return CONN.active === 'c1'; }
+function secondaryActive() { return !!(CONN && CONN.on && CONN.active !== 'c1'); }
+function tabBusy() { return secondaryActive() ? !!(connTab(CONN.active) || {}).busy : S.busy; }
+function stopTab() { if (secondaryActive()) bridge.conn_stop(CONN.active); else bridge.cancel(); }
+function connEvent(ev) {
+  if (ev.type === 'conn_mode') {
+    CONN.on = !!ev.on;
+    document.body.classList.toggle('conns', CONN.on);
+    if (!CONN.on) return;
+    if (!connTab('c1')) CONN.tabs.push({ id: 'c1', label: '', state: ev.locked ? 'new' : 'connected', path: '', data: null, items: [] });
+    connRender();
+  } else if (ev.type === 'conn_path') {
+    const t = connTab(ev.id); if (!t) return;
+    t.path = ev.path; t.error = '';
+    connRender();
+  } else if (ev.type === 'conn_state') {
+    const t = connTab(ev.id); if (!t) return;
+    Object.assign(t, { state: ev.state, error: ev.error || '' });
+    if (ev.label) t.label = ev.label;
+    if (ev.path) t.path = ev.path;
+    if (ev.data) t.data = ev.data;
+    if (ev.model) t.model = ev.model;
+    if (ev.cwd) t.cwd = ev.cwd;
+    if (ev.voice !== undefined) t.voice = ev.voice;
+    if (ev.data && t.voice === undefined) t.voice = ev.data.voice || '';
+    if (ev.id === CONN.active) tabFields();
+    if (ev.error) toast(`${t.label || 'Connection'}: ${ev.error}`);
+    connRender();
+  } else if (ev.type === 'conn_closed') {
+    if (ev.id === 'c1') {   // the first tab stays, as a <new connection>
+      Object.assign(connTab('c1'), { state: 'new', label: '', data: null, error: '' });
+      clearChat(); setApp('empty', true);
+    } else {
+      CONN.tabs = CONN.tabs.filter(t => t.id !== ev.id);
+      if (CONN.active === ev.id) CONN.active = 'c1';
+    }
+    connRender();
+  } else if (ev.type === 'conn_transcript') {
+    const t = connTab(ev.id); if (!t) return;
+    t.items = ev.items || []; t.busy = ev.busy;
+    if (!t.busy) t.live = '';
+    if (CONN.active === ev.id) { connRenderChat(); setApp('busy', tabBusy()); updateSend(); }
+  } else if (ev.type === 'conn_chunk') {   // another tab's reply as it is written
+    const t = connTab(ev.id); if (!t) return;
+    t.live = (t.live || '') + ev.text;
+    if (CONN.active === ev.id) connRenderChat();
+  } else if (ev.type === 'conn_auto') {   // results of the first model's @@ lines go back to it as a message
+    if (!connTab('c1') || connTab('c1').state !== 'connected') return;
+    const go = () => { if (S.busy || !S.sessionId) return setTimeout(go, 400); sendMain(ev.text); };
+    go();
+  }
+}
+function connRender() {
+  const bar = $('#connTabs'); bar.innerHTML = '';
+  for (const t of CONN.tabs) {
+    const b = el('div', 'conn-tab' + (t.id === CONN.active ? ' active' : ''));
+    b.title = t.path || 'A new connection: choose its connect.json in Settings';
+    b.innerHTML = `<svg viewBox="0 0 18 18"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3.086a1.5 1.5 0 0 1 1.06.44l1.415 1.414A.5.5 0 0 0 9.414 5H14.5A1.5 1.5 0 0 1 16 6.5v6a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 2 12.5v-8z"/></svg>
+      <span class="conn-dot ${t.state}"></span><span class="conn-name"></span><span class="conn-x" title="Close this tab (ends its connection)">✕</span>`;
+    b.querySelector('.conn-name').textContent = t.state === 'new' ? '<new connection>' : t.label;
+    b.addEventListener('click', () => connActivate(t.id));
+    b.querySelector('.conn-x').addEventListener('click', e => { e.stopPropagation(); connCloseTab(t); });
+    bar.appendChild(b);
+  }
+  connApply();
+}
+function connActivate(id) {
+  if (!connTab(id) || id === CONN.active) return connRender();
+  if (V.speaking()) V.stop(false);     // the selected tab owns the speakers (and the mic: the prompt box sends to it)
+  CONN.active = id;
+  bridge.conn_active(id);
+  connRender();
+  const t = connTab(id);
+  input.placeholder = id === 'c1' || !t.label ? placeholder() : `Ask ${t.label}`;
+  setApp('busy', tabBusy()); updateSend();
+  tabFields();
+}
+/* The prompt box's chips show the selected tab's own settings: host, folder, model, mode, thinking, voice. */
+function hostOf(url) { try { const h = new URL(url).hostname; return ['127.0.0.1', 'localhost', '::1'].includes(h) ? 'This computer' : h; } catch (e) { return 'This computer'; } }
+function tabFields() {
+  const t = secondaryActive() ? connTab(CONN.active) : null;
+  document.body.classList.toggle('tab-other', !!t);
+  if (!t) {
+    $('#hostName').textContent = 'This computer'; $('#hostChip').title = 'Tools run on this machine';
+    showCwd(S.cwd || $('#cwd').textContent); renderPickers(); V.refreshName();
+    return;
+  }
+  const url = (t.data || {}).llama_server_url || '';
+  $('#hostName').textContent = hostOf(url); $('#hostChip').title = `${t.label}'s model runs on ${url || 'this machine'}`;
+  const cwd = t.cwd || (t.data || {}).cwd || '';
+  $('#dirName').textContent = String(cwd).replace(/\/+$/, '').split('/').pop() || '/';
+  $('#dirChip').title = `${t.label}'s working folder: ${cwd} (click to change)`;
+  $('#promptModelName').textContent = modelShort(t.model || '') || t.model || 'model';
+  $('#modeName').textContent = 'Chat only';
+  $('#thinkName').textContent = 'Thinking: set on the host';
+  V.refreshName();
+}
+/* On a tab other than the first, the chips act for that tab (or say why they cannot). */
+const tabOnly = (sel, fn) => $(sel).addEventListener('click', e => {
+  if (!secondaryActive()) return;
+  e.stopImmediatePropagation(); e.preventDefault(); fn(connTab(CONN.active));
+}, true);
+tabOnly('#dirChip', t => bridge.conn_folder(t.id));
+tabOnly('#promptModelBtn', t => toast(`${t.label} uses the model loaded on ${hostOf((t.data || {}).llama_server_url)}: ${t.model || 'unknown'}`));
+tabOnly('#thinkBtn', t => toast(`${t.label}'s thinking is set on its llama-server`));
+tabOnly('#modeBtn', t => toast(`${t.label} chats only: tools that ask run on the first tab`));
+tabOnly('#attachBtn', t => toast(`Files go with messages on the first tab only`));
+function connCloseTab(t) {
+  if (t.state === 'new') {   // nothing to end
+    if (t.id === 'c1') return;
+    CONN.tabs = CONN.tabs.filter(x => x !== t);
+    if (CONN.active === t.id) CONN.active = 'c1';
+    return connRender();
+  }
+  const what = t.id === 'c1' ? 'the first connection (the chat and its model)' : `the connection ${t.label}`;
+  if (!confirm(`Close ${what}? Its back end stops.`)) return;
+  bridge.conn_close(t.id);
+}
+// the page follows the active tab: locked, the first connection, or another one
+function connApply() {
+  if (!CONN.on) return;
+  const t = connTab(CONN.active);
+  const locked = !t || t.state !== 'connected';
+  document.body.classList.toggle('locked', locked);
+  document.body.classList.toggle('secondary', !locked && !connIsMain());
+  // Settings > Connection, for the active tab
+  $('#connPath').value = t ? t.path : '';
+  const can = t && t.path && (t.state === 'new' || t.state === 'error');
+  $('#connGo').disabled = !can;
+  $('#connGo').textContent = t && t.state === 'connected' ? 'Connected' : t && t.state === 'connecting' ? 'Connecting…' : 'Connect';
+  $('#connBrowse').disabled = !!t && t.state !== 'new' && t.state !== 'error';
+  $('#connStateTag').textContent = t ? t.state : '';
+  $('#connHint').textContent = t && t.error ? t.error
+    : t && t.id !== 'c1' && connTab('c1').state !== 'connected' ? 'Connect the first tab first: its model is the one that talks to the others.'
+    : 'Load a valid connection configuration profile to activate the dashboard.';
+  $('#connHint').classList.toggle('err', !!(t && t.error));
+  const data = $('#connData'); data.innerHTML = '';
+  data.classList.toggle('hidden', !(t && t.data));
+  if (t && t.data) {
+    for (const [k, v] of Object.entries(t.data)) {
+      const row = el('div', 'set-row');
+      const key = el('span', 'set-key'); key.textContent = k;
+      const val = el('span', 'set-val'); val.textContent = v === null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+      row.append(key, val); data.append(row);
+    }
+    if (t.model) { const row = el('div', 'set-row'); row.innerHTML = '<span class="set-key">model</span><span class="set-val"></span>'; row.lastChild.textContent = t.model; data.append(row); }
+  }
+  $('#connViewTitle').textContent = t ? t.label : '';
+  $('#connViewSub').textContent = t && !connIsMain() ? `${t.state}${t.model ? ' · ' + t.model : ''} · ${(t.data || {}).llama_server_url || ''}` : '';
+  if (!locked && !connIsMain()) connRenderChat();
+  let want = locked ? 'settings' : S.tab;
+  if (!locked && t._justConnected) { t._justConnected = false; want = 'dashboard'; }   // just connected: to its chat
+  selectTab(want);
+}
+function connRenderChat() {
+  const t = connTab(CONN.active); const box = $('#connChat'); box.innerHTML = '';
+  if (!t) return;
+  if (!(t.items || []).length && !t.busy) box.appendChild(el('div', 'conn-msg note', `Nothing yet. Type below to talk to ${t.label}, or ask another tab to.`));
+  const whoName = m => m.role === 'agent' ? t.label : m.who === 'user' || !m.who ? 'You' : m.who === 'dash' ? 'Dash (results)' : `From ${m.who}`;
+  const msg = (m, text) => {
+    const d = el('div', 'conn-msg ' + m.role + (m.who && m.who !== 'user' && m.role === 'user' ? ' relayed' : ''));
+    if (m.role !== 'note') d.appendChild(el('span', 'who', whoName(m)));
+    d.appendChild(document.createTextNode(text));
+    box.appendChild(d);
+  };
+  for (const m of t.items || []) msg(m, String(m.text).replace(/^\[From [\w.\-]+\] /, ''));
+  if (t.busy) t.live ? msg({ role: 'agent' }, t.live) : box.appendChild(el('div', 'conn-msg note', `${t.label} is answering…`));
+  box.scrollTop = box.scrollHeight;
+}
+$('#connAdd').addEventListener('click', () => {
+  const id = `c${CONN.next++}`;
+  CONN.tabs.push({ id, label: '', state: 'new', path: '', data: null, items: [] });
+  connActivate(id);
+});
+$('#connBrowse').addEventListener('click', () => bridge.conn_browse(CONN.active));
+$('#connGo').addEventListener('click', () => {
+  const t = connTab(CONN.active); if (!t || !t.path) return;
+  t.state = 'connecting'; t.error = ''; t._justConnected = true;
+  connRender();
+  bridge.conn_connect(t.id, t.path);
+});

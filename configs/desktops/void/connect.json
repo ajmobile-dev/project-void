@@ -1,0 +1,20 @@
+{
+  "_about": "A Void desktop connection (bin/void_desk). Open a tab, Settings > Connection > Browse to this file, Connect. label names the tab; cwd is its working folder and voice its spoken voice (null: the desk's voice) (else name, else the file name). llama_server_url is a llama-server that is already running, on this machine or another host; the connection never starts one. null or [] means not set.",
+  "label": "Void",
+  "llama_server_url": "http://127.0.0.1:8090",
+  "cwd": "/python",
+  "voice": null,
+  "backend": "void",
+  "name": "Void",
+  "user": null,
+  "no_hub": false,
+  "persona": [],
+  "share_v7_browser": false,
+  "ai_studio_key": null,
+  "prompt": null,
+  "share": [],
+  "panel": null,
+  "mark": null,
+  "screenshot": null,
+  "screenshot_delay": 8.0
+}

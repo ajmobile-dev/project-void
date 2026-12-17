@@ -1,4 +1,6 @@
 #!/bin/sh
-# Gemma's desk: the same window as bin/gideon_desk, on Gemma 4 through AI Studio, light theme.
-#   gemma_desk [--name NAME] [other gideon_desk options]
-exec /python/bin/gideon_desk --backend gemma "$@"
+# The AI Studio desk, now the v8 dashboard on Gemma 4 (and free-tier Gemini) through AI Studio: the chat plus
+# Filesystem, Browser, MCP Chat and Settings. Chats stay in /python/databases/sqlite/ai_studio.db.
+#   gemma_desk [--name NAME] [other v8_dashboard options]
+# The previous desk window is still there: bin/gideon_desk --backend gemma
+exec /python/bin/v8_dashboard --backend gemma "$@"
