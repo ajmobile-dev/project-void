@@ -1,0 +1,19 @@
+{
+  "instruction_path": "/python/configs/personas/core-persona-1.json",
+  "server_name": "void-desk",
+  "host": "127.0.0.1",
+  "port": 3190,
+  "warmup": false,
+  "chat_template_kwargs": {"enable_thinking": true, "preserved_thinking": true},
+  "llama_server_url": "http://127.0.0.1:8090",
+  "void_desk": {
+    "llama_server": "",
+    "models_dir": "/gguf_models",
+    "model": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+    "mmproj": "",
+    "ctx": 32768,
+    "threads": 4,
+    "gpu_layers": 0,
+    "extra_args": ["-tb", "8", "-np", "2", "--cache-reuse", "256"]
+  }
+}

@@ -1,0 +1,1471 @@
+#!/python/.venv/bin/python
+"""Standalone Vulkan viewer and face poser for the rigged female bust (new_female/new_female_rigged.glb).
+
+Every control the rig has is on the right-hand panel:
+  - the 15 expression shapes (lips closed, blink, brows, smile, frown, upper lip, cheeks; left and right apart,
+    or mirrored), with a few presets;
+  - the six bones: jaw (open, sideways), each eyeball (left/right, up/down; linked or apart, or following the
+    cursor), head and neck (turn, nod, tilt) and chest (turn, lean);
+  - auto blink and idle eye darts.
+Left and right in the shape names are her own sides. Bone sliders move toward the screen side you drag to
+when she faces you.
+
+Rendering: offscreen Vulkan (GPU skinning, the Meshy colour, normal and roughness maps, the iris texture),
+shown in a Qt window, the same pattern as bin/mannequin_view. Shapes are mixed on the CPU (face mesh only,
+24k vertices) and the face normals are corrected for each pose.
+
+Mouse: left drag orbits, right or middle drag pans, wheel zooms, double-click resets the camera.
+Keys: F face camera, B bust camera, R reset the pose, S save a screenshot, Esc quit.
+
+Usage: bust_view [--glb FILE] [--shots OUTDIR] [--screenshot FILE]
+  --shots OUTDIR     render a set of check poses without a window (plus sheet.jpg) and exit
+  --screenshot FILE  open the window, save a grab of it after loading, and exit (for checks)
+"""
+import argparse
+import io
+import json
+import math
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import numpy as np
+import vulkan as vk
+from PIL import Image
+
+GLB = "/python/new_female/new_female_rigged_v2.glb"   # built by new_female/build_v2.py
+SHOT_DIR = "/python/new_female/view_shots"
+FOV_Y = math.radians(20.0)
+MAX_JOINTS = 8
+MAX_MATS = 8
+UBO_SIZE = 64 * 2 + 16 * 5 + 16 * MAX_MATS + 16 * 2 + 64 * MAX_JOINTS
+BG = (0.24, 0.27, 0.32)                      # display values, close to the portrait's slate
+MSAA = 4
+
+VERT = r"""
+#version 450
+layout(set=0, binding=0) uniform U { mat4 view; mat4 proj; vec4 eye; vec4 params; vec4 key; vec4 fill; vec4 rim;
+                                     vec4 mats[8]; vec4 eyes[2]; mat4 joints[8]; } u;
+layout(location=0) in vec3 pos;  layout(location=1) in vec3 nrm;
+layout(location=2) in vec2 uv;   layout(location=3) in uvec4 jn;  layout(location=4) in uint mat;
+layout(location=5) in vec4 wt;   layout(location=6) in vec4 tan;
+layout(location=0) out vec3 wp;  layout(location=1) out vec3 wn;  layout(location=2) out vec2 ouv;
+layout(location=3) flat out uint omat;  layout(location=4) out vec4 wtan;
+void main() {
+    mat4 S = wt.x * u.joints[jn.x] + wt.y * u.joints[jn.y] + wt.z * u.joints[jn.z] + wt.w * u.joints[jn.w];
+    if (dot(wt, vec4(1.0)) < 1e-4) S = mat4(1.0);
+    vec4 p = S * vec4(pos, 1.0);
+    wp = p.xyz;  wn = mat3(S) * nrm;  wtan = vec4(mat3(S) * tan.xyz, tan.w);  ouv = uv;  omat = mat;
+    gl_Position = u.proj * u.view * p;
+}
+"""
+FRAG = r"""
+#version 450
+layout(set=0, binding=0) uniform U { mat4 view; mat4 proj; vec4 eye; vec4 params; vec4 key; vec4 fill; vec4 rim;
+                                     vec4 mats[8]; vec4 eyes[2]; mat4 joints[8]; } u;
+layout(set=0, binding=1) uniform sampler2D tBase;
+layout(set=0, binding=2) uniform sampler2D tNorm;
+layout(set=0, binding=3) uniform sampler2D tMR;
+layout(set=0, binding=4) uniform sampler2D tIris;
+layout(location=0) in vec3 wp;  layout(location=1) in vec3 wn;  layout(location=2) in vec2 uv;
+layout(location=3) flat in uint mat;  layout(location=4) in vec4 wtan;
+layout(location=0) out vec4 o;
+
+float spec(vec3 N, vec3 V, vec3 L, float r, float f0) {          // GGX, Smith-Schlick, Schlick Fresnel; times N.L
+    vec3 H = normalize(L + V);
+    float a = r * r, a2 = a * a;
+    float nh = max(dot(N, H), 0.0), nl = max(dot(N, L), 0.0), nv = max(dot(N, V), 1e-3);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159 * d * d);
+    float k = (r + 1.0) * (r + 1.0) / 8.0;
+    float G = nl / (nl * (1.0 - k) + k) * nv / (nv * (1.0 - k) + k);
+    float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+    return D * G * F / (4.0 * nv * max(nl, 1e-3)) * nl;
+}
+
+float lid_shadow(vec3 p) {                                   // the upper lid shades the top of the eye
+    vec4 e = distance(p, u.eyes[0].xyz) < distance(p, u.eyes[1].xyz) ? u.eyes[0] : u.eyes[1];
+    float r = max(e.w, 1e-3);
+    float dy = (p.y - e.y) / r, dx = abs(p.x - e.x) / r;
+    return clamp(1.0 - 0.50 * smoothstep(-0.15, 0.45, dy) - 0.30 * smoothstep(0.45, 1.0, dx), 0.25, 1.0);
+}
+
+void main() {
+    vec3 V = normalize(u.eye.xyz - wp);
+    vec3 N = normalize(wn);
+    if (dot(N, V) < 0.0) N = -N;                             // two-sided: mouth lining, eyelids, hair strands
+    vec3 base;  float rough;  float f0 = 0.035;  float occ = 1.0;
+    if (mat == 0u) {
+        base = texture(tBase, uv).rgb;
+        vec3 mr = texture(tMR, uv).rgb;
+        rough = clamp(mr.g, 0.30, 1.0);
+        if (u.params.x > 0.0 && dot(wtan.xyz, wtan.xyz) > 1e-10) {
+            vec3 T = normalize(wtan.xyz - N * dot(N, wtan.xyz));
+            vec3 B = cross(N, T) * wtan.w;
+            vec3 m = texture(tNorm, uv).xyz * 2.0 - 1.0;
+            m.xy *= u.params.x;
+            N = normalize(T * m.x + B * m.y + N * max(m.z, 0.05));
+        }
+    } else if (mat == 1u) {
+        base = texture(tIris, uv).rgb;  rough = fract(u.mats[1].w / 10.0) * 10.0;  f0 = 0.06;
+        occ = lid_shadow(wp);
+    } else {
+        float kind = floor(u.mats[mat].w / 10.0);                // 1 inside the mouth, 2 eye socket
+        base = u.mats[mat].rgb;  rough = u.mats[mat].w - kind * 10.0;
+        occ = kind == 1.0 ? 0.55 : (kind == 2.0 ? lid_shadow(wp) * 0.9 : 1.0);
+    }
+    vec3 c = base * occ * mix(vec3(0.05, 0.05, 0.055), vec3(0.16, 0.17, 0.20), N.y * 0.5 + 0.5);
+    vec3 kc = vec3(1.0, 0.97, 0.93) * 2.6, fc = vec3(0.80, 0.88, 1.0) * 0.75, rc = vec3(0.9, 0.95, 1.0) * 1.3;
+    c += base * occ * (max(dot(N, u.key.xyz), 0.0) * kc + max(dot(N, u.fill.xyz), 0.0) * fc
+                       + max(dot(N, u.rim.xyz), 0.0) * rc * 0.5);
+    c += occ * (spec(N, V, u.key.xyz, rough, f0) * kc + spec(N, V, u.fill.xyz, rough, f0) * fc
+                + spec(N, V, u.rim.xyz, rough, f0) * rc);
+    if (mat == 1u) c += occ * vec3(1.0) * pow(max(dot(reflect(-V, N), normalize(u.key.xyz + V * 0.6)), 0.0), 900.0) * 1.5;
+    c *= u.params.y;                                         // exposure
+    c = c / (1.0 + c);                                       // Reinhard
+    o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+}
+"""
+
+
+def log(msg):
+    print(f"[bust] {msg}", file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------------------- GLB
+
+DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+class Glb:
+    def __init__(self, path):
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if data[:4] != b"glTF":
+            raise ValueError(f"{path} is not a GLB file")
+        jlen = struct.unpack_from("<I", data, 12)[0]
+        self.g = json.loads(data[20:20 + jlen])
+        self.bin = memoryview(data)[20 + jlen + 8:]
+
+    def _view(self, view, offset, ctype, count, nc):
+        v = self.g["bufferViews"][view]
+        dt = np.dtype(DTYPES[ctype])
+        stride = v.get("byteStride") or dt.itemsize * nc
+        return np.ndarray((count, nc), dt, self.bin, v.get("byteOffset", 0) + offset, (stride, dt.itemsize)).copy()
+
+    def read(self, i):
+        a = self.g["accessors"][i]
+        nc, ct, n = NCOMP[a["type"]], a["componentType"], a["count"]
+        if "bufferView" in a:
+            arr = self._view(a["bufferView"], a.get("byteOffset", 0), ct, n, nc)
+        else:
+            arr = np.zeros((n, nc), DTYPES[ct])
+        if "sparse" in a:
+            sp = a["sparse"]
+            idx = self._view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0),
+                             sp["indices"]["componentType"], sp["count"], 1).ravel()
+            arr[idx] = self._view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), ct, sp["count"], nc)
+        if a.get("normalized"):
+            arr = arr.astype(np.float32) / float(np.iinfo(arr.dtype).max)
+        return arr
+
+    def image(self, i):
+        v = self.g["bufferViews"][self.g["images"][i]["bufferView"]]
+        off = v.get("byteOffset", 0)
+        return Image.open(io.BytesIO(bytes(self.bin[off:off + v["byteLength"]]))).convert("RGBA")
+
+
+def quat_matrix(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def euler(yaw, pitch, roll):
+    """Degrees -> 4x4: yaw about Y, pitch about X, roll about Z (applied roll, pitch, yaw)."""
+    a, b, c = (math.radians(v) for v in (yaw, pitch, roll))
+    ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+    rx = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
+    rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
+    m = np.eye(4)
+    m[:3, :3] = ry @ rx @ rz
+    return m
+
+
+def accumulate(idx, vals, n):
+    """Sum per-corner rows into vertices: idx (T,3), vals (T,k) -> (n,k)."""
+    out = np.zeros((n, vals.shape[1]))
+    for corner in range(3):
+        for c in range(vals.shape[1]):
+            out[:, c] += np.bincount(idx[:, corner], vals[:, c], n)
+    return out
+
+
+def unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
+
+
+def face_normals(P, tris):
+    return np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
+
+
+def vertex_normals(P, tris, weld=None):
+    """Area-weighted vertex normals. weld (from weld_map) sums over vertices that share a position, so the
+    copies of a vertex on a UV seam agree and a deformed seam does not shade as a crease."""
+    if weld is None:
+        return unit(accumulate(tris, face_normals(P, tris), len(P)))
+    inv, nw = weld
+    return unit(accumulate(inv[tris], face_normals(P, tris), nw))[inv]
+
+
+def weld_map(P):
+    _, inv = np.unique(np.round(P, 6), axis=0, return_inverse=True)
+    inv = inv.ravel()
+    return inv, int(inv.max()) + 1
+
+
+def smoother(tris, weld):
+    """Row-normalised neighbour average over the welded mesh (self included), for smoothing normal changes:
+    the face is low-poly around the lips, so the raw change of geometric normals shades as facets."""
+    import scipy.sparse as sp
+    inv, nw = weld
+    t = inv[tris]
+    r = np.concatenate([t[:, 0], t[:, 1], t[:, 2], t[:, 1], t[:, 2], t[:, 0], np.arange(nw)])
+    c = np.concatenate([t[:, 1], t[:, 2], t[:, 0], t[:, 0], t[:, 1], t[:, 2], np.arange(nw)])
+    A = sp.coo_matrix((np.ones(len(r)), (r, c)), shape=(nw, nw)).tocsr()
+    A.data[:] = 1.0
+    return (sp.diags(1.0 / np.asarray(A.sum(1)).ravel()) @ A).tocsr()
+
+
+SMOOTH_PASSES = 8      # neighbour-average passes over the change in face normals
+PLAN_CACHE = 64        # shape combinations remembered per shaped primitive
+
+
+def shape_plan(b, nz):
+    """The work for one set of active shapes, cached: only welded vertices within one ring of a moved vertex get a
+    new geometric normal, and the smoothing spreads that change SMOOTH_PASSES rings further, so every vertex
+    beyond that keeps its rest normal exactly. Computing just that region is what keeps a talking face cheap."""
+    key = tuple(int(s) for s in nz)
+    plan = b["plans"].get(key)
+    if plan is not None:
+        return plan
+    inv, nw = b["weld"]
+    adj = b["adj"]
+    grow = lambda x: np.asarray(adj @ x.astype(np.float32)).ravel() > 0
+    r1 = np.zeros(nw, bool)
+    for s in nz:
+        r1 |= b["moved"][s]
+    r1 = grow(r1)
+    r = r1
+    for _ in range(SMOOTH_PASSES):
+        r = grow(r)
+    R = np.nonzero(r)[0]
+    local = np.full(nw, -1)
+    local[R] = np.arange(len(R))
+    tw = inv[b["tris"]]
+    tsel = r1[tw].any(1)                                  # every triangle touching a vertex whose normal changes
+    rows = np.nonzero(r[inv])[0]
+    plan = {"tris": b["tris"][tsel], "tloc": local[tw[tsel]], "n": len(R), "r1": r1[R], "geo0": b["geo0w"][R],
+            "S": b["smooth"][R][:, R].tocsr(), "rows": rows, "rows_loc": local[inv[rows]]}
+    if len(b["plans"]) >= PLAN_CACHE:
+        b["plans"].clear()
+    b["plans"][key] = plan
+    return plan
+
+
+# --------------------------------------------------------------------------------------- model
+
+class Bust:
+    """All 31 meshes merged into one draw; the 15 shapes on the face range; the 6-bone skin."""
+
+    STATIC = np.dtype([("uv", "<f4", 2), ("j", "u1", 4), ("m", "<u4"), ("w", "<f4", 4), ("t", "<f4", 4)])
+
+    def __init__(self, path):
+        t0 = time.monotonic()
+        glb = Glb(path)
+        g = glb.g
+        skin = g["skins"][0]
+        self.jnodes = skin["joints"]
+        self.jnames = [g["nodes"][j]["name"] for j in self.jnodes]
+        self.ibm = glb.read(skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1).astype(np.float64)
+        parent = {c: i for i, n in enumerate(g["nodes"]) for c in n.get("children", [])}
+        self.jparent = [self.jnodes.index(parent[j]) if parent.get(j) in self.jnodes else -1 for j in self.jnodes]
+        self.rest = []
+        for j in self.jnodes:
+            n = g["nodes"][j]
+            m = np.eye(4)
+            m[:3, :3] = quat_matrix(n.get("rotation", [0, 0, 0, 1])) @ np.diag(n.get("scale", [1, 1, 1]))
+            m[:3, 3] = n.get("translation", [0, 0, 0])
+            self.rest.append(m)
+        self.materials = g["materials"]
+        P, N, UV, J, W, M, I = [], [], [], [], [], [], []
+        morph, base = [], 0
+        self.eye_radius = 0.05
+        self.parts = {}                                   # node name -> (first vertex, count), for checks
+        for node in g["nodes"]:
+            if "mesh" not in node:
+                continue
+            mesh = g["meshes"][node["mesh"]]
+            for prim in mesh["primitives"]:
+                a = prim["attributes"]
+                p = glb.read(a["POSITION"]).astype(np.float32)
+                n = len(p)
+                P.append(p)
+                N.append(glb.read(a["NORMAL"]).astype(np.float32))
+                UV.append(glb.read(a["TEXCOORD_0"]).astype(np.float32) if "TEXCOORD_0" in a else np.zeros((n, 2), np.float32))
+                J.append(glb.read(a["JOINTS_0"]).astype(np.uint8))
+                W.append(glb.read(a["WEIGHTS_0"]).astype(np.float32))
+                M.append(np.full(n, prim.get("material", 0), np.uint32))
+                idx = glb.read(prim["indices"]).ravel().astype(np.uint32)
+                I.append(idx + base)
+                if prim.get("targets"):
+                    tn = mesh.get("extras", {}).get("targetNames") or [f"shape{i}" for i in range(len(prim["targets"]))]
+                    morph.append((base, n, idx.reshape(-1, 3), np.stack([glb.read(t["POSITION"]) for t in prim["targets"]]), tn))
+                lo0, n0 = self.parts.get(node.get("name"), (base, 0))
+                self.parts[node.get("name")] = (lo0, n0 + n)
+                if node.get("name") == "Eye.L":
+                    self.eye_radius = float((p[:, 0].max() - p[:, 0].min()) / 2)
+                base += n
+        self.pos, self.nrm = np.concatenate(P), np.concatenate(N)
+        self.indices = np.concatenate(I)
+        uv, mats = np.concatenate(UV), np.concatenate(M)
+        self.vertex_count, self.tri_count = len(self.pos), len(self.indices) // 3
+        # shapes: one block per shaped primitive (face, mouth lining, tongue), all on one list of names
+        self.shape_names = []
+        for *_, tn in morph:
+            self.shape_names += [t for t in tn if t not in self.shape_names]
+        self.blocks = []
+        for lo, n, tris, D, tn in morph:
+            p0 = self.pos[lo:lo + n].copy()
+            weld = weld_map(p0)
+            inv, nw = weld
+            smooth = smoother(tris, weld)
+            adj = smooth.copy()
+            adj.data[:] = 1.0
+            moved = []
+            for d in D:                                   # welded vertices each shape moves (by more than 0.25 µm)
+                m = np.zeros(nw, bool)
+                m[inv[np.abs(d).max(1) > 1e-6]] = True
+                moved.append(m)
+            self.blocks.append({"lo": lo, "n": n, "tris": tris, "D": D.astype(np.float32), "p0": p0, "weld": weld,
+                                "smooth": smooth, "adj": adj, "moved": moved, "plans": {},
+                                "n0": self.nrm[lo:lo + n].copy(),
+                                "geo0w": unit(accumulate(inv[tris], face_normals(p0.astype(np.float64), tris), nw)),
+                                "map": np.array([self.shape_names.index(t) for t in tn])})
+        self.shaped = sum(b["n"] for b in self.blocks)
+        # tangents for the normal map (Meshy surface only)
+        tris = self.indices.reshape(-1, 3)
+        tex = tris[mats[tris[:, 0]] == 0]
+        tan = self._tangents(self.pos, self.nrm, uv, tex)
+        st = np.zeros(self.vertex_count, self.STATIC)
+        st["uv"], st["j"], st["m"], st["w"], st["t"] = uv, np.concatenate(J), mats, np.concatenate(W), tan
+        self.static = st.tobytes()
+        self.textures = [glb.image(i) for i in range(len(g["images"]))]
+        self.tex_index = {k: g["textures"][v["index"]]["source"] for k, v in (
+            ("base", self.materials[0]["pbrMetallicRoughness"]["baseColorTexture"]),
+            ("normal", self.materials[0]["normalTexture"]),
+            ("mr", self.materials[0]["pbrMetallicRoughness"]["metallicRoughnessTexture"]),
+            ("iris", self.materials[1]["pbrMetallicRoughness"]["baseColorTexture"]))}
+        log(f"{os.path.basename(path)}: {self.vertex_count} vertices, {self.tri_count} triangles, "
+            f"{len(self.jnames)} bones, {len(self.shape_names)} shapes on {self.shaped} vertices "
+            f"({time.monotonic() - t0:.1f} s)")
+
+    @staticmethod
+    def _tangents(P, N, UV, tris):
+        p0, p1, p2 = P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]]
+        t0, t1, t2 = UV[tris[:, 0]], UV[tris[:, 1]], UV[tris[:, 2]]
+        e1, e2, d1, d2 = p1 - p0, p2 - p0, t1 - t0, t2 - t0
+        r = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
+        r = np.where(np.abs(r) < 1e-12, 1e-12, r)[:, None]
+        sdir = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) / r          # dP/du
+        tdir = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) / r          # dP/dv (glTF v runs down the image)
+        n = len(P)
+        T = accumulate(tris, sdir.astype(np.float64), n)
+        B = accumulate(tris, tdir.astype(np.float64), n)
+        T = T - N * np.sum(N * T, axis=1, keepdims=True)
+        ok = np.linalg.norm(T, axis=1) > 1e-12
+        T = unit(T)
+        # the normal map's +Y is "up the image" = -dP/dv; store the sign that makes cross(N, T) * w point there
+        w = np.where(np.sum(np.cross(N, T) * -B, axis=1) < 0.0, -1.0, 1.0)
+        out = np.zeros((n, 4), np.float32)
+        out[ok, :3], out[ok, 3] = T[ok], w[ok]
+        return out
+
+    @staticmethod
+    def block_vertices(b, weights):
+        """Shape weights (all names) -> interleaved pos+normal for one shaped primitive."""
+        w = np.asarray(weights, np.float32)[b["map"]]
+        P = b["p0"].copy()
+        nz = np.nonzero(w)[0]
+        Nn = b["n0"]
+        if len(nz):
+            P += np.tensordot(w[nz], b["D"][nz], axes=1)
+            plan = shape_plan(b, nz)
+            fn = face_normals(P.astype(np.float64), plan["tris"])
+            delta = unit(accumulate(plan["tloc"], fn, plan["n"])) - plan["geo0"]
+            delta[~plan["r1"]] = 0.0
+            for _ in range(SMOOTH_PASSES):
+                delta = plan["S"] @ delta
+            rows = plan["rows"]
+            Nn = b["n0"].copy()
+            Nn[rows] = unit(b["n0"][rows] + delta[plan["rows_loc"]])
+        return np.ascontiguousarray(np.hstack([P, Nn]), np.float32)
+
+    def skin(self, local):
+        """local: {joint name: 4x4 extra rotation} -> (palette (J,4,4), globals)."""
+        glob = []
+        for i, rest in enumerate(self.rest):
+            m = rest @ local.get(self.jnames[i], np.eye(4))
+            glob.append(m if self.jparent[i] < 0 else glob[self.jparent[i]] @ m)
+        return np.array([gm @ ib for gm, ib in zip(glob, self.ibm)]), glob
+
+
+# --------------------------------------------------------------------------------------- Vulkan
+
+class Gpu:
+    """Offscreen Vulkan renderer: one textured, skinned draw; returns RGBA bytes."""
+
+    HOST = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    TEXTURES = ("base", "normal", "mr", "iris")
+
+    def __init__(self):
+        self.instance = vk.vkCreateInstance(vk.VkInstanceCreateInfo(pApplicationInfo=vk.VkApplicationInfo(
+            pApplicationName="bust-view", applicationVersion=1, pEngineName="none", engineVersion=1,
+            apiVersion=vk.VK_API_VERSION_1_0)), None)
+        rank = {vk.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: 0, vk.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: 1}
+        best = None
+        for gpu in vk.vkEnumeratePhysicalDevices(self.instance):
+            props = vk.vkGetPhysicalDeviceProperties(gpu)
+            for qi, fam in enumerate(vk.vkGetPhysicalDeviceQueueFamilyProperties(gpu)):
+                if fam.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT:
+                    cand = (rank.get(props.deviceType, 2), gpu, qi, props.deviceName, props.limits)
+                    if best is None or cand[0] < best[0]:
+                        best = cand
+                    break
+        if best is None:
+            raise RuntimeError("no Vulkan device with a graphics queue")
+        _, self.phys, qfam, self.name, limits = best
+        self.mem_props = vk.vkGetPhysicalDeviceMemoryProperties(self.phys)
+        want = {4: vk.VK_SAMPLE_COUNT_4_BIT, 2: vk.VK_SAMPLE_COUNT_2_BIT}.get(MSAA, vk.VK_SAMPLE_COUNT_1_BIT)
+        both = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts
+        self.samples = want if both & want else vk.VK_SAMPLE_COUNT_1_BIT
+        self.aniso = min(8.0, limits.maxSamplerAnisotropy) if vk.vkGetPhysicalDeviceFeatures(self.phys).samplerAnisotropy else 0.0
+        self.device = vk.vkCreateDevice(self.phys, vk.VkDeviceCreateInfo(
+            queueCreateInfoCount=1, pQueueCreateInfos=[vk.VkDeviceQueueCreateInfo(
+                queueFamilyIndex=qfam, queueCount=1, pQueuePriorities=[1.0])],
+            pEnabledFeatures=vk.VkPhysicalDeviceFeatures(samplerAnisotropy=vk.VK_TRUE if self.aniso else vk.VK_FALSE)), None)
+        d = self.device
+        self.queue = vk.vkGetDeviceQueue(d, qfam, 0)
+        self.res, self.target = [], []
+        self.pool = self._keep(vk.vkDestroyCommandPool, vk.vkCreateCommandPool(d, vk.VkCommandPoolCreateInfo(
+            flags=vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, queueFamilyIndex=qfam), None))
+        self.cmd = vk.vkAllocateCommandBuffers(d, vk.VkCommandBufferAllocateInfo(
+            commandPool=self.pool, level=vk.VK_COMMAND_BUFFER_LEVEL_PRIMARY, commandBufferCount=1))[0]
+        self.fence = self._keep(vk.vkDestroyFence, vk.vkCreateFence(d, vk.VkFenceCreateInfo(), None))
+        self.ubuf, umem = self._buffer(UBO_SIZE, vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, self.HOST)
+        self.uptr = vk.vkMapMemory(d, umem, 0, UBO_SIZE, 0)
+        stages = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT
+        bindings = [vk.VkDescriptorSetLayoutBinding(binding=0, descriptorType=vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                                    descriptorCount=1, stageFlags=stages)]
+        bindings += [vk.VkDescriptorSetLayoutBinding(binding=i + 1, descriptorType=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                                     descriptorCount=1, stageFlags=vk.VK_SHADER_STAGE_FRAGMENT_BIT)
+                     for i in range(len(self.TEXTURES))]
+        self.set_layout = self._keep(vk.vkDestroyDescriptorSetLayout, vk.vkCreateDescriptorSetLayout(
+            d, vk.VkDescriptorSetLayoutCreateInfo(bindingCount=len(bindings), pBindings=bindings), None))
+        self.dpool = self._keep(vk.vkDestroyDescriptorPool, vk.vkCreateDescriptorPool(d, vk.VkDescriptorPoolCreateInfo(
+            maxSets=1, poolSizeCount=2, pPoolSizes=[
+                vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorCount=1),
+                vk.VkDescriptorPoolSize(type=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        descriptorCount=len(self.TEXTURES))]), None))
+        self.dset = vk.vkAllocateDescriptorSets(d, vk.VkDescriptorSetAllocateInfo(
+            descriptorPool=self.dpool, descriptorSetCount=1, pSetLayouts=[self.set_layout]))[0]
+        vk.vkUpdateDescriptorSets(d, 1, [vk.VkWriteDescriptorSet(
+            dstSet=self.dset, dstBinding=0, descriptorCount=1, descriptorType=vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            pBufferInfo=[vk.VkDescriptorBufferInfo(buffer=self.ubuf, offset=0, range=UBO_SIZE)])], 0, None)
+        self.render_pass = self._keep(vk.vkDestroyRenderPass, self._make_render_pass())
+        self.layout = self._keep(vk.vkDestroyPipelineLayout, vk.vkCreatePipelineLayout(
+            d, vk.VkPipelineLayoutCreateInfo(setLayoutCount=1, pSetLayouts=[self.set_layout]), None))
+        self.pipeline = self._keep(vk.vkDestroyPipeline, self._make_pipeline())
+        self.size = None
+
+    def _keep(self, destroy, handle):
+        self.res.append((destroy, handle))
+        return handle
+
+    def _memory_type(self, bits, props):
+        """props: the flags needed, or a tuple of choices in order of preference."""
+        for want in props if isinstance(props, tuple) else (props,):
+            for i in range(self.mem_props.memoryTypeCount):
+                if bits & (1 << i) and (self.mem_props.memoryTypes[i].propertyFlags & want) == want:
+                    return i
+        raise RuntimeError("no suitable Vulkan memory type")
+
+    def _buffer(self, size, usage, props, keep=True):
+        d = self.device
+        buf = vk.vkCreateBuffer(d, vk.VkBufferCreateInfo(size=size, usage=usage, sharingMode=vk.VK_SHARING_MODE_EXCLUSIVE), None)
+        req = vk.vkGetBufferMemoryRequirements(d, buf)
+        mem = vk.vkAllocateMemory(d, vk.VkMemoryAllocateInfo(
+            allocationSize=req.size, memoryTypeIndex=self._memory_type(req.memoryTypeBits, props)), None)
+        vk.vkBindBufferMemory(d, buf, mem, 0)
+        if keep:
+            self._keep(vk.vkFreeMemory, mem)
+            self._keep(vk.vkDestroyBuffer, buf)
+        return buf, mem
+
+    def _submit(self):
+        vk.vkQueueSubmit(self.queue, 1, [vk.VkSubmitInfo(commandBufferCount=1, pCommandBuffers=[self.cmd])], self.fence)
+        vk.vkWaitForFences(self.device, 1, [self.fence], vk.VK_TRUE, 30_000_000_000)
+        vk.vkResetFences(self.device, 1, [self.fence])
+
+    def _begin(self):
+        vk.vkBeginCommandBuffer(self.cmd, vk.VkCommandBufferBeginInfo(flags=vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT))
+
+    def _staging(self, data):
+        sbuf, smem = self._buffer(len(data), vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, self.HOST, keep=False)
+        ptr = vk.vkMapMemory(self.device, smem, 0, len(data), 0)
+        vk.ffi.memmove(ptr, data, len(data))
+        vk.vkUnmapMemory(self.device, smem)
+        return sbuf, smem
+
+    def _free(self, buf, mem):
+        vk.vkDestroyBuffer(self.device, buf, None)
+        vk.vkFreeMemory(self.device, mem, None)
+
+    def _device_local(self, data, usage):
+        sbuf, smem = self._staging(data)
+        buf, _ = self._buffer(len(data), usage | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        self._begin()
+        vk.vkCmdCopyBuffer(self.cmd, sbuf, buf, 1, [vk.VkBufferCopy(srcOffset=0, dstOffset=0, size=len(data))])
+        vk.vkEndCommandBuffer(self.cmd)
+        self._submit()
+        self._free(sbuf, smem)
+        return buf
+
+    def _texture(self, img, srgb):
+        """PIL RGBA image -> sampled image with a full mip chain (mips made on the CPU)."""
+        levels = [img]
+        while max(levels[-1].size) > 1:
+            w, h = levels[-1].size
+            levels.append(levels[-1].resize((max(1, w // 2), max(1, h // 2)), Image.BOX))
+        blobs = [lv.tobytes() for lv in levels]
+        sbuf, smem = self._staging(b"".join(blobs))
+        fmt = vk.VK_FORMAT_R8G8B8A8_SRGB if srgb else vk.VK_FORMAT_R8G8B8A8_UNORM
+        d = self.device
+        w, h = img.size
+        image = vk.vkCreateImage(d, vk.VkImageCreateInfo(
+            imageType=vk.VK_IMAGE_TYPE_2D, format=fmt, extent=vk.VkExtent3D(width=w, height=h, depth=1),
+            mipLevels=len(levels), arrayLayers=1, samples=vk.VK_SAMPLE_COUNT_1_BIT, tiling=vk.VK_IMAGE_TILING_OPTIMAL,
+            usage=vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT,
+            sharingMode=vk.VK_SHARING_MODE_EXCLUSIVE, initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED), None)
+        req = vk.vkGetImageMemoryRequirements(d, image)
+        mem = vk.vkAllocateMemory(d, vk.VkMemoryAllocateInfo(
+            allocationSize=req.size,
+            memoryTypeIndex=self._memory_type(req.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)), None)
+        vk.vkBindImageMemory(d, image, mem, 0)
+        rng = vk.VkImageSubresourceRange(aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel=0,
+                                         levelCount=len(levels), baseArrayLayer=0, layerCount=1)
+
+        def barrier(old, new, src_access, dst_access, src_stage, dst_stage):
+            vk.vkCmdPipelineBarrier(self.cmd, src_stage, dst_stage, 0, 0, None, 0, None, 1, [vk.VkImageMemoryBarrier(
+                srcAccessMask=src_access, dstAccessMask=dst_access, oldLayout=old, newLayout=new,
+                srcQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED, dstQueueFamilyIndex=vk.VK_QUEUE_FAMILY_IGNORED,
+                image=image, subresourceRange=rng)])
+        self._begin()
+        barrier(vk.VK_IMAGE_LAYOUT_UNDEFINED, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, vk.VK_ACCESS_TRANSFER_WRITE_BIT,
+                vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, vk.VK_PIPELINE_STAGE_TRANSFER_BIT)
+        regions, off = [], 0
+        for i, (lv, blob) in enumerate(zip(levels, blobs)):
+            regions.append(vk.VkBufferImageCopy(
+                bufferOffset=off, bufferRowLength=0, bufferImageHeight=0,
+                imageSubresource=vk.VkImageSubresourceLayers(aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel=i,
+                                                             baseArrayLayer=0, layerCount=1),
+                imageOffset=vk.VkOffset3D(x=0, y=0, z=0), imageExtent=vk.VkExtent3D(width=lv.size[0], height=lv.size[1], depth=1)))
+            off += len(blob)
+        vk.vkCmdCopyBufferToImage(self.cmd, sbuf, image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, len(regions), regions)
+        barrier(vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                vk.VK_ACCESS_TRANSFER_WRITE_BIT, vk.VK_ACCESS_SHADER_READ_BIT,
+                vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+        vk.vkEndCommandBuffer(self.cmd)
+        self._submit()
+        self._free(sbuf, smem)
+        view = vk.vkCreateImageView(d, vk.VkImageViewCreateInfo(image=image, viewType=vk.VK_IMAGE_VIEW_TYPE_2D,
+                                                               format=fmt, subresourceRange=rng), None)
+        self._keep(vk.vkFreeMemory, mem)
+        self._keep(vk.vkDestroyImage, image)
+        self._keep(vk.vkDestroyImageView, view)
+        return view
+
+    def upload(self, bust):
+        t0 = time.monotonic()
+        bust.sbuf = self._device_local(bust.static, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        bust.ibuf = self._device_local(bust.indices.tobytes(), vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
+        bust.static = None
+        size = bust.vertex_count * 24
+        bust.dbuf, mem = self._buffer(size, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, self.HOST)
+        bust.dptr = vk.ffi.from_buffer(vk.vkMapMemory(self.device, mem, 0, size, 0))
+        data = np.ascontiguousarray(np.hstack([bust.pos, bust.nrm]), np.float32)
+        vk.ffi.memmove(bust.dptr, vk.ffi.from_buffer(data), data.nbytes)
+        clamp = vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+        repeat = vk.VK_SAMPLER_ADDRESS_MODE_REPEAT
+        writes = []
+        for i, key in enumerate(self.TEXTURES):
+            view = self._texture(bust.textures[bust.tex_index[key]], srgb=key in ("base", "iris"))
+            mode = clamp if key == "iris" else repeat
+            sampler = self._keep(vk.vkDestroySampler, vk.vkCreateSampler(self.device, vk.VkSamplerCreateInfo(
+                magFilter=vk.VK_FILTER_LINEAR, minFilter=vk.VK_FILTER_LINEAR,
+                mipmapMode=vk.VK_SAMPLER_MIPMAP_MODE_LINEAR, addressModeU=mode, addressModeV=mode, addressModeW=mode,
+                anisotropyEnable=vk.VK_TRUE if self.aniso else vk.VK_FALSE, maxAnisotropy=self.aniso or 1.0,
+                minLod=0.0, maxLod=16.0, borderColor=vk.VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK), None))
+            writes.append(vk.VkWriteDescriptorSet(
+                dstSet=self.dset, dstBinding=i + 1, descriptorCount=1,
+                descriptorType=vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                pImageInfo=[vk.VkDescriptorImageInfo(sampler=sampler, imageView=view,
+                                                     imageLayout=vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)]))
+        vk.vkUpdateDescriptorSets(self.device, len(writes), writes, 0, None)
+        bust.textures = None
+        log(f"uploaded to {self.name} ({time.monotonic() - t0:.1f} s)")
+
+    @staticmethod
+    def write_range(bust, lo, data):
+        vk.ffi.memmove(bust.dptr + lo * 24, vk.ffi.from_buffer(data), data.nbytes)
+
+    def _image(self, w, h, fmt, usage, aspect=vk.VK_IMAGE_ASPECT_COLOR_BIT, samples=vk.VK_SAMPLE_COUNT_1_BIT):
+        d = self.device
+        img = vk.vkCreateImage(d, vk.VkImageCreateInfo(
+            imageType=vk.VK_IMAGE_TYPE_2D, format=fmt, extent=vk.VkExtent3D(width=w, height=h, depth=1),
+            mipLevels=1, arrayLayers=1, samples=samples, tiling=vk.VK_IMAGE_TILING_OPTIMAL, usage=usage,
+            sharingMode=vk.VK_SHARING_MODE_EXCLUSIVE, initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED), None)
+        req = vk.vkGetImageMemoryRequirements(d, img)
+        mem = vk.vkAllocateMemory(d, vk.VkMemoryAllocateInfo(
+            allocationSize=req.size,
+            memoryTypeIndex=self._memory_type(req.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)), None)
+        vk.vkBindImageMemory(d, img, mem, 0)
+        view = vk.vkCreateImageView(d, vk.VkImageViewCreateInfo(
+            image=img, viewType=vk.VK_IMAGE_VIEW_TYPE_2D, format=fmt,
+            subresourceRange=vk.VkImageSubresourceRange(aspectMask=aspect, baseMipLevel=0, levelCount=1,
+                                                        baseArrayLayer=0, layerCount=1)), None)
+        self.target += [(vk.vkFreeMemory, mem), (vk.vkDestroyImage, img), (vk.vkDestroyImageView, view)]
+        return img, view
+
+    def _make_render_pass(self):
+        msaa = self.samples != vk.VK_SAMPLE_COUNT_1_BIT
+        dc, ds = vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE, vk.VK_ATTACHMENT_STORE_OP_DONT_CARE
+        color = vk.VkAttachmentDescription(
+            format=vk.VK_FORMAT_R8G8B8A8_UNORM, samples=self.samples, loadOp=vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp=ds if msaa else vk.VK_ATTACHMENT_STORE_OP_STORE, stencilLoadOp=dc, stencilStoreOp=ds,
+            initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL if msaa else vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        depth = vk.VkAttachmentDescription(
+            format=vk.VK_FORMAT_D32_SFLOAT, samples=self.samples, loadOp=vk.VK_ATTACHMENT_LOAD_OP_CLEAR, storeOp=ds,
+            stencilLoadOp=dc, stencilStoreOp=ds, initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout=vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        resolve = vk.VkAttachmentDescription(
+            format=vk.VK_FORMAT_R8G8B8A8_UNORM, samples=vk.VK_SAMPLE_COUNT_1_BIT, loadOp=dc,
+            storeOp=vk.VK_ATTACHMENT_STORE_OP_STORE, stencilLoadOp=dc, stencilStoreOp=ds,
+            initialLayout=vk.VK_IMAGE_LAYOUT_UNDEFINED, finalLayout=vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        subpass = vk.VkSubpassDescription(
+            pipelineBindPoint=vk.VK_PIPELINE_BIND_POINT_GRAPHICS, colorAttachmentCount=1,
+            pColorAttachments=[vk.VkAttachmentReference(attachment=0, layout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)],
+            pDepthStencilAttachment=vk.VkAttachmentReference(attachment=1, layout=vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+            pResolveAttachments=[vk.VkAttachmentReference(attachment=2, layout=vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)]
+            if msaa else None)
+        deps = [vk.VkSubpassDependency(
+                    srcSubpass=vk.VK_SUBPASS_EXTERNAL, dstSubpass=0, srcStageMask=vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    dstStageMask=vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vk.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                    srcAccessMask=vk.VK_ACCESS_TRANSFER_READ_BIT,
+                    dstAccessMask=vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
+                vk.VkSubpassDependency(
+                    srcSubpass=0, dstSubpass=vk.VK_SUBPASS_EXTERNAL, srcStageMask=vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    dstStageMask=vk.VK_PIPELINE_STAGE_TRANSFER_BIT, srcAccessMask=vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    dstAccessMask=vk.VK_ACCESS_TRANSFER_READ_BIT)]
+        return vk.vkCreateRenderPass(self.device, vk.VkRenderPassCreateInfo(
+            attachmentCount=3 if msaa else 2, pAttachments=[color, depth, resolve] if msaa else [color, depth],
+            subpassCount=1, pSubpasses=[subpass], dependencyCount=2, pDependencies=deps), None)
+
+    def _shader(self, src, stage):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, f"s.{stage}")
+            with open(path, "w") as fh:
+                fh.write(src)
+            subprocess.run(["glslc", path, "-o", path + ".spv"], check=True)
+            with open(path + ".spv", "rb") as fh:
+                code = fh.read()
+        return vk.vkCreateShaderModule(self.device, vk.VkShaderModuleCreateInfo(codeSize=len(code), pCode=code), None)
+
+    def _make_pipeline(self):
+        d = self.device
+        vert, frag = self._shader(VERT, "vert"), self._shader(FRAG, "frag")
+        stages = [vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_VERTEX_BIT, module=vert, pName="main"),
+                  vk.VkPipelineShaderStageCreateInfo(stage=vk.VK_SHADER_STAGE_FRAGMENT_BIT, module=frag, pName="main")]
+        f2, f3, f4 = vk.VK_FORMAT_R32G32_SFLOAT, vk.VK_FORMAT_R32G32B32_SFLOAT, vk.VK_FORMAT_R32G32B32A32_SFLOAT
+        attrs = [vk.VkVertexInputAttributeDescription(location=loc, binding=b, format=fmt, offset=off) for loc, b, fmt, off in (
+            (0, 0, f3, 0), (1, 0, f3, 12), (2, 1, f2, 0), (3, 1, vk.VK_FORMAT_R8G8B8A8_UINT, 8),
+            (4, 1, vk.VK_FORMAT_R32_UINT, 12), (5, 1, f4, 16), (6, 1, f4, 32))]
+        binds = [vk.VkVertexInputBindingDescription(binding=0, stride=24, inputRate=vk.VK_VERTEX_INPUT_RATE_VERTEX),
+                 vk.VkVertexInputBindingDescription(binding=1, stride=Bust.STATIC.itemsize,
+                                                    inputRate=vk.VK_VERTEX_INPUT_RATE_VERTEX)]
+        info = vk.VkGraphicsPipelineCreateInfo(
+            stageCount=2, pStages=stages,
+            pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(
+                vertexBindingDescriptionCount=2, pVertexBindingDescriptions=binds,
+                vertexAttributeDescriptionCount=len(attrs), pVertexAttributeDescriptions=attrs),
+            pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+            pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1),
+            pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(
+                polygonMode=vk.VK_POLYGON_MODE_FILL, cullMode=vk.VK_CULL_MODE_NONE,
+                frontFace=vk.VK_FRONT_FACE_COUNTER_CLOCKWISE, lineWidth=1.0),
+            pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=self.samples),
+            pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(
+                depthTestEnable=vk.VK_TRUE, depthWriteEnable=vk.VK_TRUE, depthCompareOp=vk.VK_COMPARE_OP_LESS),
+            pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(attachmentCount=1, pAttachments=[
+                vk.VkPipelineColorBlendAttachmentState(blendEnable=vk.VK_FALSE, colorWriteMask=0xF)]),
+            pDynamicState=vk.VkPipelineDynamicStateCreateInfo(dynamicStateCount=2, pDynamicStates=[
+                vk.VK_DYNAMIC_STATE_VIEWPORT, vk.VK_DYNAMIC_STATE_SCISSOR]),
+            layout=self.layout, renderPass=self.render_pass, subpass=0)
+        pipe = vk.vkCreateGraphicsPipelines(d, vk.VK_NULL_HANDLE, 1, [info], None)[0]
+        vk.vkDestroyShaderModule(d, vert, None)
+        vk.vkDestroyShaderModule(d, frag, None)
+        return pipe
+
+    def _drop_target(self):
+        for destroy, handle in reversed(self.target):
+            if destroy is vk.vkUnmapMemory:
+                destroy(self.device, handle)
+            else:
+                destroy(self.device, handle, None)
+        self.target, self.size = [], None
+
+    def _make_target(self, w, h):
+        vk.vkDeviceWaitIdle(self.device)
+        self._drop_target()
+        msaa = self.samples != vk.VK_SAMPLE_COUNT_1_BIT
+        color, cview = self._image(w, h, vk.VK_FORMAT_R8G8B8A8_UNORM,
+                                   vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+        _, dview = self._image(w, h, vk.VK_FORMAT_D32_SFLOAT, vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                               aspect=vk.VK_IMAGE_ASPECT_DEPTH_BIT, samples=self.samples)
+        views = [cview, dview]
+        if msaa:
+            _, mview = self._image(w, h, vk.VK_FORMAT_R8G8B8A8_UNORM, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                   samples=self.samples)
+            views = [mview, dview, cview]
+        fb = vk.vkCreateFramebuffer(self.device, vk.VkFramebufferCreateInfo(
+            renderPass=self.render_pass, attachmentCount=len(views), pAttachments=views, width=w, height=h, layers=1), None)
+        # the CPU reads every frame back: cached host memory reads several times faster than the uncached kind
+        rbuf, rmem = self._buffer(w * h * 4, vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  (self.HOST | vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, self.HOST), keep=False)
+        self.readback = vk.vkMapMemory(self.device, rmem, 0, w * h * 4, 0)
+        self.target += [(vk.vkDestroyFramebuffer, fb), (vk.vkFreeMemory, rmem), (vk.vkDestroyBuffer, rbuf),
+                        (vk.vkUnmapMemory, rmem)]
+        self.color, self.fb, self.rbuf, self.size = color, fb, rbuf, (w, h)
+
+    def draw(self, bust, w, h, ubo):
+        """Render one frame; returns RGBA bytes (w * h * 4)."""
+        if self.size != (w, h):
+            self._make_target(w, h)
+        vk.ffi.memmove(self.uptr, ubo, len(ubo))
+        cmd = self.cmd
+        self._begin()
+        bg = list(BG) + [1.0]
+        clears = [vk.VkClearValue(color=vk.VkClearColorValue(float32=bg)),
+                  vk.VkClearValue(depthStencil=vk.VkClearDepthStencilValue(depth=1.0, stencil=0))]
+        if self.samples != vk.VK_SAMPLE_COUNT_1_BIT:
+            clears.append(vk.VkClearValue(color=vk.VkClearColorValue(float32=bg)))
+        area = vk.VkRect2D(offset=vk.VkOffset2D(x=0, y=0), extent=vk.VkExtent2D(width=w, height=h))
+        vk.vkCmdBeginRenderPass(cmd, vk.VkRenderPassBeginInfo(renderPass=self.render_pass, framebuffer=self.fb,
+                                                               renderArea=area, clearValueCount=len(clears),
+                                                               pClearValues=clears), vk.VK_SUBPASS_CONTENTS_INLINE)
+        vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline)
+        vk.vkCmdSetViewport(cmd, 0, 1, [vk.VkViewport(x=0, y=0, width=w, height=h, minDepth=0.0, maxDepth=1.0)])
+        vk.vkCmdSetScissor(cmd, 0, 1, [area])
+        vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.layout, 0, 1, [self.dset], 0, None)
+        vk.vkCmdBindVertexBuffers(cmd, 0, 2, [bust.dbuf, bust.sbuf], [0, 0])
+        vk.vkCmdBindIndexBuffer(cmd, bust.ibuf, 0, vk.VK_INDEX_TYPE_UINT32)
+        vk.vkCmdDrawIndexed(cmd, len(bust.indices), 1, 0, 0, 0)
+        vk.vkCmdEndRenderPass(cmd)
+        vk.vkCmdCopyImageToBuffer(cmd, self.color, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.rbuf, 1, [vk.VkBufferImageCopy(
+            bufferOffset=0, bufferRowLength=0, bufferImageHeight=0,
+            imageSubresource=vk.VkImageSubresourceLayers(aspectMask=vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel=0,
+                                                         baseArrayLayer=0, layerCount=1),
+            imageOffset=vk.VkOffset3D(x=0, y=0, z=0), imageExtent=vk.VkExtent3D(width=w, height=h, depth=1))])
+        vk.vkEndCommandBuffer(cmd)
+        self._submit()
+        return bytes(self.readback[: w * h * 4])
+
+    def close(self):
+        if self.device is None:
+            return
+        vk.vkDeviceWaitIdle(self.device)
+        self._drop_target()
+        for destroy, handle in reversed(self.res):
+            destroy(self.device, handle, None)
+        vk.vkDestroyDevice(self.device, None)
+        vk.vkDestroyInstance(self.instance, None)
+        self.device = None
+
+
+# --------------------------------------------------------------------------------------- pose + scene
+
+# bone controls: key -> (joint, axis, label, min, max). Yaw/pitch/roll are in degrees; the signs are chosen so
+# that dragging a slider right moves the part toward the right of the screen (or up) when she faces you.
+BONES = {
+    "jaw_open":  ("JawOpen", "pitch", "Open", 0, 25, 1),
+    "jaw_side":  ("JawOpen", "yaw", "Sideways", -8, 8, 1),
+    "eyeL_yaw":  ("EyeLook_L", "yaw", "Her left eye ← →", -35, 35, 1),
+    "eyeL_pitch": ("EyeLook_L", "pitch", "Her left eye ↓ ↑", -25, 25, -1),
+    "eyeR_yaw":  ("EyeLook_R", "yaw", "Her right eye ← →", -35, 35, 1),
+    "eyeR_pitch": ("EyeLook_R", "pitch", "Her right eye ↓ ↑", -25, 25, -1),
+    "head_yaw":  ("Head", "yaw", "Turn", -50, 50, 1),
+    "head_pitch": ("Head", "pitch", "Nod (down/up)", -30, 30, -1),
+    "head_roll": ("Head", "roll", "Tilt", -30, 30, -1),
+    "neck_yaw":  ("Neck", "yaw", "Turn", -35, 35, 1),
+    "neck_pitch": ("Neck", "pitch", "Nod (down/up)", -25, 25, -1),
+    "neck_roll": ("Neck", "roll", "Tilt", -20, 20, -1),
+    "chest_yaw": ("Chest", "yaw", "Turn", -20, 20, 1),
+    "chest_pitch": ("Chest", "pitch", "Lean (forward/back)", -12, 12, -1),
+}
+
+PRESETS = {
+    "Rest (lips sealed)": ({}, {}),
+    "Smile": ({"Smile_L": 0.8, "Smile_R": 0.8, "CheekRaise_L": 0.5, "CheekRaise_R": 0.5}, {}),
+    "Big smile": ({"Smile_L": 1.0, "Smile_R": 1.0, "CheekRaise_L": 0.8, "CheekRaise_R": 0.8,
+                   "V_UpperLipUp": 0.6, "V_Wide": 0.3}, {"jaw_open": 6}),
+    "Angry": ({"BrowDown_L": 1.0, "BrowDown_R": 1.0, "UpperLipRaise_L": 0.5, "UpperLipRaise_R": 0.5,
+               "Frown_L": 0.4, "Frown_R": 0.4, "V_Press": 0.4}, {}),
+    "Sad": ({"BrowUp_L": 0.6, "BrowUp_R": 0.6, "Frown_L": 0.8, "Frown_R": 0.8, "V_Press": 0.3}, {}),
+    "Surprised": ({"BrowUp_L": 1.0, "BrowUp_R": 1.0, "V_Funnel": 0.3}, {"jaw_open": 16}),
+    "Wink": ({"Blink_L": 1.0, "Smile_L": 0.6, "Smile_R": 0.4, "CheekRaise_L": 0.6}, {}),
+    "Sneer": ({"UpperLipRaise_R": 1.0, "BrowDown_R": 0.6, "CheekRaise_R": 0.4}, {}),
+}
+
+# mouth shapes for speech: (shapes, jaw degrees). Phonetic, so the tongue only shows where it does in real speech
+# (TH between the teeth; L and T behind the upper teeth, seen when the mouth is open).
+VISEMES = {
+    "M": ({"V_Press": 1.0}, 0),                                          # lips pressed together
+    "P": ({"V_Press": 0.7, "V_Protrude": 0.9}, 0),                       # pressed and pushed forward
+    "B": ({"V_Press": 0.2}, 1.5),                                        # relaxed, just parted
+    "AH": ({"V_LowerLipDown": 0.4, "V_UpperLipUp": 0.5}, 17),
+    "OO": ({"V_Pucker": 1.0}, 3),
+    "EE": ({"V_Wide": 1.0, "V_LowerLipDown": 0.5, "V_UpperLipUp": 0.4}, 4),
+    "F": ({"V_LowerLipIn": 1.0, "V_UpperLipUp": 0.4}, 3),
+    "TH": ({"T_Out": 1.0, "V_UpperLipUp": 0.3, "V_LowerLipDown": 0.3}, 7),
+    "T": ({"T_TipUp": 1.0, "V_Wide": 0.3, "V_LowerLipDown": 0.3}, 6),
+    "S": ({"V_Wide": 0.7, "V_LowerLipDown": 0.4, "V_UpperLipUp": 0.3, "T_TipUp": 0.4}, 2),
+    "K": ({"T_Back": 1.0, "V_LowerLipDown": 0.3}, 12),
+    "CH": ({"V_Funnel": 1.0, "T_TipUp": 0.5}, 5),
+    "L": ({"T_TipUp": 1.0, "V_LowerLipDown": 0.3}, 13),
+    "R": ({"T_Curl": 1.0, "V_Pucker": 0.45}, 6),
+}
+
+
+PRESS_SPLIT = 0.75     # the Press slider: V_Press (frames 1-4) up to here, then V_PressMax (frame 5)
+CAMERA_VIEWS = {"face": (np.array([0.0, 0.45, 0.15]), 3.9, 0.0, 0.03),
+                "bust": (np.array([0.0, 0.10, 0.0]), 6.6, 0.0, 0.04),
+                "three": (np.array([0.0, 0.45, 0.12]), 3.9, 0.55, 0.05),
+                "profile": (np.array([0.0, 0.45, 0.05]), 4.0, 1.5708, 0.03)}
+
+
+class Camera:
+    VIEWS = CAMERA_VIEWS
+
+    def __init__(self):
+        self.set("face")
+
+    def set(self, name):
+        t, self.dist, self.yaw, self.pitch = self.VIEWS[name]
+        self.target = t.copy()
+
+    def eye(self):
+        cp = math.cos(self.pitch)
+        return self.target + self.dist * np.array([cp * math.sin(self.yaw), math.sin(self.pitch), cp * math.cos(self.yaw)])
+
+    def basis(self):
+        eye = self.eye()
+        fwd = self.target - eye
+        fwd /= np.linalg.norm(fwd)
+        right = np.cross(fwd, [0.0, 1.0, 0.0])
+        right /= np.linalg.norm(right)
+        return eye, fwd, right, np.cross(right, fwd)
+
+
+class Scene:
+    """Pose state (shape weights, bone angles), the camera, and the per-frame UBO."""
+
+    def __init__(self, bust, gpu):
+        self.bust, self.gpu, self.cam = bust, gpu, Camera()
+        self.weights = np.zeros(len(bust.shape_names), np.float32)
+        self.bones = {k: 0.0 for k in BONES}
+        self.extra = np.zeros_like(self.weights)       # animation layer (auto blink), added on top
+        self.gaze = (0.0, 0.0)                         # animation layer (darts, cursor), degrees
+        self.normal_map, self.exposure = 1.0, 1.0
+        self._face_key = None
+
+    def shape(self, name):
+        return self.bust.shape_names.index(name)
+
+    def reset(self):
+        self.weights[:] = 0
+        for k in self.bones:
+            self.bones[k] = 0.0
+
+    def apply_preset(self, name):
+        if name in VISEMES:
+            shapes, jaw = VISEMES[name]
+            bones = {"jaw_open": jaw}
+        else:
+            shapes, bones = PRESETS[name]
+        self.weights[:] = 0
+        for k, v in shapes.items():
+            if k in self.bust.shape_names:
+                self.weights[self.shape(k)] = v
+        for k in ("jaw_open", "jaw_side"):
+            self.bones[k] = bones.get(k, 0.0)
+
+    def local(self):
+        rot = {}
+        for key, (joint, axis, _label, _lo, _hi, sign) in BONES.items():
+            v = self.bones[key]
+            if key.startswith("eye"):
+                v += self.gaze[0] if axis == "yaw" else self.gaze[1]
+            if not v:
+                continue
+            y, p, r = rot.get(joint, (0.0, 0.0, 0.0))
+            # sign maps "slider right / up" to the bone axis: pitch + is down (jaw open, lean forward), roll + tilts
+            # the top toward screen left
+            v = v * sign
+            if axis == "yaw":
+                y += v
+            elif axis == "pitch":
+                p += v
+            else:
+                r += v
+            rot[joint] = (y, p, r)
+        return {j: euler(*a) for j, a in rot.items()}
+
+    def build(self, w, h):
+        b = self.bust
+        weights = np.clip(self.weights + self.extra, 0.0, 1.0)
+        key = weights.round(4).tobytes()
+        if key != self._face_key:
+            for blk in b.blocks:
+                self.gpu.write_range(b, blk["lo"], b.block_vertices(blk, weights))
+            self._face_key = key
+        palette, glob = b.skin(self.local())
+        eye, fwd, right, up = self.cam.basis()
+        view = np.eye(4)
+        view[0, :3], view[1, :3], view[2, :3] = right, up, -fwd
+        view[:3, 3] = -view[:3, :3] @ eye
+        near, far = max(0.05, self.cam.dist * 0.2), self.cam.dist + 10.0
+        f = 1.0 / math.tan(FOV_Y / 2)
+        proj = np.array([[f * h / w, 0, 0, 0], [0, -f, 0, 0],
+                         [0, 0, far / (near - far), near * far / (near - far)], [0, 0, -1, 0]])
+
+        def world_dir(x, y, z):
+            v = np.array([x, y, z], float)
+            return [*(v / np.linalg.norm(v)), 0.0]
+        mats = np.zeros((MAX_MATS, 4), np.float32)
+        for i, m in enumerate(b.materials[:MAX_MATS]):
+            pbr = m.get("pbrMetallicRoughness", {})
+            name = m.get("name", "")
+            kind = 1 if name.startswith(("Inner mouth", "Gingiva", "Enamel", "Tongue")) else 2 if "socket" in name else 0
+            mats[i] = [*pbr.get("baseColorFactor", [1, 1, 1, 1])[:3], kind * 10 + pbr.get("roughnessFactor", 0.5)]
+        eyes = np.zeros((2, 4), np.float32)
+        for k, jn in enumerate(("EyeLook_L", "EyeLook_R")):
+            if jn in b.jnames:
+                eyes[k] = [*glob[b.jnames.index(jn)][:3, 3], b.eye_radius]
+        joints = np.tile(np.eye(4), (MAX_JOINTS, 1, 1))
+        joints[:len(palette)] = palette
+        blob = b"".join(x.T.astype(np.float32).tobytes() for x in (view, proj))
+        blob += np.array([*eye, 1.0, self.normal_map, self.exposure, 0.0, 0.0], np.float32).tobytes()
+        # studio lights fixed to the world (she faces +Z): key high camera-left, fill right, rim behind
+        blob += np.array(world_dir(-0.55, 0.55, 0.65) + world_dir(0.75, 0.05, 0.55) + world_dir(0.35, 0.45, -0.85),
+                         np.float32).tobytes()
+        blob += mats.tobytes()
+        blob += eyes.tobytes()
+        blob += joints.transpose(0, 2, 1).astype(np.float32).tobytes()
+        assert len(blob) == UBO_SIZE, len(blob)
+        return blob
+
+    def render(self, w, h):
+        return self.gpu.draw(self.bust, w, h, self.build(w, h))
+
+    def project(self, p, w, h):
+        """World point -> pixel (x, y) in a w x h render with the current camera."""
+        eye, fwd, right, up = self.cam.basis()
+        d = np.asarray(p) - eye
+        z = d @ fwd
+        f = 1.0 / math.tan(FOV_Y / 2)
+        return (w / 2 + (d @ right) / z * f * h / 2, h / 2 - (d @ up) / z * f * h / 2)
+
+
+# --------------------------------------------------------------------------------------- UI
+
+def run_window(scene, grab=None):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from PySide6.QtWidgets import (
+        QApplication,
+        QCheckBox,
+        QComboBox,
+        QGridLayout,
+        QGroupBox,
+        QHBoxLayout,
+        QLabel,
+        QMainWindow,
+        QPushButton,
+        QScrollArea,
+        QSlider,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    gpu = scene.gpu
+
+    class View(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setMinimumSize(420, 420)
+            self.setFocusPolicy(Qt.StrongFocus)
+            self.setMouseTracking(True)
+            self.img, self.drag, self.fps, self.dirty, self.status = None, None, 0.0, True, ""
+            self.cursor = None
+
+        def render(self):
+            dpr = self.devicePixelRatioF()
+            w, h = max(64, int(self.width() * dpr)), max(64, int(self.height() * dpr))
+            scale = min(1.0, 1800 / max(w, h))
+            w, h = int(w * scale) // 2 * 2, int(h * scale) // 2 * 2
+            t0 = time.monotonic()
+            data = scene.render(w, h)
+            dt = time.monotonic() - t0
+            self.fps = 0.8 * self.fps + 0.2 / max(dt, 1e-3) if self.fps else 1.0 / max(dt, 1e-3)
+            self.img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            self.dirty = False
+            self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            if self.img is not None:
+                p.drawImage(self.rect(), self.img)
+            else:
+                p.fillRect(self.rect(), QColor(*[int(c * 255) for c in BG]))
+            p.setPen(QColor(226, 232, 240))
+            p.setFont(QFont("Sans", 9))
+            p.drawText(12, self.height() - 12, f"{gpu.name}  ·  {self.fps:.0f} fps  ·  {self.status}")
+            p.drawText(12, 20, "drag: orbit  ·  right drag: pan  ·  wheel: zoom  ·  double-click: reset view")
+
+        def mousePressEvent(self, e):
+            self.drag = (e.position(), e.button(), scene.cam.yaw, scene.cam.pitch, scene.cam.target.copy())
+
+        def mouseReleaseEvent(self, _):
+            self.drag = None
+
+        def mouseDoubleClickEvent(self, _):
+            scene.cam.set("face")
+            self.dirty = True
+
+        def mouseMoveEvent(self, e):
+            self.cursor = e.position()
+            if not self.drag:
+                return
+            start, button, yaw, pitch, target = self.drag
+            dx, dy = e.position().x() - start.x(), e.position().y() - start.y()
+            c = scene.cam
+            if button == Qt.LeftButton:
+                c.yaw = yaw - dx * 0.008
+                c.pitch = max(-1.2, min(1.2, pitch + dy * 0.006))
+            else:
+                _, _, right, up = c.basis()
+                k = c.dist * math.tan(FOV_Y / 2) * 2 / max(1, self.height())
+                c.target = target - right * dx * k + up * dy * k
+            self.dirty = True
+
+        def wheelEvent(self, e):
+            scene.cam.dist = max(0.8, min(14.0, scene.cam.dist * (0.9 if e.angleDelta().y() > 0 else 1.1)))
+            self.dirty = True
+
+        def keyPressEvent(self, e):
+            k = e.key()
+            if k == Qt.Key_Escape:
+                win.close()
+            elif k == Qt.Key_F:
+                scene.cam.set("face")
+            elif k == Qt.Key_B:
+                scene.cam.set("bust")
+            elif k == Qt.Key_R:
+                panel.reset()
+            elif k == Qt.Key_S:
+                panel.save_shot()
+            self.dirty = True
+
+    view = View()
+
+    class Panel(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.sliders, self.shape_sliders, self.syncing = {}, {}, False
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(10, 10, 10, 10)
+            lay.setSpacing(10)
+            nb = scene.bust
+            title = QLabel(f"<b>Face rig</b> &nbsp;<span style='color:#666'>{len(nb.shape_names)} shapes · "
+                           f"{len(nb.jnames)} bones</span>")
+            lay.addWidget(title)
+
+            top = QHBoxLayout()
+            self.preset = QComboBox()
+            self.preset.addItem("Presets…")
+            self.preset.addItems(list(PRESETS))
+            self.preset.activated.connect(self.on_preset)
+            reset = QPushButton("Reset all")
+            reset.clicked.connect(self.reset)
+            top.addWidget(self.preset, 1)
+            top.addWidget(reset)
+            lay.addLayout(top)
+
+            speech = QGroupBox("Mouth shapes for speech")
+            sg = QGridLayout(speech)
+            sg.setSpacing(4)
+            for i, name in enumerate(VISEMES):
+                btn = QPushButton(name)
+                btn.setMinimumWidth(40)
+                btn.clicked.connect(lambda _=False, n=name: self.load_preset(n))
+                sg.addWidget(btn, i // 7, i % 7)
+            lay.addWidget(speech)
+
+            # shapes ----------------------------------------------------------------
+            self.mirror = QCheckBox("Mirror left and right")
+            self.mirror.setChecked(True)
+            groups = [("Mouth", [("Smile", "Smile_L", "Smile_R"),
+                                 ("Frown", "Frown_L", "Frown_R"), ("Upper lip up", "UpperLipRaise_L", "UpperLipRaise_R")]),
+                      ("Lips and tongue (speech)", [("Press", "V_Press", None), ("Push forward", "V_Protrude", None),
+                                                    ("Pucker (OO)", "V_Pucker", None), ("Wide (EE)", "V_Wide", None),
+                                                    ("Funnel (CH)", "V_Funnel", None), ("Lower lip in (F)", "V_LowerLipIn", None),
+                                                    ("Lower lip down", "V_LowerLipDown", None),
+                                                    ("Upper lip up", "V_UpperLipUp", None),
+                                                    ("Tongue tip up", "T_TipUp", None), ("Tongue out", "T_Out", None),
+                                                    ("Tongue back", "T_Back", None), ("Tongue curl", "T_Curl", None)]),
+                      ("Eyelids and brows", [("Blink", "Blink_L", "Blink_R"), ("Brow up", "BrowUp_L", "BrowUp_R"),
+                                             ("Brow down", "BrowDown_L", "BrowDown_R")]),
+                      ("Cheeks", [("Cheek raise", "CheekRaise_L", "CheekRaise_R")])]
+            note = QLabel("L and R are her own sides.")
+            note.setStyleSheet("color:#666")
+            lay.addWidget(self.mirror)
+            lay.addWidget(note)
+            for gname, rows in groups:
+                box = QGroupBox(gname)
+                grid = QGridLayout(box)
+                grid.setHorizontalSpacing(6)
+                grid.setVerticalSpacing(4)
+                grid.addWidget(self._small("L"), 0, 1)
+                grid.addWidget(self._small("R"), 0, 2)
+                rows = [row for row in rows if row[1] in scene.bust.shape_names]
+                if not rows:
+                    continue
+                for r, (label, left, right) in enumerate(rows, start=1):
+                    grid.addWidget(QLabel(label), r, 0)
+                    for c, name in ((1, left), (2, right)):
+                        if name is None:
+                            continue
+                        s = self._slider(0, 100)
+                        s.valueChanged.connect(lambda v, n=name: self.on_shape(n, v))
+                        self.shape_sliders[name] = s
+                        grid.addWidget(s, r, c, 1, 2 if right is None else 1)
+                grid.setColumnStretch(1, 1)
+                grid.setColumnStretch(2, 1)
+                lay.addWidget(box)
+
+            # bones -----------------------------------------------------------------
+            def bone_box(title, keys, extra=None):
+                box = QGroupBox(title)
+                grid = QGridLayout(box)
+                grid.setVerticalSpacing(4)
+                if extra:
+                    for i, wdg in enumerate(extra):
+                        grid.addWidget(wdg, i, 0, 1, 3)
+                start = len(extra or [])
+                for r, key in enumerate(keys, start=start):
+                    _, _, label, lo, hi, _ = BONES[key]
+                    s = self._slider(lo, hi)
+                    val = QLabel("0°")
+                    val.setMinimumWidth(34)
+                    val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    s.valueChanged.connect(lambda v, k=key, lab=val: self.on_bone(k, v, lab))
+                    self.sliders[key] = (s, val)
+                    grid.addWidget(QLabel(label), r, 0)
+                    grid.addWidget(s, r, 1)
+                    grid.addWidget(val, r, 2)
+                grid.setColumnStretch(1, 1)
+                lay.addWidget(box)
+
+            bone_box("Jaw", ["jaw_open", "jaw_side"])
+            self.link = QCheckBox("Move both eyes together")
+            self.link.setChecked(True)
+            self.follow = QCheckBox("Eyes follow the cursor")
+            self.follow.toggled.connect(lambda on: self._gaze_off() if not on else None)
+            bone_box("Eyeballs", ["eyeL_yaw", "eyeL_pitch", "eyeR_yaw", "eyeR_pitch"], [self.link, self.follow])
+            bone_box("Head", ["head_yaw", "head_pitch", "head_roll"])
+            bone_box("Neck", ["neck_yaw", "neck_pitch", "neck_roll"])
+            bone_box("Chest", ["chest_yaw", "chest_pitch"])
+
+            # life and view -------------------------------------------------------------
+            box = QGroupBox("Life and view")
+            v = QVBoxLayout(box)
+            self.blink = QCheckBox("Auto blink")
+            self.darts = QCheckBox("Idle eye darts")
+            self.blink.toggled.connect(lambda on: self._blink_off() if not on else None)
+            self.darts.toggled.connect(lambda on: self._gaze_off() if not on else None)
+            self.nmap = QCheckBox("Skin and hair normal map")
+            self.nmap.setChecked(True)
+            self.nmap.toggled.connect(self.on_nmap)
+            for wdg in (self.blink, self.darts, self.nmap):
+                v.addWidget(wdg)
+            row = QHBoxLayout()
+            for label, name in (("Face", "face"), ("¾", "three"), ("Profile", "profile"), ("Bust", "bust")):
+                b = QPushButton(label)
+                b.clicked.connect(lambda _=False, n=name: self.camera(n))
+                row.addWidget(b)
+            v.addLayout(row)
+            shot = QPushButton("Save screenshot")
+            shot.clicked.connect(self.save_shot)
+            v.addWidget(shot)
+            lay.addWidget(box)
+            lay.addStretch(1)
+            self.next_blink = time.monotonic() + 2.0
+            self.blink_t0 = None
+            self.next_dart = time.monotonic() + 1.0
+            self.dart_from, self.dart_to, self.dart_t0 = (0.0, 0.0), (0.0, 0.0), 0.0
+
+        @staticmethod
+        def _small(text):
+            lab = QLabel(text)
+            lab.setAlignment(Qt.AlignCenter)
+            lab.setStyleSheet("color:#666")
+            return lab
+
+        @staticmethod
+        def _slider(lo, hi):
+            s = QSlider(Qt.Horizontal)
+            s.setRange(lo, hi)
+            s.setMinimumWidth(90)
+            return s
+
+        def on_shape(self, name, v):
+            if name == "V_Press" and "V_PressMax" in scene.bust.shape_names:
+                # one slider, Andy's five frames: V_Press runs rest -> tight over 0-75, then crosses into V_PressMax
+                p = v / 100.0
+                scene.weights[scene.shape("V_Press")] = p / PRESS_SPLIT if p <= PRESS_SPLIT else \
+                    1 - (p - PRESS_SPLIT) / (1 - PRESS_SPLIT)
+                scene.weights[scene.shape("V_PressMax")] = max(0.0, (p - PRESS_SPLIT) / (1 - PRESS_SPLIT))
+                view.dirty = True
+                return
+            scene.weights[scene.shape(name)] = v / 100.0
+            if self.mirror.isChecked() and not self.syncing and name[-2:] in ("_L", "_R"):
+                other = name[:-1] + ("R" if name.endswith("L") else "L")
+                if other in self.shape_sliders and self.shape_sliders[other].value() != v:
+                    self.syncing = True
+                    self.shape_sliders[other].setValue(v)
+                    self.syncing = False
+            view.dirty = True
+
+        def on_bone(self, key, v, lab):
+            scene.bones[key] = float(v)
+            lab.setText(f"{v}°")
+            if self.link.isChecked() and not self.syncing and key.startswith("eye"):
+                other = key.replace("eyeL", "eyeR") if key.startswith("eyeL") else key.replace("eyeR", "eyeL")
+                if self.sliders[other][0].value() != v:
+                    self.syncing = True
+                    self.sliders[other][0].setValue(v)
+                    self.syncing = False
+            view.dirty = True
+
+        def on_nmap(self, on):
+            scene.normal_map = 1.0 if on else 0.0
+            view.dirty = True
+
+        def on_preset(self, i):
+            if i <= 0:
+                return
+            scene.apply_preset(self.preset.itemText(i))
+            self.load_from_scene()
+            self.preset.setCurrentIndex(0)
+
+        def load_from_scene(self):
+            self.syncing = True
+            for name, s in self.shape_sliders.items():
+                w = float(scene.weights[scene.shape(name)])
+                if name == "V_Press" and "V_PressMax" in scene.bust.shape_names:
+                    mx = float(scene.weights[scene.shape("V_PressMax")])
+                    w = PRESS_SPLIT + (1 - PRESS_SPLIT) * mx if mx > 0 else PRESS_SPLIT * w
+                s.setValue(round(w * 100))
+            for key, (s, _) in self.sliders.items():
+                s.setValue(round(scene.bones[key]))
+            self.syncing = False
+            view.dirty = True
+
+        def reset(self):
+            scene.reset()
+            self.load_from_scene()
+
+        def camera(self, name):
+            scene.cam.set(name)
+            view.dirty = True
+
+        def save_shot(self):
+            os.makedirs(SHOT_DIR, exist_ok=True)
+            path = os.path.join(SHOT_DIR, time.strftime("bust-%Y%m%d-%H%M%S.png"))
+            w, h = 1400, 1600
+            Image.frombytes("RGBA", (w, h), scene.render(w, h)).convert("RGB").save(path)
+            view.status = f"saved {path}"
+            view.dirty = True
+            log(f"saved {path}")
+
+        def _blink_off(self):
+            scene.extra[:] = 0
+            self.blink_t0 = None
+            view.dirty = True
+
+        def _gaze_off(self):
+            if not self.follow.isChecked() and not self.darts.isChecked():
+                scene.gaze = (0.0, 0.0)
+                view.dirty = True
+
+        def tick(self):
+            now = time.monotonic()
+            if self.blink.isChecked():
+                if self.blink_t0 is None and now >= self.next_blink:
+                    self.blink_t0 = now
+                if self.blink_t0 is not None:
+                    t = (now - self.blink_t0) / 0.20                   # 200 ms: fast close, slower open
+                    a = min(1.0, t / 0.35) if t < 0.35 else max(0.0, 1.0 - (t - 0.35) / 0.65)
+                    scene.extra[scene.shape("Blink_L")] = scene.extra[scene.shape("Blink_R")] = a
+                    if t >= 1.0:
+                        self.blink_t0 = None
+                        scene.extra[:] = 0
+                        self.next_blink = now + random.uniform(2.0, 6.0) * (0.35 if random.random() < 0.15 else 1.0)
+                    view.dirty = True
+            if self.follow.isChecked() and view.cursor is not None:
+                ex, ey = scene.project([0.002, 0.415, 0.30], view.width(), view.height())
+                yaw = max(-30.0, min(30.0, (view.cursor.x() - ex) / view.height() * 70.0))
+                pitch = max(-22.0, min(22.0, (ey - view.cursor.y()) / view.height() * 70.0))
+                if (yaw, pitch) != scene.gaze:
+                    scene.gaze = (yaw, pitch)
+                    view.dirty = True
+            elif self.darts.isChecked():
+                if now >= self.next_dart:
+                    self.dart_from, self.dart_t0 = scene.gaze, now
+                    self.dart_to = (random.uniform(-10, 10), random.uniform(-5, 5)) if random.random() < 0.7 else (0.0, 0.0)
+                    self.next_dart = now + random.uniform(0.8, 3.0)
+                t = min(1.0, (now - self.dart_t0) / 0.06)            # saccades take ~60 ms
+                if t < 1.0 or scene.gaze != self.dart_to:
+                    scene.gaze = tuple(a + (b - a) * t for a, b in zip(self.dart_from, self.dart_to))
+                    view.dirty = True
+            if view.dirty:
+                view.render()
+
+    panel = Panel()
+    scroll = QScrollArea()
+    scroll.setWidget(panel)
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.setMinimumWidth(380)
+    scroll.setMaximumWidth(440)
+
+    win = QMainWindow()
+    win.setWindowTitle("Bust view · new_female_rigged")
+    central = QWidget()
+    row = QHBoxLayout(central)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    row.addWidget(view, 1)
+    row.addWidget(scroll)
+    win.setCentralWidget(central)
+    win.resize(1500, 1000)
+    win.show()
+
+    timer = QTimer()
+    timer.timeout.connect(panel.tick)
+    timer.start(16)
+    if grab:
+        def do_grab():
+            panel.tick()
+            win.grab().save(grab)
+            log(f"window grab saved to {grab}")
+            win.close()
+        QTimer.singleShot(1500, do_grab)
+    app.exec()
+
+
+# --------------------------------------------------------------------------------------- checks
+
+def shots(scene, out):
+    """Render check poses without a window: one PNG each and sheet.jpg."""
+    os.makedirs(out, exist_ok=True)
+    w, h = 600, 700
+    poses = [("rest", {}, {})] + [(n, {n: 1.0}, {}) for n in scene.bust.shape_names]
+    poses += [("jaw open 25", {}, {"jaw_open": 25}), ("jaw side 8", {}, {"jaw_open": 10, "jaw_side": 8}),
+              ("eyes left", {}, {"eyeL_yaw": 30, "eyeR_yaw": 30}), ("eyes right", {}, {"eyeL_yaw": -30, "eyeR_yaw": -30}),
+              ("eyes up", {}, {"eyeL_pitch": 20, "eyeR_pitch": 20}), ("eyes down", {}, {"eyeL_pitch": -20, "eyeR_pitch": -20}),
+              ("cross-eyed", {}, {"eyeL_yaw": -20, "eyeR_yaw": 20}),
+              ("head turn 40", {}, {"head_yaw": 40}), ("head nod up 20", {}, {"head_pitch": 20}),
+              ("head tilt 20", {}, {"head_roll": 20}), ("neck turn 30", {}, {"neck_yaw": 30}),
+              ("chest turn 15", {}, {"chest_yaw": 15})]
+    poses += [(name, {}, {}) for name in PRESETS if name != "Rest (lips sealed)"]
+    poses += [(name, {}, {}) for name in VISEMES]
+    tiles = []
+    for name, shapes, bones in poses:
+        if name in PRESETS or name in VISEMES:
+            scene.reset()
+            scene.apply_preset(name)
+        else:
+            scene.reset()
+            for k, v in shapes.items():
+                scene.weights[scene.shape(k)] = v
+            scene.bones.update(bones)
+        img = Image.frombytes("RGBA", (w, h), scene.render(w, h)).convert("RGB")
+        fname = "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_") + ".png"
+        img.save(os.path.join(out, fname))
+        tiles.append((name, img))
+    scene.reset()
+    from PIL import ImageDraw
+    cols, tw, th = 6, 300, 350
+    rows = (len(tiles) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * tw, rows * th), (30, 34, 40))
+    draw = ImageDraw.Draw(sheet)
+    for i, (name, img) in enumerate(tiles):
+        x, y = (i % cols) * tw, (i // cols) * th
+        sheet.paste(img.resize((tw, th)), (x, y))
+        draw.rectangle([x, y + th - 22, x + tw, y + th], fill=(20, 22, 26))
+        draw.text((x + 8, y + th - 18), name, fill=(230, 235, 240))
+    sheet.save(os.path.join(out, "sheet.jpg"), quality=88)
+    log(f"{len(tiles)} shots in {out}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--glb", default=GLB)
+    ap.add_argument("--shots", metavar="OUTDIR")
+    ap.add_argument("--screenshot", metavar="FILE")
+    args = ap.parse_args()
+    bust = Bust(args.glb)
+    gpu = Gpu()
+    log(f"GPU: {gpu.name}, {MSAA}x MSAA" if gpu.samples != vk.VK_SAMPLE_COUNT_1_BIT else f"GPU: {gpu.name}")
+    gpu.upload(bust)
+    scene = Scene(bust, gpu)
+    try:
+        if args.shots:
+            shots(scene, args.shots)
+        else:
+            run_window(scene, args.screenshot)
+    finally:
+        gpu.close()
+
+
+if __name__ == "__main__":
+    main()

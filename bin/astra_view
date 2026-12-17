@@ -1,0 +1,552 @@
+#!/python/.venv/bin/python
+"""astra_view: Vulkan window for the Astra head GLB (workspace/astra/build/work/astra_stageC.glb), posed live.
+
+Sliders on the right drive the GLB runtime exactly as astra_stageC_controls.json documents it:
+  - Mouth open c (0..1): Jaw bone rotation about its local X (theta 0/8/18/42 deg at c 0/.25/.5/1), the condylar
+    glide (Jaw translation in the Skull frame, smoothstep 18..42 deg) and the jaw keys (JawPart, JawOpen,
+    JawOpenMax tents plus the Jaw_c125..c875 in-betweens);
+  - Lip press (0..1, meant with the jaw closed);
+  - Blink left / right (0..1, with the c25/c50/c75 in-between keys).
+Posing is done on the CPU (keys + linear blend skinning, normals rebuilt where anything moved) and the result is
+drawn with bin/glb_box's offscreen Vulkan renderer, shown in a Qt window.
+
+Mouse: left drag orbits, right or middle drag pans, wheel zooms, double-click resets the camera.
+Keys: F face camera, M mouth camera, P profile, T texture on/off, S screenshot, Esc quit.
+
+Usage: astra_view [--glb FILE] [--jaw C] [--screenshot OUT.png] [--view face|mouth|profile]
+  --screenshot OUT.png  render one frame at the given pose to a file and exit (no window)
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import struct
+import sys
+import time
+
+import numpy as np
+import vulkan as vk
+from PIL import Image
+
+GLB = "/python/workspace/astra/build/work/astra_stageC.glb"
+CONTROLS = "_controls.json"
+
+
+def _load_glb_box():
+    loader = importlib.machinery.SourceFileLoader("glb_box", "/python/bin/glb_box")
+    spec = importlib.util.spec_from_loader("glb_box", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+gb = _load_glb_box()
+
+# material id rides in uv.x as an offset of 10 per material; skin samples the base map, the eye the second map
+gb.FRAG = r"""
+#version 450
+layout(set=0, binding=0) uniform U { mat4 mvp; vec4 eye; vec4 key; vec4 fill; vec4 flags; } u;
+layout(set=0, binding=1) uniform sampler2D tSkin;
+layout(set=0, binding=2) uniform sampler2D tEye;
+layout(set=0, binding=3) uniform sampler2D tUnused;
+layout(location=0) in vec3 wp; layout(location=1) in vec3 wn; layout(location=2) in vec2 uv;
+layout(location=0) out vec4 o;
+vec3 light(vec3 N, vec3 V, vec3 L, vec3 diff, vec3 F0, float r) {
+    vec3 H = normalize(L + V);
+    float nl = max(dot(N, L), 0.0), nh = max(dot(N, H), 0.0), nv = max(dot(N, V), 1e-3);
+    float a = r * r, a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0, D = a2 / (3.14159 * d * d);
+    float k = (r + 1.0) * (r + 1.0) / 8.0, G = nl / (nl * (1.0 - k) + k) * nv / (nv * (1.0 - k) + k);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+    return nl * (diff * (1.0 - F) + D * G * F / max(4.0 * nl * nv, 1e-3));
+}
+void main() {
+    float mid = floor((uv.x + 5.0) / 10.0);
+    vec2 t = vec2(uv.x - mid * 10.0, uv.y);
+    int m = int(mid + 0.5);
+    vec3 V = normalize(u.eye.xyz - wp);
+    vec3 N = normalize(wn);
+    if (dot(N, V) < 0.0) N = -N;
+    vec3 base;  float rough = 0.55, occ = 1.0;
+    if (m == 0)      { base = u.flags.x > 0.5 ? texture(tSkin, t).rgb : vec3(0.62, 0.55, 0.52);  rough = 0.6; }
+    else if (m == 1) { base = vec3(0.42, 0.13, 0.12); occ = 0.6; }                  // eye socket
+    else if (m == 2) { base = vec3(0.36, 0.08, 0.08); occ = 0.55; rough = 0.35; }   // mouth lining
+    else if (m == 3) { base = vec3(0.78, 0.42, 0.40); }                             // caruncle
+    else if (m == 4) { base = texture(tEye, t).rgb; rough = 0.15; }                 // eye
+    else if (m == 5) { base = vec3(0.70, 0.33, 0.33); occ = 0.8; rough = 0.35; }    // gum
+    else if (m == 6) { base = vec3(0.86, 0.83, 0.76); occ = 0.85; rough = 0.3; }    // teeth
+    else             { base = vec3(0.66, 0.30, 0.30); occ = 0.7; rough = 0.4; }     // tongue
+    vec3 F0 = vec3(0.035), diff = base;
+    vec3 c = occ * (light(N, V, normalize(u.key.xyz), diff, F0, rough) * vec3(1.0, 0.97, 0.93) * 2.0
+                  + light(N, V, normalize(u.fill.xyz), diff, F0, rough) * vec3(0.80, 0.88, 1.0) * 0.7);
+    c += occ * diff * mix(vec3(0.05, 0.05, 0.055), vec3(0.18, 0.19, 0.22), 0.5 + 0.5 * N.y);
+    c *= u.flags.z;                                                                  // exposure
+    c = c / (1.0 + c);
+    o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+}
+"""
+
+COMP = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def smoothstep(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def tent(x, a, b, c):
+    if x <= a or x >= c:
+        return 0.0
+    return (x - a) / (b - a) if x <= b else (c - x) / (c - b)
+
+
+def quat(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def trs(t=(0, 0, 0), r=np.eye(3)):
+    m = np.eye(4)
+    m[:3, :3], m[:3, 3] = r, t
+    return m
+
+
+class Glb:
+    def __init__(self, path):
+        data = open(path, "rb").read()
+        n = struct.unpack_from("<I", data, 12)[0]
+        self.j = json.loads(data[20:20 + n])
+        self.bin = data[28 + n:]
+
+    def _view(self, view, extra, count, dt, nc):
+        bv = self.j["bufferViews"][view]
+        o = bv.get("byteOffset", 0) + extra
+        st = bv.get("byteStride")
+        isz = np.dtype(dt).itemsize
+        if st and st != nc * isz:
+            raw = np.frombuffer(self.bin, np.uint8, count=st * (count - 1) + nc * isz, offset=o)
+            arr = np.ascontiguousarray(np.lib.stride_tricks.as_strided(raw, (count, nc * isz), (st, 1))).view(dt)
+        else:
+            arr = np.frombuffer(self.bin, dt, count=count * nc, offset=o)
+        return arr.reshape(count, nc)
+
+    def read(self, i):
+        a = self.j["accessors"][i]
+        dt, nc = COMP[a["componentType"]], NCOMP[a["type"]]
+        if "bufferView" in a:
+            arr = self._view(a["bufferView"], a.get("byteOffset", 0), a["count"], dt, nc)
+        else:
+            arr = np.zeros((a["count"], nc), dt)
+        if "sparse" in a:
+            sp = a["sparse"]
+            ix = self._view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0), sp["count"],
+                            COMP[sp["indices"]["componentType"]], 1).ravel()
+            arr = arr.copy()
+            arr[ix] = self._view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), sp["count"], dt, nc)
+        if a.get("normalized"):
+            arr = arr.astype(np.float32) / np.iinfo(dt).max
+        return arr
+
+    def image(self, mat):
+        ref = self.j["materials"][mat].get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        if not ref:
+            return None
+        import io
+        bv = self.j["bufferViews"][self.j["images"][self.j["textures"][ref["index"]]["source"]]["bufferView"]]
+        o = bv.get("byteOffset", 0)
+        return Image.open(io.BytesIO(self.bin[o:o + bv["byteLength"]])).convert("RGBA")
+
+
+class Astra:
+    """All meshes in one buffer; jaw / press / blink posing on the CPU."""
+
+    def __init__(self, path):
+        t0 = time.monotonic()
+        g = Glb(path)
+        J = g.j
+        self.ctl = json.load(open(os.path.splitext(path)[0] + CONTROLS))
+        nodes = J["nodes"]
+        skin = J["skins"][0]
+        self.jnodes = skin["joints"]
+        ibm = g.read(skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1).astype(np.float64)
+        self.parent = {c: i for i, nd in enumerate(nodes) for c in nd.get("children", [])}
+        self.nodes = nodes
+        self.ibm = {j: ibm[k] for k, j in enumerate(self.jnodes)}
+        self.jaw = next(i for i, nd in enumerate(nodes) if nd.get("name") == "Jaw")
+        glide = self.ctl["jaw_glide"]
+        self.glide_from, self.glide_to = glide["from_deg"], glide["to_deg"]
+        self.glide_max = np.array(glide["glide_in_skull_node_frame_at_max"], np.float64)
+        jaw_k = self.jnodes.index(self.jaw)
+        P, N, UV, WJ, I, KEYS = [], [], [], [], [], {}
+        base, mat_names = 0, [m.get("name") for m in J["materials"]]
+        self.eye_mat = mat_names.index("Astra_Eye")
+        for nd in nodes:
+            if "mesh" not in nd:
+                continue
+            mesh = J["meshes"][nd["mesh"]]
+            names = mesh.get("extras", {}).get("targetNames", [])
+            for prim in mesh["primitives"]:
+                a = prim["attributes"]
+                p = g.read(a["POSITION"]).astype(np.float64)
+                n = len(p)
+                P.append(p)
+                N.append(g.read(a["NORMAL"]).astype(np.float64))
+                uv = g.read(a["TEXCOORD_0"]).astype(np.float64) if "TEXCOORD_0" in a else np.zeros((n, 2))
+                uv = uv.copy()
+                uv[:, 0] += 10.0 * prim.get("material", 0)
+                UV.append(uv)
+                jj, ww = g.read(a["JOINTS_0"]), g.read(a["WEIGHTS_0"]).astype(np.float64)
+                WJ.append((ww * (jj == jaw_k)).sum(1))
+                I.append(g.read(prim["indices"]).ravel().astype(np.int64) + base)
+                for name, t in zip(names, prim.get("targets", [])):
+                    d = g.read(t["POSITION"]).astype(np.float64)
+                    nz = np.nonzero(np.abs(d).max(1) > 1e-9)[0]
+                    if len(nz):
+                        KEYS.setdefault(name, []).append((nz + base, d[nz]))
+                base += n
+        self.p0, self.n0 = np.concatenate(P), np.concatenate(N)
+        self.uv = np.concatenate(UV).astype(np.float32)
+        self.wj = np.concatenate(WJ)
+        self.idx = np.concatenate(I)
+        self.keys = {k: (np.concatenate([a for a, _ in v]), np.concatenate([b for _, b in v])) for k, v in KEYS.items()}
+        self.skin_tex, self.eye_tex = g.image(0), g.image(self.eye_mat)
+        # every vertex any control can move: jaw-weighted, or in any key
+        moved = self.wj > 1e-7
+        for ids, _ in self.keys.values():
+            moved[ids] = True
+        tris = self.idx.reshape(-1, 3)
+        ring = np.zeros(len(self.p0), bool)
+        ring[tris[moved[tris].any(1)].ravel()] = True          # vertices whose normal can change
+        self.tris_n = tris[ring[tris].any(1)]                   # every triangle around them
+        self.ring = np.nonzero(ring)[0]
+        # weld split vertices (seams) so rebuilt normals stay smooth across them
+        sub = np.unique(self.tris_n.ravel())
+        q = np.round(self.p0[sub] * 1e6).astype(np.int64)
+        _, inv = np.unique(q, axis=0, return_inverse=True)
+        self.wid = np.full(len(self.p0), -1)
+        self.wid[sub] = inv.ravel()
+        self.nweld = inv.max() + 1
+        lo, hi = self.p0.min(0), self.p0.max(0)
+        self.center, self.radius = (lo + hi) / 2, float(np.linalg.norm(hi - lo) / 2)
+        self.state = {"jaw": 0.0, "press": 0.0, "blink_l": 0.0, "blink_r": 0.0}
+        self.info = ""
+        print(f"{os.path.basename(path)}: {len(self.p0):,} verts, {len(tris):,} tris, keys {len(self.keys)}, "
+              f"posable {moved.sum():,}, normals rebuilt on {len(self.ring):,} ({time.monotonic() - t0:.1f} s)")
+
+    def global_of(self, i, local):
+        m = local.get(i)
+        if m is None:
+            nd = self.nodes[i]
+            m = trs(nd.get("translation", (0, 0, 0)), quat(nd.get("rotation", (0, 0, 0, 1))))
+        return m if i not in self.parent else self.global_of(self.parent[i], local) @ m
+
+    def weights(self):
+        s, w = self.state, {}
+        c = s["jaw"]
+        w["JawPart"], w["JawOpen"] = tent(c, 0, .25, .5), tent(c, .25, .5, 1)
+        w["JawOpenMax"] = min(max((c - .5) / .5, 0), 1)
+        for cb in (.125, .375, .625, .75, .875):
+            w["Jaw_c%03d" % round(cb * 1000)] = tent(c, cb - .125, cb, cb + .125)
+        w["LipPress"] = s["press"]
+        for side, b in (("L", s["blink_l"]), ("R", s["blink_r"])):
+            w[f"Blink_{side}"] = b
+            w[f"Blink_{side}_c25"], w[f"Blink_{side}_c50"], w[f"Blink_{side}_c75"] = \
+                tent(b, 0, .25, .5), tent(b, .25, .5, .75), tent(b, .5, .75, 1)
+        return w
+
+    def pose(self):
+        """Posed interleaved vertices (n, 8) float32."""
+        t0 = time.monotonic()
+        P = self.p0.copy()
+        for k, wt in self.weights().items():
+            if wt and k in self.keys:
+                ids, d = self.keys[k]
+                P[ids] += wt * d
+        c = self.state["jaw"]
+        theta = float(np.interp(c, [0, .25, .5, 1], [0, 8, 18, 42]))
+        gl = smoothstep((theta - self.glide_from) / (self.glide_to - self.glide_from)) * self.glide_max
+        nd = self.nodes[self.jaw]
+        a = math.radians(theta)
+        rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+        local = trs(np.array(nd["translation"]) + gl, quat(nd["rotation"]) @ rx)
+        M = self.global_of(self.jaw, {self.jaw: local}) @ self.ibm[self.jaw]
+        Mrest = self.global_of(self.jaw, {}) @ self.ibm[self.jaw]
+        sel = np.nonzero(self.wj > 1e-7)[0]
+        x = P[sel]
+        # other joints stay at rest, so skinning reduces to a blend between the rest and posed jaw matrices
+        xr = x @ Mrest[:3, :3].T + Mrest[:3, 3]
+        xp = x @ M[:3, :3].T + M[:3, 3]
+        P[sel] = x + self.wj[sel, None] * (xp - xr)
+        Nn = self.n0.copy()
+        t = self.tris_n
+        fn = np.cross(P[t[:, 1]] - P[t[:, 0]], P[t[:, 2]] - P[t[:, 0]])
+        acc = np.zeros((self.nweld, 3))
+        wt = self.wid[t]
+        for k in range(3):
+            np.add.at(acc, wt[:, k], fn)
+        acc /= np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-20)
+        Nn[self.ring] = acc[self.wid[self.ring]]
+        self.info = (f"jaw c {c:.3f}  theta {theta:.1f} deg  glide {np.linalg.norm(gl) * 1000:.1f} mm  "
+                     f"pose {1000 * (time.monotonic() - t0):.0f} ms")
+        return np.hstack([P.astype(np.float32), Nn.astype(np.float32), self.uv])
+
+
+MOUTH = (-0.0197, 0.0084, 0.0984)  # lip seam midpoint, GLB axes (x, y up, z forward), metres
+FACE = (-0.0197, 0.045, 0.06)
+VIEWS = {  # yaw deg, pitch deg, camera distance m, target
+    "face": (0, 0, 0.55, FACE),
+    "mouth": (0, 0, 0.22, MOUTH),
+    "mouth34": (-35, -10, 0.24, MOUTH),
+    "low": (-20, -35, 0.24, MOUTH),
+    "profile": (-90, 0, 0.55, FACE),
+}
+
+
+class Scene:
+    def __init__(self, path):
+        self.m = Astra(path)
+        t0 = time.monotonic()
+        self.gpu = gb.Gpu()
+        self.gpu.upload(self.m.pose(), self.m.idx.astype(np.uint32),
+                        {"base": self.m.skin_tex, "normal": self.m.eye_tex, "mr": None})
+        n = len(self.m.p0) * 32
+        self.vbuf, mem = self.gpu._buffer(n, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gb.Gpu.HOST)
+        self.vptr = vk.vkMapMemory(self.gpu.device, mem, 0, n, 0)
+        self.gpu.vbuf = self.vbuf
+        self.dirty = True
+        print(f"uploaded to {self.gpu.name} ({time.monotonic() - t0:.1f} s)")
+        self.use_tex, self.exposure = True, 1.0
+        self.radius = self.m.radius
+        self.set_view("face")
+
+    def set_view(self, name):
+        yaw, pitch, dist, off = VIEWS[name]
+        self.yaw, self.pitch = math.radians(yaw), math.radians(pitch)
+        self.dist = dist
+        self.target = np.array(off, np.float64)
+
+    def eye(self):
+        cy, sy, cp, sp = math.cos(self.yaw), math.sin(self.yaw), math.cos(self.pitch), math.sin(self.pitch)
+        return self.target + self.dist * np.array([sy * cp, sp, cy * cp])
+
+    def basis(self):
+        fwd = self.target - self.eye()
+        fwd /= np.linalg.norm(fwd)
+        right = np.cross(fwd, [0.0, 1.0, 0.0])
+        right /= max(np.linalg.norm(right), 1e-9)
+        return fwd, right, np.cross(right, fwd)
+
+    def render(self, w, h):
+        if self.dirty:
+            data = np.ascontiguousarray(self.m.pose(), np.float32).tobytes()
+            vk.vkDeviceWaitIdle(self.gpu.device)
+            vk.ffi.memmove(self.vptr, data, len(data))
+            self.dirty = False
+        eye = self.eye()
+        fwd, right, up = self.basis()
+        view = np.eye(4)
+        view[0, :3], view[1, :3], view[2, :3] = right, up, -fwd
+        view[:3, 3] = -view[:3, :3] @ eye
+        near, far = self.radius * 0.01, self.dist + self.radius * 4
+        f = 1.0 / math.tan(gb.FOV_Y / 2)
+        proj = np.array([[f * h / w, 0, 0, 0], [0, -f, 0, 0],
+                         [0, 0, far / (near - far), near * far / (near - far)], [0, 0, -1, 0]])
+        mvp = (proj @ view).astype(np.float32)
+        key = -fwd + 0.6 * up - 0.5 * right
+        fill = -fwd - 0.3 * up + 0.8 * right
+        flags = [float(self.use_tex), 0.0, self.exposure, 0.0]
+        ubo = mvp.T.tobytes() + np.array(list(eye) + [1.0] + list(key) + [0.0] + list(fill) + [0.0] + flags,
+                                         np.float32).tobytes()
+        return self.gpu.draw(w, h, ubo)
+
+
+def run_window(scene, path):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout,
+                                   QWidget)
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+
+    class View(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setFocusPolicy(Qt.StrongFocus)
+            self.setMinimumSize(400, 400)
+            self.img, self.last, self.ms, self.note = None, None, 0.0, ""
+            self.timer = QTimer(self, singleShot=True, interval=0, timeout=self.render)
+
+        def schedule(self):
+            self.timer.start()
+
+        def render(self):
+            dpr = self.devicePixelRatioF()
+            w, h = max(64, int(self.width() * dpr)), max(64, int(self.height() * dpr))
+            s = min(1.0, 1800 / max(w, h))
+            w, h = int(w * s) // 2 * 2, int(h * s) // 2 * 2
+            t0 = time.monotonic()
+            data = scene.render(w, h)
+            self.ms = (time.monotonic() - t0) * 1000
+            self.img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+            self.update()
+
+        def resizeEvent(self, _):
+            self.schedule()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            if self.img is not None:
+                p.drawImage(self.rect(), self.img)
+            p.setPen(QColor(226, 232, 240))
+            p.setFont(QFont("Sans", 9))
+            p.drawText(12, 20, scene.m.info)
+            p.drawText(12, self.height() - 12, f"{scene.gpu.name}  ·  {self.ms:.0f} ms  ·  F face  M mouth  P profile  "
+                                               f"T texture  S screenshot  {self.note}")
+
+        def mousePressEvent(self, e):
+            self.last = e.position()
+            self.setFocus()
+
+        def mouseReleaseEvent(self, _):
+            self.last = None
+
+        def mouseDoubleClickEvent(self, _):
+            scene.set_view("face")
+            self.schedule()
+
+        def mouseMoveEvent(self, e):
+            if self.last is None:
+                return
+            d = e.position() - self.last
+            self.last = e.position()
+            if e.buttons() & Qt.LeftButton:
+                scene.yaw -= d.x() * 0.008
+                scene.pitch = max(-1.5, min(1.5, scene.pitch + d.y() * 0.008))
+            elif e.buttons() & (Qt.RightButton | Qt.MiddleButton):
+                _, right, up = scene.basis()
+                k = scene.dist * math.tan(gb.FOV_Y / 2) * 2 / max(self.height(), 1)
+                scene.target += -right * d.x() * k + up * d.y() * k
+            self.schedule()
+
+        def wheelEvent(self, e):
+            scene.dist *= 0.9 ** (e.angleDelta().y() / 120)
+            scene.dist = max(scene.radius * 0.1, min(scene.radius * 20, scene.dist))
+            self.schedule()
+
+        def keyPressEvent(self, e):
+            k = e.key()
+            if k == Qt.Key_Escape:
+                win.close()
+                return
+            views = {Qt.Key_F: "face", Qt.Key_M: "mouth", Qt.Key_P: "profile"}
+            if k in views:
+                scene.set_view(views[k])
+            elif k == Qt.Key_T:
+                scene.use_tex = not scene.use_tex
+            elif k == Qt.Key_S and self.img is not None:
+                out = os.path.join(os.path.dirname(path), time.strftime("astra_view_%H%M%S.png"))
+                self.img.save(out)
+                self.note = "saved " + os.path.basename(out)
+                print("saved", out)
+            self.schedule()
+
+    win = QWidget()
+    win.setWindowTitle("astra_view - " + os.path.basename(path))
+    win.resize(1400, 1000)
+    view = View()
+    panel = QVBoxLayout()
+
+    def slider(label, key, lo=0.0, hi=1.0):
+        lab = QLabel()
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(0, 1000)
+
+        def changed(v):
+            val = lo + (hi - lo) * v / 1000
+            scene.m.state[key] = val
+            lab.setText(f"{label}: {val:.3f}")
+            scene.dirty = True
+            view.schedule()
+        sl.valueChanged.connect(changed)
+        changed(0)
+        panel.addWidget(lab)
+        panel.addWidget(sl)
+        return sl
+
+    sliders = {"jaw": slider("Mouth open (jaw c)", "jaw"), "press": slider("Lip press", "press"),
+               "blink_l": slider("Blink left", "blink_l"), "blink_r": slider("Blink right", "blink_r")}
+    sliders["jaw"].setValue(int(round(scene.m.state.get("jaw0", 0) * 1000)))
+    row = QHBoxLayout()
+    for c in (0, .25, .5, .625, .75, 1):
+        b = QPushButton(f"{c:g}")
+        b.setFixedWidth(46)
+        b.clicked.connect(lambda _=False, c=c: sliders["jaw"].setValue(int(c * 1000)))
+        row.addWidget(b)
+    panel.addWidget(QLabel("Jaw presets"))
+    panel.addLayout(row)
+    row2 = QHBoxLayout()
+    for name in ("face", "mouth", "mouth34", "low", "profile"):
+        b = QPushButton(name)
+        b.clicked.connect(lambda _=False, n=name: (scene.set_view(n), view.schedule()))
+        row2.addWidget(b)
+    panel.addWidget(QLabel("Camera"))
+    panel.addLayout(row2)
+    exp_lab = QLabel()
+    exp = QSlider(Qt.Horizontal)
+    exp.setRange(20, 200)
+
+    def exp_changed(v):
+        scene.exposure = v / 100
+        exp_lab.setText(f"Exposure: {scene.exposure:.2f}")
+        view.schedule()
+    exp.valueChanged.connect(exp_changed)
+    exp.setValue(100)
+    exp_changed(100)
+    panel.addWidget(exp_lab)
+    panel.addWidget(exp)
+    reset = QPushButton("Reset pose")
+    reset.clicked.connect(lambda: [s.setValue(0) for s in sliders.values()])
+    panel.addWidget(reset)
+    panel.addStretch(1)
+    side = QWidget()
+    side.setLayout(panel)
+    side.setFixedWidth(300)
+    lay = QHBoxLayout(win)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(view, 1)
+    lay.addWidget(side)
+    win.show()
+    view.setFocus()
+    code = app.exec()
+    scene.gpu.close()
+    return code
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--glb", default=GLB)
+    ap.add_argument("--jaw", type=float, default=0.0)
+    ap.add_argument("--view", default="face", choices=sorted(VIEWS))
+    ap.add_argument("--screenshot")
+    a = ap.parse_args()
+    path = os.path.abspath(a.glb)
+    scene = Scene(path)
+    scene.m.state["jaw"] = a.jaw
+    scene.m.state["jaw0"] = a.jaw
+    scene.set_view(a.view)
+    if a.screenshot:
+        data = scene.render(1000, 1000)
+        Image.frombytes("RGBA", (1000, 1000), data).convert("RGB").save(a.screenshot)
+        print(scene.m.info)
+        print("saved", a.screenshot)
+        scene.gpu.close()
+        return 0
+    return run_window(scene, path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
